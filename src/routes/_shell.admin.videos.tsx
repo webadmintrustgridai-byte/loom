@@ -116,6 +116,7 @@ function VideoManagementPage() {
     name: string;
     email: string;
     accountStatus: string;
+    createdAt?: string;
     completedCount: number;
     totalAssignments: number;
     overallStatus: string;
@@ -124,8 +125,10 @@ function VideoManagementPage() {
   type ScreeningSummaryResponse = {
     stats: {
       totalStudents: number;
+      totalExpectedSubmissions: number;
       totalSubmissions: number;
       completedAssignments: number;
+      completedStudents: number;
       pendingAssignments: number;
       processingVideos: number;
       failedSubmissions: number;
@@ -483,8 +486,8 @@ function VideoManagementPage() {
         </div>
       )}
 
-      {/* Super Admin Screening Dashboard KPI Stats */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+      {/* Super Admin Screening Dashboard KPI Stats (7 Metrics) */}
+      <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-3">
         <div className="p-4 rounded-2xl border bg-card shadow-card space-y-1">
           <span className="text-[11px] font-semibold text-muted-foreground">Total Students</span>
           <p className="text-2xl font-black text-foreground">
@@ -492,20 +495,19 @@ function VideoManagementPage() {
           </p>
         </div>
         <div className="p-4 rounded-2xl border bg-card shadow-card space-y-1">
-          <span className="text-[11px] font-semibold text-muted-foreground">Total Submissions</span>
+          <span className="text-[11px] font-semibold text-muted-foreground">Expected Videos</span>
+          <p className="text-2xl font-black text-foreground">
+            {screeningSummary?.stats.totalExpectedSubmissions ?? uploaderOptions.length * 5}
+          </p>
+        </div>
+        <div className="p-4 rounded-2xl border bg-card shadow-card space-y-1">
+          <span className="text-[11px] font-semibold text-muted-foreground">Submitted Videos</span>
           <p className="text-2xl font-black text-foreground">
             {screeningSummary?.stats.totalSubmissions ?? videos.length}
           </p>
         </div>
         <div className="p-4 rounded-2xl border bg-card shadow-card space-y-1">
-          <span className="text-[11px] font-semibold text-muted-foreground">Completed Assign.</span>
-          <p className="text-2xl font-black text-emerald-600">
-            {screeningSummary?.stats.completedAssignments ??
-              videos.filter((v) => (v.status || "Published").toLowerCase() === "published").length}
-          </p>
-        </div>
-        <div className="p-4 rounded-2xl border bg-card shadow-card space-y-1">
-          <span className="text-[11px] font-semibold text-muted-foreground">Pending Assign.</span>
+          <span className="text-[11px] font-semibold text-muted-foreground">Pending Videos</span>
           <p className="text-2xl font-black text-amber-600">
             {screeningSummary?.stats.pendingAssignments ?? 0}
           </p>
@@ -521,6 +523,14 @@ function VideoManagementPage() {
           <span className="text-[11px] font-semibold text-muted-foreground">Failed</span>
           <p className="text-2xl font-black text-destructive">
             {screeningSummary?.stats.failedSubmissions ?? 0}
+          </p>
+        </div>
+        <div className="p-4 rounded-2xl border bg-card shadow-card space-y-1">
+          <span className="text-[11px] font-semibold text-muted-foreground">
+            Completed Students
+          </span>
+          <p className="text-2xl font-black text-emerald-600">
+            {screeningSummary?.stats.completedStudents ?? 0}
           </p>
         </div>
       </div>
@@ -542,11 +552,11 @@ function VideoManagementPage() {
               <thead className="border-b bg-muted/20 font-semibold text-muted-foreground">
                 <tr>
                   <th className="p-3">Student Name</th>
-                  <th className="p-3">Education</th>
-                  <th className="p-3">Hobbies</th>
-                  <th className="p-3">Career Goals</th>
-                  <th className="p-3">Tough Situations</th>
-                  <th className="p-3">Projects</th>
+                  <th className="p-3">1. Personal Intro</th>
+                  <th className="p-3">2. Problem & Solution</th>
+                  <th className="p-3">3. Adversity</th>
+                  <th className="p-3">4. Career Vision</th>
+                  <th className="p-3">5. Social Impact</th>
                   <th className="p-3">Overall Status</th>
                   <th className="p-3 text-right">Review</th>
                 </tr>
@@ -611,8 +621,11 @@ function VideoManagementPage() {
                 Student Review: {selectedStudent.name} ({selectedStudent.email})
               </h3>
               <p className="text-xs text-muted-foreground">
-                Account Status: {selectedStudent.accountStatus} · Progress:{" "}
-                {selectedStudent.completedCount}/5 Assignments
+                Account Status: {selectedStudent.accountStatus} ·{" "}
+                {selectedStudent.createdAt
+                  ? `Registered: ${formatDate(selectedStudent.createdAt)} · `
+                  : ""}
+                Progress: {selectedStudent.completedCount}/5 Assignments
               </p>
             </div>
             <button
@@ -652,8 +665,9 @@ function VideoManagementPage() {
                       )}
                       <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
                         <span className="text-muted-foreground">
-                          Duration: {formatDuration(slot.durationSec || 0)} · STT:{" "}
-                          {slot.transcriptionStatus || "Not Started"}
+                          Duration: {formatDuration(slot.durationSec || 0)}
+                          {slot.createdAt ? ` · Submitted: ${formatDate(slot.createdAt)}` : ""} ·
+                          STT: {slot.transcriptionStatus || "Not Started"}
                         </span>
                         <div className="flex items-center gap-1.5">
                           <button

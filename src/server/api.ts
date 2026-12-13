@@ -674,8 +674,11 @@ export async function handleApiRequest(request: Request): Promise<Response> {
         });
 
       const totalStudents = studentSummaries.length;
-      const totalSlots = totalStudents * SCREENING_ASSIGNMENTS.length;
+      const totalExpectedSubmissions = totalStudents * SCREENING_ASSIGNMENTS.length;
       const completedAssignments = studentSummaries.reduce((acc, s) => acc + s.completedCount, 0);
+      const completedStudents = studentSummaries.filter(
+        (s) => s.completedCount === SCREENING_ASSIGNMENTS.length,
+      ).length;
       const processingVideos = studentVideosAll.filter(
         (v) =>
           (v.status || "").toLowerCase() === "processing" ||
@@ -691,9 +694,11 @@ export async function handleApiRequest(request: Request): Promise<Response> {
       return jsonResponse({
         stats: {
           totalStudents,
+          totalExpectedSubmissions,
           totalSubmissions: studentVideosAll.length,
           completedAssignments,
-          pendingAssignments: Math.max(0, totalSlots - completedAssignments),
+          completedStudents,
+          pendingAssignments: Math.max(0, totalExpectedSubmissions - completedAssignments),
           processingVideos,
           failedSubmissions,
         },

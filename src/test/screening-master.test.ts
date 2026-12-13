@@ -4,18 +4,19 @@ import { calculateSpeechAnalytics } from "@/server/transcription";
 import { MAX_ASSIGNMENT_DURATION_SEC, SCREENING_ASSIGNMENTS } from "@/lib/assignments";
 
 describe("TRUSTGRID Complete College Internship Screening Master E2E (Module 10)", () => {
-  it("verifies 5 assignments, 3-minute max duration, and exact Speech Analytics formulas", () => {
+  it("verifies 5 assignments, exact titles, section timings, 4-minute max duration, and Speech Analytics formulas", () => {
     expect(SCREENING_ASSIGNMENTS).toHaveLength(5);
     expect(SCREENING_ASSIGNMENTS.map((a) => a.title)).toEqual([
-      "Schooling and Education",
-      "Hobbies and Interests",
-      "Career Goals",
-      "Tough Situations",
-      "Technical Skills and Projects",
+      "Personal Introduction & Core Strengths",
+      "Technical / Academic Problem & Solution",
+      "Personal / Team Adversity & Resilience",
+      "Long-Term Career Vision – 5, 10 & 20 Years",
+      "Social Cause & Tech-Driven Impact",
     ]);
     for (const a of SCREENING_ASSIGNMENTS) {
-      expect(a.maxDurationSec).toBe(180);
-      expect(MAX_ASSIGNMENT_DURATION_SEC).toBe(180);
+      expect(a.maxDurationSec).toBe(240);
+      expect(MAX_ASSIGNMENT_DURATION_SEC).toBe(240);
+      expect(a.sections.length).toBe(3);
     }
 
     // Exact formula check: 12 words, 2 sentences, 60s duration -> 6 avg W/S, 12 WPM
@@ -135,9 +136,9 @@ describe("TRUSTGRID Complete College Internship Screening Master E2E (Module 10)
     // Student 2 submits only Assignment 1 (leaving 3 pending)
     const fd2 = new FormData();
     fd2.append("file", new Blob(["s2-video-bytes"], { type: "video/webm" }), "s2-a1.webm");
-    fd2.append("title", "Schooling and Education — Student Two");
+    fd2.append("title", "Personal Introduction & Core Strengths — Student Two");
     fd2.append("assignmentId", "assignment-1");
-    fd2.append("assignmentTitle", "Schooling and Education");
+    fd2.append("assignmentTitle", "Personal Introduction & Core Strengths");
     fd2.append("durationSec", "60");
     fd2.append("visibility", "private");
     fd2.append("autoTranscribe", "false");
@@ -207,7 +208,13 @@ describe("TRUSTGRID Complete College Internship Screening Master E2E (Module 10)
     );
     expect(summaryRes.status).toBe(200);
     const summary = (await summaryRes.json()) as {
-      stats: { totalStudents: number; totalSubmissions: number; pendingAssignments: number };
+      stats: {
+        totalStudents: number;
+        totalExpectedSubmissions: number;
+        totalSubmissions: number;
+        completedStudents: number;
+        pendingAssignments: number;
+      };
       students: Array<{
         id: string;
         completedCount: number;
@@ -217,6 +224,8 @@ describe("TRUSTGRID Complete College Internship Screening Master E2E (Module 10)
     };
 
     expect(summary.stats.totalStudents).toBeGreaterThanOrEqual(2);
+    expect(summary.stats.totalExpectedSubmissions).toBe(summary.stats.totalStudents * 5);
+    expect(summary.stats.completedStudents).toBeGreaterThanOrEqual(1);
     const st1Row = summary.students.find((s) => s.id === s1.id);
     const st2Row = summary.students.find((s) => s.id === s2.id);
     expect(st1Row?.completedCount).toBe(5);

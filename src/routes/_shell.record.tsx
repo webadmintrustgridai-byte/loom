@@ -76,25 +76,25 @@ const MODE_OPTIONS: {
   subtitle: string;
   icon: typeof Monitor;
 }[] = [
-  {
-    id: "screen",
-    title: "FULL SCREEN VIDEO",
-    subtitle: "Screen, window or tab + audio",
-    icon: Monitor,
-  },
-  {
-    id: "camera",
-    title: "CAMERA ONLY",
-    subtitle: "Full-frame webcam & microphone",
-    icon: Camera,
-  },
-  {
-    id: "screen-camera",
-    title: "PRESENTATION MODE",
-    subtitle: "Screen + movable & resizable camera",
-    icon: Presentation,
-  },
-];
+    {
+      id: "screen",
+      title: "FULL SCREEN VIDEO",
+      subtitle: "Screen, window or tab + audio",
+      icon: Monitor,
+    },
+    {
+      id: "camera",
+      title: "CAMERA ONLY",
+      subtitle: "Full-frame webcam & microphone",
+      icon: Camera,
+    },
+    {
+      id: "screen-camera",
+      title: "PRESENTATION MODE",
+      subtitle: "Screen + movable & resizable camera",
+      icon: Presentation,
+    },
+  ];
 
 const OVERLAY_STYLES: { id: NameOverlayStyle; label: string }[] = [
   { id: "glass-pill", label: "Broadcast Pill" },
@@ -116,8 +116,8 @@ export function StudioPage({
       : undefined;
   const [selectedAssignmentId, setSelectedAssignmentId] = useState<string>(
     getAssignmentById(initialAssignmentId)?.id ||
-      getAssignmentById(urlAssignmentId)?.id ||
-      "assignment-1",
+    getAssignmentById(urlAssignmentId)?.id ||
+    "assignment-1",
   );
   const activeAssignment = getAssignmentById(selectedAssignmentId) || SCREENING_ASSIGNMENTS[0]!;
   const [durationLimitNotice, setDurationLimitNotice] = useState(false);
@@ -179,9 +179,14 @@ export function StudioPage({
     }
   }, [r.status, r.durationSec, r]);
 
-  // Track Recorded status locally until submitted to CMS
+  // Track Recording & Recorded statuses locally until submitted to CMS
   useEffect(() => {
     if (typeof window === "undefined") return;
+    if (r.status === "recording" || r.status === "paused") {
+      window.localStorage.setItem(`trustgrid_recording_${activeAssignment.id}`, "1");
+    } else {
+      window.localStorage.removeItem(`trustgrid_recording_${activeAssignment.id}`);
+    }
     if (r.status === "stopped" && r.result && !uploadedVideoId) {
       window.localStorage.setItem(`trustgrid_recorded_${activeAssignment.id}`, "1");
     }
@@ -215,7 +220,7 @@ export function StudioPage({
       capabilities.getUserMediaSupported
     ) {
       setCamAutoAttempted(true);
-      enableCameraPreview().catch(() => {});
+      enableCameraPreview().catch(() => { });
     }
   }, [
     busy,
@@ -441,6 +446,7 @@ export function StudioPage({
       setUploadedVideoId(savedVideo.id);
       if (typeof window !== "undefined") {
         window.localStorage.removeItem(`trustgrid_recorded_${activeAssignment.id}`);
+        window.localStorage.removeItem(`trustgrid_recording_${activeAssignment.id}`);
       }
       r.disableCameraPreview();
 
@@ -491,13 +497,12 @@ export function StudioPage({
           {name && <p className="text-xs sm:text-sm font-bold">{name}</p>}
           {sub && (
             <p
-              className={`text-[10px] sm:text-xs font-semibold ${
-                style === "minimal"
-                  ? "text-emerald-700"
-                  : style === "gradient"
-                    ? "text-emerald-50"
-                    : "text-emerald-300"
-              }`}
+              className={`text-[10px] sm:text-xs font-semibold ${style === "minimal"
+                ? "text-emerald-700"
+                : style === "gradient"
+                  ? "text-emerald-50"
+                  : "text-emerald-300"
+                }`}
             >
               {sub}
             </p>
@@ -543,33 +548,30 @@ export function StudioPage({
           <button
             type="button"
             onClick={() => setTeleprompterOpen((o) => !o)}
-            className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1 text-xs font-semibold transition ${
-              teleprompterOpen
-                ? "border-primary bg-primary text-primary-foreground"
-                : "bg-card hover:bg-muted"
-            }`}
+            className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1 text-xs font-semibold transition ${teleprompterOpen
+              ? "border-primary bg-primary text-primary-foreground"
+              : "bg-card hover:bg-muted"
+              }`}
           >
             <ScrollText className="h-3.5 w-3.5" />
             Teleprompter
           </button>
           <div className="flex items-center gap-1.5 rounded-xl border bg-card px-2.5 py-1 text-xs font-semibold shadow-xs">
             <span
-              className={`h-2 w-2 rounded-full ${
-                r.permissions.camera === "granted"
-                  ? "bg-emerald-500"
-                  : r.permissions.camera === "denied" || r.permissions.camera === "unsupported"
-                    ? "bg-destructive"
-                    : "bg-amber-500"
-              }`}
+              className={`h-2 w-2 rounded-full ${r.permissions.camera === "granted"
+                ? "bg-emerald-500"
+                : r.permissions.camera === "denied" || r.permissions.camera === "unsupported"
+                  ? "bg-destructive"
+                  : "bg-amber-500"
+                }`}
             />
             <span className="text-[11px] text-muted-foreground">Cam: {r.permissions.camera}</span>
           </div>
 
           <div className="flex items-center gap-1.5 rounded-xl border bg-card px-2.5 py-1 text-xs font-semibold shadow-xs">
             <span
-              className={`h-2 w-2 rounded-full ${
-                effectiveMicOn ? "bg-emerald-500 animate-pulse" : "bg-muted-foreground"
-              }`}
+              className={`h-2 w-2 rounded-full ${effectiveMicOn ? "bg-emerald-500 animate-pulse" : "bg-muted-foreground"
+                }`}
             />
             <span className="text-[11px]">Mic: {effectiveMicOn ? "On" : "Muted"}</span>
           </div>
@@ -581,40 +583,43 @@ export function StudioPage({
         </div>
       </div>
 
-      {/* Assignment Prompt & 3-Minute Timer Banner */}
+      {/* Assignment Prompt, Sections & 4-Minute Timer Banner */}
       <div className="rounded-3xl border border-primary/25 bg-primary/5 p-5 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2">
             <span className="rounded-full bg-primary px-2.5 py-0.5 text-[11px] font-bold text-primary-foreground">
-              Assignment {activeAssignment.number} of {SCREENING_ASSIGNMENTS.length}
+              Video {activeAssignment.number} of {SCREENING_ASSIGNMENTS.length}
             </span>
             <h2 className="text-base font-black text-foreground">{activeAssignment.title}</h2>
             <span
-              className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
-                uploadedVideoId
-                  ? "bg-emerald-500/10 text-emerald-700"
+              className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${uploadedVideoId
+                ? "bg-emerald-500/10 text-emerald-700"
+                : r.status === "recording" || r.status === "paused"
+                  ? "bg-amber-500/10 text-amber-700"
                   : r.status === "stopped" && r.result
                     ? "bg-blue-500/10 text-blue-700"
-                    : "bg-amber-500/10 text-amber-700"
-              }`}
+                    : "bg-muted text-muted-foreground"
+                }`}
             >
               {uploadedVideoId
                 ? "Submitted"
-                : r.status === "stopped" && r.result
-                  ? "Recorded"
-                  : "Pending"}
+                : r.status === "recording" || r.status === "paused"
+                  ? "Recording"
+                  : r.status === "stopped" && r.result
+                    ? "Recorded"
+                    : "Not Started"}
             </span>
           </div>
           <div className="flex items-center gap-2">
             <span className="rounded-xl border bg-card px-3 py-1 text-xs font-bold text-foreground">
-              Timer: {formatDuration(r.durationSec)} / 03:00 Max
+              Timer: {formatDuration(r.durationSec)} / 04:00 Max
             </span>
             <select
               aria-label="Select assignment"
               disabled={busy || r.status === "stopped"}
               value={activeAssignment.id}
               onChange={(e) => setSelectedAssignmentId(e.target.value)}
-              className="input-field py-1 text-xs font-semibold w-52"
+              className="input-field py-1 text-xs font-semibold w-60"
             >
               {SCREENING_ASSIGNMENTS.map((a) => (
                 <option key={a.id} value={a.id}>
@@ -624,12 +629,27 @@ export function StudioPage({
             </select>
           </div>
         </div>
-        <p className="text-xs sm:text-sm text-muted-foreground">
-          <strong>Prompt:</strong> {activeAssignment.prompt}
+        <p className="text-xs sm:text-sm text-foreground/85">
+          <strong>Focus:</strong> {activeAssignment.focus}
         </p>
+        <div className="grid gap-2 sm:grid-cols-3">
+          {activeAssignment.sections.map((sec) => (
+            <div key={sec.title} className="rounded-xl border bg-card/80 p-2.5 text-[11px] space-y-1">
+              <div className="flex items-center justify-between gap-1 font-bold text-foreground">
+                <span>{sec.title}</span>
+                <span className="text-primary">{sec.durationLabel}</span>
+              </div>
+              <ul className="list-disc pl-4 text-muted-foreground space-y-0.5">
+                {sec.points.map((pt) => (
+                  <li key={pt}>{pt}</li>
+                ))}
+              </ul>
+            </div>
+          ))}
+        </div>
         {durationLimitNotice && (
           <p className="text-xs font-semibold text-amber-700 dark:text-amber-300">
-            Maximum recording duration of 3 minutes reached. Preview your recording below and submit
+            Maximum recording duration of 4 minutes reached. Preview your recording below and submit
             to CMS.
           </p>
         )}
@@ -652,26 +672,23 @@ export function StudioPage({
               aria-selected={active}
               disabled={busy || countdownVal !== null || r.status === "stopped"}
               onClick={() => handleSelectMode(m.id)}
-              className={`flex items-center gap-3.5 rounded-2xl border p-4 text-left transition shadow-card disabled:opacity-50 ${
-                active
-                  ? "border-primary bg-primary/10 ring-2 ring-primary/30"
-                  : "bg-card hover:border-primary/40 hover:bg-muted/40"
-              }`}
+              className={`flex items-center gap-3.5 rounded-2xl border p-4 text-left transition shadow-card disabled:opacity-50 ${active
+                ? "border-primary bg-primary/10 ring-2 ring-primary/30"
+                : "bg-card hover:border-primary/40 hover:bg-muted/40"
+                }`}
             >
               <div
-                className={`grid h-11 w-11 shrink-0 place-items-center rounded-xl transition ${
-                  active
-                    ? "bg-brand-gradient text-primary-foreground shadow-glow"
-                    : "bg-muted text-muted-foreground"
-                }`}
+                className={`grid h-11 w-11 shrink-0 place-items-center rounded-xl transition ${active
+                  ? "bg-brand-gradient text-primary-foreground shadow-glow"
+                  : "bg-muted text-muted-foreground"
+                  }`}
               >
                 <m.icon className="h-5 w-5" />
               </div>
               <div className="min-w-0">
                 <p
-                  className={`text-xs font-black tracking-wide ${
-                    active ? "text-primary" : "text-foreground"
-                  }`}
+                  className={`text-xs font-black tracking-wide ${active ? "text-primary" : "text-foreground"
+                    }`}
                 >
                   {m.title}
                 </p>
@@ -760,9 +777,8 @@ export function StudioPage({
               <div className="relative h-full w-full bg-black">
                 <canvas
                   ref={r.previewCanvasRef}
-                  className={`h-full w-full ${
-                    mode === "camera" ? "object-cover" : "object-contain"
-                  }`}
+                  className={`h-full w-full ${mode === "camera" ? "object-cover" : "object-contain"
+                    }`}
                 />
 
                 {/* Transparent Interactive PiP Drag/Resize Hit-Box in Presentation Mode */}
@@ -774,11 +790,10 @@ export function StudioPage({
                       top: `${r.pipLayout.y * 100}%`,
                       width: `${r.pipLayout.size * 100}%`,
                     }}
-                    className={`group absolute z-20 cursor-grab active:cursor-grabbing border-2 border-transparent hover:border-white/70 transition touch-none ${
-                      r.pipLayout.shape === "circle"
-                        ? "aspect-square rounded-full"
-                        : "aspect-video rounded-2xl"
-                    }`}
+                    className={`group absolute z-20 cursor-grab active:cursor-grabbing border-2 border-transparent hover:border-white/70 transition touch-none ${r.pipLayout.shape === "circle"
+                      ? "aspect-square rounded-full"
+                      : "aspect-video rounded-2xl"
+                      }`}
                   >
                     <button
                       type="button"
@@ -826,11 +841,10 @@ export function StudioPage({
                   <button
                     type="button"
                     onClick={() => r.toggleCamera()}
-                    className={`flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition ${
-                      r.cameraEnabled
-                        ? "bg-white/15 hover:bg-white/25"
-                        : "bg-destructive/80 hover:bg-destructive"
-                    }`}
+                    className={`flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition ${r.cameraEnabled
+                      ? "bg-white/15 hover:bg-white/25"
+                      : "bg-destructive/80 hover:bg-destructive"
+                      }`}
                   >
                     {r.cameraEnabled ? (
                       <Camera className="h-3.5 w-3.5" />
@@ -843,11 +857,10 @@ export function StudioPage({
                   <button
                     type="button"
                     onClick={handleToggleMic}
-                    className={`flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition ${
-                      effectiveMicOn
-                        ? "bg-white/15 hover:bg-white/25"
-                        : "bg-destructive/80 hover:bg-destructive"
-                    }`}
+                    className={`flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition ${effectiveMicOn
+                      ? "bg-white/15 hover:bg-white/25"
+                      : "bg-destructive/80 hover:bg-destructive"
+                      }`}
                   >
                     {effectiveMicOn ? (
                       <Mic className="h-3.5 w-3.5 text-emerald-400" />
@@ -912,11 +925,10 @@ export function StudioPage({
                       top: `${r.pipLayout.y * 100}%`,
                       width: `${r.pipLayout.size * 100}%`,
                     }}
-                    className={`group absolute z-20 cursor-grab active:cursor-grabbing shadow-2xl ring-4 ring-black/40 border-4 border-emerald-500 overflow-hidden bg-black touch-none ${
-                      r.pipLayout.shape === "circle"
-                        ? "aspect-square rounded-full"
-                        : "aspect-video rounded-2xl"
-                    }`}
+                    className={`group absolute z-20 cursor-grab active:cursor-grabbing shadow-2xl ring-4 ring-black/40 border-4 border-emerald-500 overflow-hidden bg-black touch-none ${r.pipLayout.shape === "circle"
+                      ? "aspect-square rounded-full"
+                      : "aspect-video rounded-2xl"
+                      }`}
                   >
                     <canvas
                       ref={r.pipPreviewCanvasRef}
@@ -948,9 +960,8 @@ export function StudioPage({
             {busy && (
               <div className="absolute left-4 top-4 z-30 flex items-center gap-2.5 rounded-full bg-black/75 px-3.5 py-1.5 text-xs font-mono font-bold text-white backdrop-blur-md border border-white/20">
                 <span
-                  className={`h-2.5 w-2.5 rounded-full bg-recording ${
-                    r.status === "recording" ? "animate-ping" : ""
-                  }`}
+                  className={`h-2.5 w-2.5 rounded-full bg-recording ${r.status === "recording" ? "animate-ping" : ""
+                    }`}
                 />
                 <span>{formatDuration(r.elapsed)}</span>
                 {r.status === "paused" && (
@@ -1061,7 +1072,7 @@ export function StudioPage({
                   const active =
                     opt.mode === "preset"
                       ? r.backgroundSettings.mode === "preset" &&
-                        r.backgroundSettings.presetId === opt.presetId
+                      r.backgroundSettings.presetId === opt.presetId
                       : r.backgroundSettings.mode === opt.mode;
                   const disabled = opt.mode === "blur" && !r.capabilities.blurSupported;
                   return (
@@ -1085,11 +1096,10 @@ export function StudioPage({
                         }
                         handleSelectBackgroundMode(opt.mode);
                       }}
-                      className={`rounded-xl border px-3 py-2 text-xs font-bold transition disabled:opacity-40 ${
-                        active
-                          ? "border-primary bg-primary/10 text-primary shadow-xs ring-1 ring-primary/30"
-                          : "hover:bg-muted text-foreground"
-                      }`}
+                      className={`rounded-xl border px-3 py-2 text-xs font-bold transition disabled:opacity-40 ${active
+                        ? "border-primary bg-primary/10 text-primary shadow-xs ring-1 ring-primary/30"
+                        : "hover:bg-muted text-foreground"
+                        }`}
                     >
                       {opt.label}
                     </button>
@@ -1100,48 +1110,47 @@ export function StudioPage({
               {/* Preset Backgrounds Grid */}
               {(r.backgroundSettings.mode === "preset" ||
                 r.backgroundSettings.mode === "default") && (
-                <div className="space-y-2">
-                  <p className="text-[11px] font-semibold text-muted-foreground">
-                    {r.backgroundSettings.mode === "default"
-                      ? `Default background (${r.backgroundSettings.defaultMode === "custom" ? r.backgroundSettings.defaultCustomImageName || "Custom" : PRESET_BACKGROUNDS.find((p) => p.id === r.backgroundSettings.defaultPresetId)?.label || "Modern Studio"}) is automatically applied when recording starts.`
-                      : "Or choose from all studio background themes:"}
-                  </p>
-                  {r.backgroundSettings.mode === "preset" && (
-                    <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
-                      {PRESET_BACKGROUNDS.map((preset) => {
-                        const selected = r.backgroundSettings.presetId === preset.id;
-                        return (
-                          <button
-                            key={preset.id}
-                            type="button"
-                            onClick={() =>
-                              r.setBackgroundSettings((prev) => ({
-                                ...prev,
-                                mode: "preset",
-                                presetId: preset.id,
-                              }))
-                            }
-                            className={`group overflow-hidden rounded-xl border text-left transition ${
-                              selected
+                  <div className="space-y-2">
+                    <p className="text-[11px] font-semibold text-muted-foreground">
+                      {r.backgroundSettings.mode === "default"
+                        ? `Default background (${r.backgroundSettings.defaultMode === "custom" ? r.backgroundSettings.defaultCustomImageName || "Custom" : PRESET_BACKGROUNDS.find((p) => p.id === r.backgroundSettings.defaultPresetId)?.label || "Modern Studio"}) is automatically applied when recording starts.`
+                        : "Or choose from all studio background themes:"}
+                    </p>
+                    {r.backgroundSettings.mode === "preset" && (
+                      <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
+                        {PRESET_BACKGROUNDS.map((preset) => {
+                          const selected = r.backgroundSettings.presetId === preset.id;
+                          return (
+                            <button
+                              key={preset.id}
+                              type="button"
+                              onClick={() =>
+                                r.setBackgroundSettings((prev) => ({
+                                  ...prev,
+                                  mode: "preset",
+                                  presetId: preset.id,
+                                }))
+                              }
+                              className={`group overflow-hidden rounded-xl border text-left transition ${selected
                                 ? "border-primary ring-2 ring-primary/30"
                                 : "hover:border-primary/50"
-                            }`}
-                          >
-                            <img
-                              src={preset.imageUrl || preset.dataUrl}
-                              alt={preset.label}
-                              className="aspect-video w-full object-cover"
-                            />
-                            <p className="truncate px-2 py-1 text-[10px] font-semibold">
-                              {preset.label}
-                            </p>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
-              )}
+                                }`}
+                            >
+                              <img
+                                src={preset.imageUrl || preset.dataUrl}
+                                alt={preset.label}
+                                className="aspect-video w-full object-cover"
+                              />
+                              <p className="truncate px-2 py-1 text-[10px] font-semibold">
+                                {preset.label}
+                              </p>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )}
 
               {/* Custom Background Uploader */}
               <input
@@ -1373,11 +1382,10 @@ export function StudioPage({
                             key={st.id}
                             type="button"
                             onClick={() => r.setNameOverlay((prev) => ({ ...prev, style: st.id }))}
-                            className={`rounded-xl border py-1.5 px-2 text-[11px] font-semibold transition ${
-                              r.nameOverlay.style === st.id
-                                ? "border-primary bg-primary/10 text-primary"
-                                : "hover:bg-muted"
-                            }`}
+                            className={`rounded-xl border py-1.5 px-2 text-[11px] font-semibold transition ${r.nameOverlay.style === st.id
+                              ? "border-primary bg-primary/10 text-primary"
+                              : "hover:bg-muted"
+                              }`}
                           >
                             {st.label}
                           </button>
@@ -1589,11 +1597,10 @@ export function StudioPage({
                       key={preset.label}
                       type="button"
                       onClick={() => r.setPipLayout((p) => ({ ...p, size: preset.size }))}
-                      className={`rounded-xl border py-1.5 text-xs font-semibold transition ${
-                        Math.abs(r.pipLayout.size - preset.size) < 0.03
-                          ? "border-primary bg-primary/10 text-primary"
-                          : "hover:bg-muted"
-                      }`}
+                      className={`rounded-xl border py-1.5 text-xs font-semibold transition ${Math.abs(r.pipLayout.size - preset.size) < 0.03
+                        ? "border-primary bg-primary/10 text-primary"
+                        : "hover:bg-muted"
+                        }`}
                     >
                       {preset.label}
                     </button>
@@ -1611,11 +1618,10 @@ export function StudioPage({
                       key={shapeOpt.id}
                       type="button"
                       onClick={() => r.setPipLayout((p) => ({ ...p, shape: shapeOpt.id }))}
-                      className={`rounded-xl border py-1.5 text-xs font-semibold transition ${
-                        r.pipLayout.shape === shapeOpt.id
-                          ? "border-primary bg-primary/10 text-primary"
-                          : "hover:bg-muted"
-                      }`}
+                      className={`rounded-xl border py-1.5 text-xs font-semibold transition ${r.pipLayout.shape === shapeOpt.id
+                        ? "border-primary bg-primary/10 text-primary"
+                        : "hover:bg-muted"
+                        }`}
                     >
                       {shapeOpt.label}
                     </button>

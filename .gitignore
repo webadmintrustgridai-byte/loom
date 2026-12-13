@@ -44,3 +44,4 @@ data/storage/videos/*
 !data/storage/videos/.gitkeep
 data/users-db.json
 data/*.tmp.*
+.vercel

@@ -272,16 +272,16 @@ function DashboardPage() {
         <div className="absolute -right-10 -bottom-10 h-64 w-64 rounded-full bg-white/10 blur-3xl pointer-events-none" />
       </section>
 
-      {/* Five To-Do Video Screening Assignments */}
+      {/* Five Video Screening Assignments */}
       <section className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h2 className="text-sm font-black uppercase tracking-wider text-foreground flex items-center gap-2">
               <Award className="h-4 w-4 text-primary" />
-              Student Video App — 5 To-Do Recording Assignments
+              Student Video App — 5 Screening Video Assignments
             </h2>
             <p className="text-xs text-muted-foreground mt-0.5">
-              Record each assignment directly in the studio (maximum 3 minutes per recording).
+              Record each assignment directly in the studio (maximum 4 minutes per recording).
               Submissions save automatically to CMS and trigger Speech Analytics.
             </p>
           </div>
@@ -295,7 +295,7 @@ function DashboardPage() {
                 ),
               ).length
             }{" "}
-            / {SCREENING_ASSIGNMENTS.length} Submitted
+            / {SCREENING_ASSIGNMENTS.length} videos submitted
           </span>
         </div>
 
@@ -310,45 +310,70 @@ function DashboardPage() {
             const locallyRecorded =
               typeof window !== "undefined" &&
               window.localStorage.getItem(`trustgrid_recorded_${assignment.id}`) === "1";
+            const locallyRecording =
+              typeof window !== "undefined" &&
+              window.localStorage.getItem(`trustgrid_recording_${assignment.id}`) === "1";
             const isFailed =
               submission &&
-              ["failed", "rejected"].includes((submission.status || "").toLowerCase());
+              (["failed", "rejected"].includes((submission.status || "").toLowerCase()) ||
+                submission.transcriptionStatus === "Failed");
+            const isProcessing =
+              submission &&
+              (["processing", "uploading"].includes((submission.status || "").toLowerCase()) ||
+                submission.transcriptionStatus === "Processing" ||
+                submission.transcriptionStatus === "Queued");
             const statusLabel = submission
               ? isFailed
                 ? "Failed"
-                : "Submitted"
-              : locallyRecorded
-                ? "Recorded"
-                : "Pending";
+                : isProcessing
+                  ? "Processing"
+                  : "Submitted"
+              : locallyRecording
+                ? "Recording"
+                : locallyRecorded
+                  ? "Recorded"
+                  : "Not Started";
 
             return (
               <div
                 key={assignment.id}
                 className="rounded-2xl border bg-card p-5 shadow-card flex flex-col justify-between gap-4 hover:border-primary/40 transition"
               >
-                <div className="space-y-2">
+                <div className="space-y-2.5">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-[11px] font-bold uppercase tracking-wider text-primary">
-                      Assignment {assignment.number} of 5 · Max 3:00
+                      Video {assignment.number} of 5 · Duration: 4 Minutes
                     </span>
                     <span
                       className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
                         statusLabel === "Submitted"
                           ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/20"
-                          : statusLabel === "Recorded"
-                            ? "bg-blue-500/10 text-blue-700 border border-blue-500/20"
-                            : statusLabel === "Failed"
-                              ? "bg-destructive/10 text-destructive border border-destructive/20"
-                              : "bg-amber-500/10 text-amber-700 dark:text-amber-300 border border-amber-500/20"
+                          : statusLabel === "Processing" || statusLabel === "Recording"
+                            ? "bg-amber-500/10 text-amber-700 border border-amber-500/20"
+                            : statusLabel === "Recorded"
+                              ? "bg-blue-500/10 text-blue-700 border border-blue-500/20"
+                              : statusLabel === "Failed"
+                                ? "bg-destructive/10 text-destructive border border-destructive/20"
+                                : "bg-muted text-muted-foreground border"
                       }`}
                     >
                       {statusLabel}
                     </span>
                   </div>
                   <h3 className="text-base font-black text-foreground">{assignment.title}</h3>
-                  <p className="text-xs text-muted-foreground leading-relaxed">
-                    {assignment.prompt}
+                  <p className="text-xs font-medium text-foreground/80">
+                    Focus: {assignment.focus}
                   </p>
+                  <div className="rounded-xl bg-muted/30 p-3 space-y-1.5 border">
+                    {assignment.sections.map((sec) => (
+                      <div key={sec.title} className="text-[11px]">
+                        <span className="font-bold text-foreground">
+                          {sec.title} ({sec.durationLabel})
+                        </span>
+                        <span className="text-muted-foreground"> — {sec.points.join(" · ")}</span>
+                      </div>
+                    ))}
+                  </div>
                 </div>
 
                 <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t">
@@ -358,7 +383,13 @@ function DashboardPage() {
                     className="btn btn-primary py-2 px-3.5 text-xs font-bold"
                   >
                     <Circle className="h-3.5 w-3.5 fill-current" />
-                    <span>{submission ? "Re-record Assignment" : "Record Assignment"}</span>
+                    <span>
+                      {submission
+                        ? "Retake / Re-record"
+                        : statusLabel === "Recorded"
+                          ? "Preview & Submit"
+                          : "Start Recording"}
+                    </span>
                   </Link>
 
                   {submission && (
