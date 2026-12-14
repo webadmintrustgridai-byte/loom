@@ -65,7 +65,7 @@ function getWordPressConfig(): {
       "base64",
     )}`,
     appUrl: appUrl.replace(/\/$/, ""),
-    uploadMedia: process.env["CMS_WORDPRESS_UPLOAD_MEDIA"] === "true",
+    uploadMedia: process.env["CMS_WORDPRESS_UPLOAD_MEDIA"] !== "false",
     webhookUrl: process.env["CMS_WEBHOOK_URL"]?.trim() || "",
     webhookSecret: process.env["CMS_WEBHOOK_SECRET"]?.trim() || "",
   };
@@ -469,7 +469,7 @@ export async function testWordPressConnection(): Promise<{
   error?: string | undefined;
 }> {
   const postType = process.env["CMS_WORDPRESS_POST_TYPE"]?.trim() || "posts";
-  const mediaUploadEnabled = process.env["CMS_WORDPRESS_UPLOAD_MEDIA"] === "true";
+  const mediaUploadEnabled = process.env["CMS_WORDPRESS_UPLOAD_MEDIA"] !== "false";
 
   let config: ReturnType<typeof getWordPressConfig>;
   try {
