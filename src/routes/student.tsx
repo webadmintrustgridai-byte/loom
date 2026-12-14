@@ -42,9 +42,8 @@ function StudentGuard() {
   }
 
   if (!user) {
-    return (
-      <StudentPortalAuth initialMode={pathname === "/student/signup" ? "register" : "login"} />
-    );
+    const mode = pathname === "/student/signup" ? "register" : "login";
+    return <StudentPortalAuth key={mode} initialMode={mode} />;
   }
 
   return (

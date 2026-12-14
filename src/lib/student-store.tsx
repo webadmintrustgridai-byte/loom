@@ -105,10 +105,17 @@ type RegisterInput = {
   email: string;
   phone: string;
   applicationNumber?: string | undefined;
-  password: string;
-  confirmPassword: string;
+  password?: string | undefined;
+  confirmPassword?: string | undefined;
   organization?: string | undefined;
   designation?: string | undefined;
+};
+
+type LoginInput = {
+  email?: string | undefined;
+  phone?: string | undefined;
+  identifier?: string | undefined;
+  password?: string | undefined;
 };
 
 type StudentActionResult = {
@@ -126,7 +133,10 @@ type StudentStoreContextValue = {
   assignments: ScreeningAssignment[];
   notifications: StudentNotification[];
   unreadCount: number;
-  login: (email: string, password: string) => Promise<{ ok: boolean; error?: string | undefined }>;
+  login: (
+    identifierOrInput: string | LoginInput,
+    password?: string,
+  ) => Promise<{ ok: boolean; error?: string | undefined }>;
   demoLogin: () => Promise<{ ok: boolean; error?: string | undefined }>;
   register: (input: RegisterInput) => Promise<StudentActionResult>;
   logout: () => Promise<void>;
@@ -259,12 +269,16 @@ export function StudentStoreProvider({ children }: { children: ReactNode }) {
     };
   }, [user, refreshSubmissions, refreshNotifications]);
 
-  const login = useCallback(async (email: string, password: string) => {
+  const login = useCallback(async (identifierOrInput: string | LoginInput, password?: string) => {
     try {
+      const payload: LoginInput =
+        typeof identifierOrInput === "string"
+          ? { email: identifierOrInput, password: password || "" }
+          : identifierOrInput;
       const res = await apiFetch("/api/student/auth/login", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email, password }),
+        body: JSON.stringify(payload),
       });
       const data = (await res.json().catch(() => ({}))) as {
         success?: boolean;

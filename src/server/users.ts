@@ -18,6 +18,7 @@ export type RegisteredUserRecord = {
   role: EnterpriseRole;
   userCategory: UserCategory;
   accountStatus: "active" | "suspended";
+  authMode?: "profile" | "password" | undefined;
   invitedBy?: string | undefined;
   title?: string | undefined;
   timezone?: string | undefined;
@@ -87,6 +88,7 @@ function normalizeUserRecord(raw: Partial<RegisteredUserRecord>): RegisteredUser
     role,
     userCategory: inferredCategory,
     accountStatus: raw.accountStatus || "active",
+    ...(raw.authMode ? { authMode: raw.authMode } : {}),
     ...(raw.invitedBy ? { invitedBy: raw.invitedBy } : {}),
     title: raw.title || raw.designation || "Member",
     ...(raw.timezone ? { timezone: raw.timezone } : {}),
@@ -303,6 +305,7 @@ export function createRegisteredUser(input: {
   password: string;
   role?: EnterpriseRole | undefined;
   userCategory?: UserCategory | undefined;
+  authMode?: "profile" | "password" | undefined;
   invitedBy?: string | undefined;
 }): SafeUserProfile {
   loadUsersDb();
@@ -340,6 +343,7 @@ export function createRegisteredUser(input: {
     role,
     userCategory,
     accountStatus: "active",
+    ...(input.authMode ? { authMode: input.authMode } : {}),
     ...(input.invitedBy ? { invitedBy: input.invitedBy } : {}),
     passwordHash: hashPassword(input.password),
     createdAt: now,

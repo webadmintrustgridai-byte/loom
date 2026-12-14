@@ -425,6 +425,9 @@ export async function handlePortalApiRequest(
       sanitizePlainText(body["applicationNumber"], 32).toUpperCase() ||
       `STU-${crypto.randomBytes(6).toString("hex").toUpperCase()}`;
     const appRes = validateApplicationNumber(applicationNumber);
+    const hasPasswordFields =
+      Object.prototype.hasOwnProperty.call(body, "password") ||
+      Object.prototype.hasOwnProperty.call(body, "confirmPassword");
     const password = typeof body["password"] === "string" ? body["password"] : "";
     const confirmPassword =
       typeof body["confirmPassword"] === "string" ? body["confirmPassword"] : "";
@@ -434,11 +437,13 @@ export async function handlePortalApiRequest(
     if (!emailRes.valid && emailRes.error) fieldErrors["email"] = emailRes.error;
     if (!phoneRes.valid && phoneRes.error) fieldErrors["phone"] = phoneRes.error;
     if (!appRes.valid && appRes.error) fieldErrors["applicationNumber"] = appRes.error;
-    if (password.length < 8) {
-      fieldErrors["password"] = "Password must be at least 8 characters long.";
-    }
-    if (password !== confirmPassword) {
-      fieldErrors["confirmPassword"] = "Password and confirmation password do not match.";
+    if (hasPasswordFields) {
+      if (password.length < 8) {
+        fieldErrors["password"] = "Password must be at least 8 characters long.";
+      }
+      if (password !== confirmPassword) {
+        fieldErrors["confirmPassword"] = "Password and confirmation password do not match.";
+      }
     }
 
     if (Object.keys(fieldErrors).length > 0) {
@@ -447,14 +452,18 @@ export async function handlePortalApiRequest(
     }
 
     if (findUserByEmail(emailRes.normalized)) {
-      return err("An account with this email address is already registered.", 409);
+      return err("An account with this email address is already registered. Please sign in.", 409);
     }
     if (hasDuplicateStudentPhone(phoneRes.normalized)) {
-      return err("A student account with this phone number is already registered.", 409);
+      return err(
+        "A student account with this phone number is already registered. Please sign in.",
+        409,
+      );
     }
 
     const organization = sanitizePlainText(body["organization"], 120) || "Student Portal";
     const designation = sanitizePlainText(body["designation"], 80) || "Student";
+    const effectivePassword = hasPasswordFields ? password : crypto.randomBytes(24).toString("hex");
 
     const safeUser = createRegisteredUser({
       name: nameRes.normalized,
@@ -463,9 +472,10 @@ export async function handlePortalApiRequest(
       applicationNumber: appRes.normalized,
       organization,
       designation,
-      password,
+      password: effectivePassword,
       role: "student",
       userCategory: "student",
+      authMode: hasPasswordFields ? "password" : "profile",
     });
 
     writeAuditLog({
@@ -483,7 +493,13 @@ export async function handlePortalApiRequest(
 
     const sheetsRes = await syncUserToGoogleSheets("register", safeUser);
     const cookie = createSessionCookieHeader(safeUser.id, safeUser.role, request);
-    const csrfToken = createCsrfToken();
+    const csrfCookie = createCsrfCookieHeader(createCsrfToken(), request);
+    const headers = new Headers({
+      "Content-Type": "application/json",
+      "Cache-Control": "no-store",
+    });
+    headers.append("Set-Cookie", cookie);
+    headers.append("Set-Cookie", csrfCookie);
 
     return new Response(
       JSON.stringify({
@@ -492,14 +508,7 @@ export async function handlePortalApiRequest(
         sheetsSynced: sheetsRes.synced,
         message: "Student account registered successfully.",
       }),
-      {
-        status: 201,
-        headers: {
-          "Content-Type": "application/json",
-          "Cache-Control": "no-store",
-          "Set-Cookie": cookie,
-        },
-      },
+      { status: 201, headers },
     );
   }
 
@@ -513,27 +522,96 @@ export async function handlePortalApiRequest(
     if (!body) return err("Invalid request payload.", 400);
 
     const rawIdentifier = String(body["identifier"] || body["email"] || body["phone"] || "").trim();
+    const rawEmail = String(body["email"] || "")
+      .trim()
+      .toLowerCase();
+    const rawPhone = String(body["phone"] || "").trim();
     const password = typeof body["password"] === "string" ? body["password"] : "";
 
-    if (!rawIdentifier || !password) {
-      return err("Email or phone number and password are required.", 400);
-    }
+    let existing: ReturnType<typeof findStudentByIdentifier> = null;
 
-    const existing = findStudentByIdentifier(rawIdentifier);
-    if (!existing || !verifyPassword(password, existing.passwordHash)) {
-      writeAuditLog({
-        userId: existing?.id || "anonymous",
-        userName: existing?.name || "Unknown",
-        userEmail: rawIdentifier.toLowerCase(),
-        userRole: "student",
-        ipAddress,
-        action: "auth.login",
-        result: "failure",
-        entityType: "Session",
-        entityId: rawIdentifier.toLowerCase(),
-        details: "Student login failed due to invalid credentials.",
-      });
-      return err("Invalid credentials. Please check your phone/email and password.", 401);
+    if (password.length > 0) {
+      if (!rawIdentifier) {
+        return err("Email or phone number and password are required.", 400);
+      }
+      existing = findStudentByIdentifier(rawIdentifier);
+      if (!existing || !verifyPassword(password, existing.passwordHash)) {
+        writeAuditLog({
+          userId: existing?.id || "anonymous",
+          userName: existing?.name || "Unknown",
+          userEmail: rawIdentifier.toLowerCase(),
+          userRole: "student",
+          ipAddress,
+          action: "auth.login",
+          result: "failure",
+          entityType: "Session",
+          entityId: rawIdentifier.toLowerCase(),
+          details: "Student login failed due to invalid credentials.",
+        });
+        return err("Invalid credentials. Please check your phone/email and password.", 401);
+      }
+    } else {
+      const emailCheck = validateEmail(rawEmail);
+      const phoneCheck = validatePhone(rawPhone);
+      if (!emailCheck.valid || !phoneCheck.valid) {
+        return err("Please enter your registered email address and mobile number.", 400);
+      }
+      const matched = findUserByEmail(emailCheck.normalized);
+      if (!matched) {
+        writeAuditLog({
+          userId: "anonymous",
+          userName: "Unknown",
+          userEmail: emailCheck.normalized,
+          userRole: "student",
+          ipAddress,
+          action: "auth.login",
+          result: "failure",
+          entityType: "Session",
+          entityId: emailCheck.normalized,
+          details: "Student profile login failed: account not found.",
+        });
+        return err(
+          "No student account found with this email and mobile number. Please create an account first.",
+          401,
+        );
+      }
+      if (isAdminOrReviewerRole(matched)) {
+        writeAuditLog({
+          userId: matched.id,
+          userName: matched.name,
+          userEmail: matched.email,
+          userRole: matched.role,
+          ipAddress,
+          action: "auth.login",
+          result: "denied",
+          entityType: "Session",
+          entityId: matched.id,
+          details: "Admin/Reviewer attempted login via Student Portal; redirected to Admin Portal.",
+        });
+        return err(
+          "Reviewer and Super Admin accounts must sign in through the dedicated Admin Portal at /admin/login.",
+          403,
+        );
+      }
+      if (matched.authMode !== "profile") {
+        return err("Please enter your password to sign in to this student account.", 401);
+      }
+      if (normalizePhoneDigits(matched.phone) !== normalizePhoneDigits(phoneCheck.normalized)) {
+        writeAuditLog({
+          userId: matched.id,
+          userName: matched.name,
+          userEmail: matched.email,
+          userRole: "student",
+          ipAddress,
+          action: "auth.login",
+          result: "failure",
+          entityType: "Session",
+          entityId: matched.id,
+          details: "Student profile login failed: mobile number mismatch.",
+        });
+        return err("Mobile number does not match the registered student account.", 401);
+      }
+      existing = matched;
     }
 
     if (isAdminOrReviewerRole(existing)) {

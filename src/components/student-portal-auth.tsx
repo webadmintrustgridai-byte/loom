@@ -1,6 +1,6 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { Link, useNavigate } from "@tanstack/react-router";
-import { AlertCircle, LockKeyhole, Mail, Phone, User, Video } from "lucide-react";
+import { AlertCircle, Mail, Phone, ShieldCheck, User, Video } from "lucide-react";
 import { Logo } from "./logo";
 import { useStudentStore } from "../lib/student-store";
 import { validateEmail, validateFullName, validatePhone } from "../lib/validation";
@@ -15,56 +15,41 @@ export function StudentPortalAuth({ initialMode }: Props) {
   const [name, setName] = useState("");
   const [phone, setPhone] = useState("");
   const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
-  const [confirmPassword, setConfirmPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+
+  useEffect(() => {
+    setError(null);
+  }, [initialMode]);
 
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
     setError(null);
 
+    const emailCheck = validateEmail(email);
+    const phoneCheck = validatePhone(phone);
+
     if (initialMode === "register") {
-      const emailCheck = validateEmail(email);
       const nameCheck = validateFullName(name);
-      const phoneCheck = validatePhone(phone);
-      if (!nameCheck.valid || !phoneCheck.valid) {
-        setError(nameCheck.error || phoneCheck.error || "Check your student details.");
+      if (!nameCheck.valid) {
+        setError(nameCheck.error || "Enter your full name.");
         return;
       }
       if (!emailCheck.valid) {
-        setError(emailCheck.error || "Enter a valid email address for account security.");
+        setError(emailCheck.error || "Enter a valid email address.");
         return;
       }
-      if (password.length < 8) {
-        setError("Password must be at least 8 characters long.");
-        return;
-      }
-      if (password !== confirmPassword) {
-        setError("Passwords do not match.");
+      if (!phoneCheck.valid) {
+        setError(phoneCheck.error || "Enter a valid mobile number.");
         return;
       }
     } else {
-      const trimmedId = email.trim();
-      if (!trimmedId) {
-        setError("Enter your phone number or email address.");
+      if (!emailCheck.valid) {
+        setError(emailCheck.error || "Enter your registered email address.");
         return;
       }
-      if (trimmedId.includes("@")) {
-        const emailCheck = validateEmail(trimmedId);
-        if (!emailCheck.valid) {
-          setError(emailCheck.error || "Enter a valid phone number or email address.");
-          return;
-        }
-      } else {
-        const phoneCheck = validatePhone(trimmedId);
-        if (!phoneCheck.valid) {
-          setError(phoneCheck.error || "Enter a valid phone number or email address.");
-          return;
-        }
-      }
-      if (!password) {
-        setError("Enter your password.");
+      if (!phoneCheck.valid) {
+        setError(phoneCheck.error || "Enter your registered mobile number.");
         return;
       }
     }
@@ -75,14 +60,15 @@ export function StudentPortalAuth({ initialMode }: Props) {
         initialMode === "register"
           ? await register({
               name: validateFullName(name).normalized,
-              phone: validatePhone(phone).normalized,
-              email: validateEmail(email).normalized,
-              password,
-              confirmPassword,
+              phone: phoneCheck.normalized,
+              email: emailCheck.normalized,
             })
-          : await login(email.trim(), password);
+          : await login({
+              email: emailCheck.normalized,
+              phone: phoneCheck.normalized,
+            });
       if (!result.ok) {
-        setError(result.error || "Unable to authenticate your student account.");
+        setError(result.error || "Unable to continue to your student dashboard.");
         return;
       }
       await navigate({ to: "/student/dashboard" });
@@ -102,12 +88,36 @@ export function StudentPortalAuth({ initialMode }: Props) {
           </span>
         </div>
 
-        <h1 className="mt-6 text-2xl font-bold tracking-tight text-slate-900">
+        <div className="mt-6 grid grid-cols-2 gap-1.5 rounded-2xl bg-slate-100 p-1">
+          <Link
+            to="/student/signup"
+            className={`rounded-xl px-3 py-2 text-center text-xs font-semibold transition-colors ${
+              initialMode === "register"
+                ? "bg-white text-slate-900 shadow-xs"
+                : "text-slate-600 hover:text-slate-900"
+            }`}
+          >
+            Create Account
+          </Link>
+          <Link
+            to="/student/login"
+            className={`rounded-xl px-3 py-2 text-center text-xs font-semibold transition-colors ${
+              initialMode === "login"
+                ? "bg-white text-slate-900 shadow-xs"
+                : "text-slate-600 hover:text-slate-900"
+            }`}
+          >
+            Sign In
+          </Link>
+        </div>
+
+        <h1 className="mt-5 text-2xl font-bold tracking-tight text-slate-900">
           {initialMode === "register" ? "Create your student account" : "Welcome back"}
         </h1>
         <p className="mt-1 text-sm leading-relaxed text-slate-600">
-          Sign in with your password to securely access your assessment videos. New students need
-          only their name and phone number as profile details.
+          {initialMode === "register"
+            ? "Enter your student name, email address, and mobile number to create your profile and start your 5-video assessment."
+            : "Sign in with your registered email address and mobile number to continue your 5-video assessment."}
         </p>
 
         <form onSubmit={handleSubmit} className="mt-6 space-y-4" noValidate>
@@ -119,65 +129,36 @@ export function StudentPortalAuth({ initialMode }: Props) {
           )}
 
           {initialMode === "register" && (
-            <>
-              <div>
-                <label
-                  htmlFor="student-name"
-                  className="block text-xs font-semibold text-slate-700"
-                >
-                  Student Name *
-                </label>
-                <div className="relative mt-1.5">
-                  <User className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-                  <input
-                    id="student-name"
-                    autoComplete="name"
-                    required
-                    value={name}
-                    onChange={(event) => setName(event.target.value)}
-                    className="w-full rounded-xl border border-slate-200 py-2.5 pl-10 pr-3.5 text-sm outline-none focus:border-indigo-500"
-                  />
-                </div>
+            <div>
+              <label htmlFor="student-name" className="block text-xs font-semibold text-slate-700">
+                Student Name *
+              </label>
+              <div className="relative mt-1.5">
+                <User className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                <input
+                  id="student-name"
+                  autoComplete="name"
+                  required
+                  value={name}
+                  onChange={(event) => setName(event.target.value)}
+                  placeholder="Enter your full name"
+                  className="w-full rounded-xl border border-slate-200 py-2.5 pl-10 pr-3.5 text-sm outline-none focus:border-indigo-500"
+                />
               </div>
-              <div>
-                <label
-                  htmlFor="student-phone"
-                  className="block text-xs font-semibold text-slate-700"
-                >
-                  Phone Number *
-                </label>
-                <div className="relative mt-1.5">
-                  <Phone className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-                  <input
-                    id="student-phone"
-                    type="tel"
-                    autoComplete="tel"
-                    required
-                    value={phone}
-                    onChange={(event) => setPhone(event.target.value)}
-                    placeholder="+91 98765 43210"
-                    className="w-full rounded-xl border border-slate-200 py-2.5 pl-10 pr-3.5 text-sm outline-none focus:border-indigo-500"
-                  />
-                </div>
-              </div>
-            </>
+            </div>
           )}
 
           <div>
             <label htmlFor="student-email" className="block text-xs font-semibold text-slate-700">
-              {initialMode === "register" ? "Email Address *" : "Phone Number or Email *"}
+              Email Address *
             </label>
             <div className="relative mt-1.5">
               <Mail className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
               <input
                 id="student-email"
-                type={initialMode === "register" ? "email" : "text"}
-                autoComplete={initialMode === "register" ? "email" : "username"}
-                placeholder={
-                  initialMode === "register"
-                    ? "student@college.edu"
-                    : "+91 98765 43210 or student@college.edu"
-                }
+                type="email"
+                autoComplete="email"
+                placeholder="you@college.edu"
                 required
                 value={email}
                 onChange={(event) => setEmail(event.target.value)}
@@ -187,45 +168,23 @@ export function StudentPortalAuth({ initialMode }: Props) {
           </div>
 
           <div>
-            <label
-              htmlFor="student-password"
-              className="block text-xs font-semibold text-slate-700"
-            >
-              Password *
+            <label htmlFor="student-phone" className="block text-xs font-semibold text-slate-700">
+              Mobile Number *
             </label>
             <div className="relative mt-1.5">
-              <LockKeyhole className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+              <Phone className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
               <input
-                id="student-password"
-                type="password"
-                autoComplete={initialMode === "register" ? "new-password" : "current-password"}
+                id="student-phone"
+                type="tel"
+                autoComplete="tel"
                 required
-                value={password}
-                onChange={(event) => setPassword(event.target.value)}
+                value={phone}
+                onChange={(event) => setPhone(event.target.value)}
+                placeholder="+91 98765 43210"
                 className="w-full rounded-xl border border-slate-200 py-2.5 pl-10 pr-3.5 text-sm outline-none focus:border-indigo-500"
               />
             </div>
           </div>
-
-          {initialMode === "register" && (
-            <div>
-              <label
-                htmlFor="student-confirm-password"
-                className="block text-xs font-semibold text-slate-700"
-              >
-                Confirm Password *
-              </label>
-              <input
-                id="student-confirm-password"
-                type="password"
-                autoComplete="new-password"
-                required
-                value={confirmPassword}
-                onChange={(event) => setConfirmPassword(event.target.value)}
-                className="mt-1.5 w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm outline-none focus:border-indigo-500"
-              />
-            </div>
-          )}
 
           <button
             type="submit"
@@ -236,7 +195,7 @@ export function StudentPortalAuth({ initialMode }: Props) {
               ? "Please wait..."
               : initialMode === "register"
                 ? "Create Student Account"
-                : "Sign In"}
+                : "Continue to Student Dashboard"}
           </button>
         </form>
 
@@ -251,9 +210,9 @@ export function StudentPortalAuth({ initialMode }: Props) {
         </p>
 
         <p className="mt-4 flex items-start gap-2 border-t border-slate-100 pt-4 text-[11px] leading-relaxed text-slate-500">
-          <LockKeyhole className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-          Your account password protects your profile and private assessment recordings. Do not
-          share your sign-in details.
+          <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+          Your name, email address, and mobile number identify your 5 assessment videos and status
+          notifications without requiring a separate password.
         </p>
       </div>
     </div>

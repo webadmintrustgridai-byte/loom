@@ -923,5 +923,64 @@ describe("Production Platform Complete Verification Suite", () => {
     expect(bulkClearJson.success).toBe(true);
     expect(bulkClearJson.removedCount).toBeGreaterThanOrEqual(1);
     expect(bulkClearJson.remainingCount).toBe(1);
+
+    // 11. Passwordless student signup + login using ONLY name, email, and mobile number
+    resetRateLimitsForTests();
+    const profileJar: Record<string, string> = {};
+    await api("/api/csrf", { method: "GET" }, profileJar);
+    const simpleRegRes = await api(
+      "/api/student/auth/register",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: "Pooja Shree",
+          email: "pooja.test@college.edu",
+          phone: "7530044868",
+        }),
+      },
+      profileJar,
+    );
+    expect(simpleRegRes.status).toBe(201);
+    const simpleMeRes = await api("/api/student/auth/me", { method: "GET" }, profileJar);
+    expect(simpleMeRes.status).toBe(200);
+    const simpleMeJson = (await simpleMeRes.json()) as {
+      authenticated: boolean;
+      user: { name: string; email: string; phone: string } | null;
+    };
+    expect(simpleMeJson.authenticated).toBe(true);
+    expect(simpleMeJson.user?.name).toBe("Pooja Shree");
+
+    // Re-login with matching email + mobile number works without password
+    const simpleLoginJar: Record<string, string> = {};
+    await api("/api/csrf", { method: "GET" }, simpleLoginJar);
+    const simpleLoginRes = await api(
+      "/api/student/auth/login",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          email: "pooja.test@college.edu",
+          phone: "75300 44868",
+        }),
+      },
+      simpleLoginJar,
+    );
+    expect(simpleLoginRes.status).toBe(200);
+
+    // Mismatched mobile number is rejected (401)
+    const badPhoneLoginRes = await api(
+      "/api/student/auth/login",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          email: "pooja.test@college.edu",
+          phone: "9999999999",
+        }),
+      },
+      {},
+    );
+    expect(badPhoneLoginRes.status).toBe(401);
   }, 20_000);
 });
