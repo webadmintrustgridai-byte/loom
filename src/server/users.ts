@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import type { EnterpriseRole, PortalRole, UserCategory } from "./types";
+import { getFileMtimeMs, writeJsonFileSync } from "./json-persistence";
 
 export type RegisteredUserRecord = {
   id: string;
@@ -35,6 +36,7 @@ function getUsersDbPath(): string {
 let memoryUsers: RegisteredUserRecord[] = [];
 let usersLoaded = false;
 let loadedPath: string | null = null;
+let loadedMtimeMs: number | null = null;
 
 function ensureUsersDir(): void {
   const dir = path.dirname(getUsersDbPath());
@@ -97,7 +99,8 @@ function normalizeUserRecord(raw: Partial<RegisteredUserRecord>): RegisteredUser
 
 function loadUsersDb(): void {
   const dbPath = getUsersDbPath();
-  if (usersLoaded && loadedPath === dbPath) return;
+  const currentMtime = getFileMtimeMs(dbPath);
+  if (usersLoaded && loadedPath === dbPath && loadedMtimeMs === currentMtime) return;
   ensureUsersDir();
   try {
     if (fs.existsSync(dbPath)) {
@@ -114,6 +117,7 @@ function loadUsersDb(): void {
   }
   usersLoaded = true;
   loadedPath = dbPath;
+  loadedMtimeMs = currentMtime;
   seedEnvConfiguredAdminUsers();
 }
 
@@ -221,15 +225,9 @@ function seedEnvConfiguredAdminUsers(): void {
 }
 
 function saveUsersDb(): void {
-  ensureUsersDir();
   const dbPath = getUsersDbPath();
-  const tempPath = `${dbPath}.tmp.${Date.now()}`;
-  try {
-    fs.writeFileSync(tempPath, JSON.stringify(memoryUsers, null, 2), "utf-8");
-    fs.renameSync(tempPath, dbPath);
-  } catch (err) {
-    console.error("Failed to persist users database:", err);
-  }
+  loadedPath = dbPath;
+  loadedMtimeMs = writeJsonFileSync(dbPath, memoryUsers, "users database");
 }
 
 export function toSafeUser(record: RegisteredUserRecord): SafeUserProfile {

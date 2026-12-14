@@ -4,6 +4,7 @@ import crypto from "node:crypto";
 import { listVideos } from "./db";
 import { listRegisteredUsers, type SafeUserProfile } from "./users";
 import type { EnterpriseRole, OrganizationType, UserCategory, VideoAuthor } from "./types";
+import { getFileMtimeMs, writeJsonFileSync } from "./json-persistence";
 
 export type SubscriptionPlan = "free" | "pro" | "enterprise" | "campus";
 export type SubscriptionStatus = "active" | "trial" | "past_due" | "suspended";
@@ -140,6 +141,7 @@ function getEnterpriseDbPath(): string {
 
 let cachedState: EnterpriseDbState | null = null;
 let cachedPath: string | null = null;
+let cachedMtimeMs: number | null = null;
 
 function ensureDir(filePath: string): void {
   const dir = path.dirname(filePath);
@@ -159,7 +161,8 @@ function defaultState(): EnterpriseDbState {
 
 function loadEnterpriseDb(): EnterpriseDbState {
   const dbPath = getEnterpriseDbPath();
-  if (cachedState && cachedPath === dbPath) return cachedState;
+  const currentMtime = getFileMtimeMs(dbPath);
+  if (cachedState && cachedPath === dbPath && cachedMtimeMs === currentMtime) return cachedState;
   ensureDir(dbPath);
   try {
     if (fs.existsSync(dbPath)) {
@@ -181,20 +184,15 @@ function loadEnterpriseDb(): EnterpriseDbState {
     cachedState = defaultState();
   }
   cachedPath = dbPath;
+  cachedMtimeMs = currentMtime;
   return cachedState;
 }
 
 function saveEnterpriseDb(): void {
   const dbPath = getEnterpriseDbPath();
-  ensureDir(dbPath);
   const state = loadEnterpriseDb();
-  const tmp = `${dbPath}.tmp.${Date.now()}`;
-  try {
-    fs.writeFileSync(tmp, JSON.stringify(state, null, 2), "utf-8");
-    fs.renameSync(tmp, dbPath);
-  } catch (err) {
-    console.error("Failed to persist enterprise database:", err);
-  }
+  cachedPath = dbPath;
+  cachedMtimeMs = writeJsonFileSync(dbPath, state, "enterprise database");
 }
 
 // ============================================================================

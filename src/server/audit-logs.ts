@@ -3,6 +3,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import type { AuditLogRecord } from "./types";
 import { syncAuditLogToGoogleSheets } from "./sheets";
+import { getFileMtimeMs, writeJsonFileSync } from "./json-persistence";
 
 function getAuditDbPath(): string {
   return (
@@ -13,6 +14,7 @@ function getAuditDbPath(): string {
 
 let cachedLogs: AuditLogRecord[] = [];
 let loadedPath: string | null = null;
+let loadedMtimeMs: number | null = null;
 
 function ensureDir(filePath: string): void {
   const dir = path.dirname(filePath);
@@ -23,7 +25,8 @@ function ensureDir(filePath: string): void {
 
 function loadLogs(): void {
   const dbPath = getAuditDbPath();
-  if (loadedPath === dbPath) return;
+  const currentMtime = getFileMtimeMs(dbPath);
+  if (loadedPath === dbPath && loadedMtimeMs === currentMtime) return;
   ensureDir(dbPath);
   try {
     if (fs.existsSync(dbPath)) {
@@ -37,18 +40,13 @@ function loadLogs(): void {
     cachedLogs = [];
   }
   loadedPath = dbPath;
+  loadedMtimeMs = currentMtime;
 }
 
 function saveLogs(): void {
   const dbPath = getAuditDbPath();
-  ensureDir(dbPath);
-  const tmp = `${dbPath}.tmp.${Date.now()}`;
-  try {
-    fs.writeFileSync(tmp, JSON.stringify(cachedLogs, null, 2), "utf-8");
-    fs.renameSync(tmp, dbPath);
-  } catch (err) {
-    console.error("Failed to persist audit logs:", err);
-  }
+  loadedPath = dbPath;
+  loadedMtimeMs = writeJsonFileSync(dbPath, cachedLogs, "audit logs");
 }
 
 export function writeAuditLog(entry: {

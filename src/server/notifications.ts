@@ -11,6 +11,7 @@ import type {
 import { escapeHtml } from "./security";
 import { listRegisteredUsers, getEffectivePortalRole } from "./users";
 import { syncNotificationToGoogleSheets } from "./sheets";
+import { getFileMtimeMs, writeJsonFileSync } from "./json-persistence";
 
 function getNotificationsDbPath(): string {
   return (
@@ -21,6 +22,7 @@ function getNotificationsDbPath(): string {
 
 let cachedNotifications: NotificationRecord[] = [];
 let loadedPath: string | null = null;
+let loadedMtimeMs: number | null = null;
 
 type NotificationListener = (notification: NotificationRecord) => void;
 const realtimeListeners = new Set<NotificationListener>();
@@ -51,7 +53,8 @@ function ensureDir(filePath: string): void {
 
 function loadNotificationsDb(): void {
   const dbPath = getNotificationsDbPath();
-  if (loadedPath === dbPath) return;
+  const currentMtime = getFileMtimeMs(dbPath);
+  if (loadedPath === dbPath && loadedMtimeMs === currentMtime) return;
   ensureDir(dbPath);
   try {
     if (fs.existsSync(dbPath)) {
@@ -65,18 +68,13 @@ function loadNotificationsDb(): void {
     cachedNotifications = [];
   }
   loadedPath = dbPath;
+  loadedMtimeMs = currentMtime;
 }
 
 function saveNotificationsDb(): void {
   const dbPath = getNotificationsDbPath();
-  ensureDir(dbPath);
-  const tmp = `${dbPath}.tmp.${Date.now()}`;
-  try {
-    fs.writeFileSync(tmp, JSON.stringify(cachedNotifications, null, 2), "utf-8");
-    fs.renameSync(tmp, dbPath);
-  } catch (err) {
-    console.error("Failed to persist notifications:", err);
-  }
+  loadedPath = dbPath;
+  loadedMtimeMs = writeJsonFileSync(dbPath, cachedNotifications, "notifications");
 }
 
 export function getAdminReviewerRecipientEmails(): string[] {

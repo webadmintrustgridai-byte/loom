@@ -9,6 +9,7 @@ import {
   getAdminReviewerRecipientEmails,
 } from "./notifications";
 import { syncDailyReportToGoogleSheets } from "./sheets";
+import { getFileMtimeMs, writeJsonFileSync } from "./json-persistence";
 
 function getReportsDbPath(): string {
   return (
@@ -19,6 +20,7 @@ function getReportsDbPath(): string {
 
 let cachedReports: DailyStatusReport[] = [];
 let loadedPath: string | null = null;
+let loadedMtimeMs: number | null = null;
 let schedulerHandle: ReturnType<typeof setInterval> | null = null;
 
 function ensureDir(filePath: string): void {
@@ -30,7 +32,8 @@ function ensureDir(filePath: string): void {
 
 function loadReportsDb(): void {
   const dbPath = getReportsDbPath();
-  if (loadedPath === dbPath) return;
+  const currentMtime = getFileMtimeMs(dbPath);
+  if (loadedPath === dbPath && loadedMtimeMs === currentMtime) return;
   ensureDir(dbPath);
   try {
     if (fs.existsSync(dbPath)) {
@@ -44,18 +47,13 @@ function loadReportsDb(): void {
     cachedReports = [];
   }
   loadedPath = dbPath;
+  loadedMtimeMs = currentMtime;
 }
 
 function saveReportsDb(): void {
   const dbPath = getReportsDbPath();
-  ensureDir(dbPath);
-  const tmp = `${dbPath}.tmp.${Date.now()}`;
-  try {
-    fs.writeFileSync(tmp, JSON.stringify(cachedReports, null, 2), "utf-8");
-    fs.renameSync(tmp, dbPath);
-  } catch (err) {
-    console.error("Failed to persist daily reports:", err);
-  }
+  loadedPath = dbPath;
+  loadedMtimeMs = writeJsonFileSync(dbPath, cachedReports, "daily reports");
 }
 
 export function listDailyReports(): DailyStatusReport[] {

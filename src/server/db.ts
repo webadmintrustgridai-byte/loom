@@ -2,14 +2,18 @@ import fs from "node:fs";
 import path from "node:path";
 import type { VideoRecord, CmsDashboardStats, VideoStatus, VideoModerationStatus } from "./types";
 import { SAMPLE_VIDEOS } from "../lib/videos";
+import { getFileMtimeMs, writeJsonFileSync } from "./json-persistence";
 
-const DB_PATH = process.env["DATABASE_FILE"] || path.join(process.cwd(), "data", "videos-db.json");
+function getDbPath(): string {
+  return process.env["DATABASE_FILE"] || path.join(process.cwd(), "data", "videos-db.json");
+}
 
 let memoryVideos: VideoRecord[] = [];
-let initialized = false;
+let loadedPath: string | null = null;
+let loadedMtimeMs: number | null = null;
 
 function ensureDataDir(): void {
-  const dir = path.dirname(DB_PATH);
+  const dir = path.dirname(getDbPath());
   if (!fs.existsSync(dir)) {
     fs.mkdirSync(dir, { recursive: true });
   }
@@ -86,12 +90,14 @@ function seedFromSampleVideos(): VideoRecord[] {
 }
 
 function loadDb(): void {
-  if (initialized) return;
+  const dbPath = getDbPath();
+  const currentMtime = getFileMtimeMs(dbPath);
+  if (loadedPath === dbPath && loadedMtimeMs === currentMtime) return;
   ensureDataDir();
 
   try {
-    if (fs.existsSync(DB_PATH)) {
-      const raw = fs.readFileSync(DB_PATH, "utf-8");
+    if (fs.existsSync(dbPath)) {
+      const raw = fs.readFileSync(dbPath, "utf-8");
       memoryVideos = JSON.parse(raw);
     } else {
       memoryVideos = seedFromSampleVideos();
@@ -101,18 +107,14 @@ function loadDb(): void {
     console.error("Failed to load database file, fallback to seed data:", err);
     memoryVideos = seedFromSampleVideos();
   }
-  initialized = true;
+  loadedPath = dbPath;
+  loadedMtimeMs = getFileMtimeMs(dbPath);
 }
 
 function saveDb(): void {
-  ensureDataDir();
-  const tempPath = `${DB_PATH}.tmp.${Date.now()}`;
-  try {
-    fs.writeFileSync(tempPath, JSON.stringify(memoryVideos, null, 2), "utf-8");
-    fs.renameSync(tempPath, DB_PATH);
-  } catch (err) {
-    console.error("Failed to persist database file:", err);
-  }
+  const dbPath = getDbPath();
+  loadedPath = dbPath;
+  loadedMtimeMs = writeJsonFileSync(dbPath, memoryVideos, "videos database");
 }
 
 export function listVideos(filters?: {

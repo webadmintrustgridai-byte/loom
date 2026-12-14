@@ -2,8 +2,9 @@ import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 
-const STORAGE_DIR =
-  process.env["VIDEO_STORAGE_DIR"] || path.join(process.cwd(), "data", "storage", "videos");
+function getStorageDir(): string {
+  return process.env["VIDEO_STORAGE_DIR"] || path.join(process.cwd(), "data", "storage", "videos");
+}
 const SIGNING_SECRET =
   process.env["PLAYBACK_SIGNING_SECRET"] || "loom-studio-secure-signing-key-2026";
 export const MAX_VIDEO_FILE_SIZE = parseInt(
@@ -26,8 +27,9 @@ export const ALLOWED_MIME_TYPES = new Set([
 
 // Ensure storage directory exists
 export function ensureStorageDir(): void {
-  if (!fs.existsSync(STORAGE_DIR)) {
-    fs.mkdirSync(STORAGE_DIR, { recursive: true });
+  const dir = getStorageDir();
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir, { recursive: true });
   }
 }
 
@@ -61,7 +63,7 @@ export async function saveVideoFile(
  */
 export function getVideoStoragePath(storageKey: string): string {
   const safeKey = path.basename(storageKey);
-  return path.join(STORAGE_DIR, safeKey);
+  return path.join(getStorageDir(), safeKey);
 }
 
 /**

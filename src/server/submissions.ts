@@ -4,6 +4,7 @@ import crypto from "node:crypto";
 import { listVideos, getVideoById, updateVideo } from "./db";
 import { generateSignedPlaybackToken } from "./storage";
 import { syncReviewToGoogleSheets, syncSubmissionToGoogleSheets } from "./sheets";
+import { getFileMtimeMs, writeJsonFileSync } from "./json-persistence";
 import type {
   CmsSyncStatus,
   ReviewHistoryEntry,
@@ -22,6 +23,7 @@ function getSubmissionsDbPath(): string {
 
 let cachedSubmissions: SubmissionRecord[] = [];
 let loadedPath: string | null = null;
+let loadedMtimeMs: number | null = null;
 
 function ensureDir(filePath: string): void {
   const dir = path.dirname(filePath);
@@ -32,7 +34,8 @@ function ensureDir(filePath: string): void {
 
 function loadSubmissionsDb(): void {
   const dbPath = getSubmissionsDbPath();
-  if (loadedPath === dbPath) return;
+  const currentMtime = getFileMtimeMs(dbPath);
+  if (loadedPath === dbPath && loadedMtimeMs === currentMtime) return;
   ensureDir(dbPath);
   try {
     if (fs.existsSync(dbPath)) {
@@ -46,18 +49,13 @@ function loadSubmissionsDb(): void {
     cachedSubmissions = [];
   }
   loadedPath = dbPath;
+  loadedMtimeMs = currentMtime;
 }
 
 function saveSubmissionsDb(): void {
   const dbPath = getSubmissionsDbPath();
-  ensureDir(dbPath);
-  const tmp = `${dbPath}.tmp.${Date.now()}`;
-  try {
-    fs.writeFileSync(tmp, JSON.stringify(cachedSubmissions, null, 2), "utf-8");
-    fs.renameSync(tmp, dbPath);
-  } catch (err) {
-    console.error("Failed to persist submissions database:", err);
-  }
+  loadedPath = dbPath;
+  loadedMtimeMs = writeJsonFileSync(dbPath, cachedSubmissions, "submissions database");
 }
 
 function mapVideoStatusToWorkflow(v: VideoRecord): SubmissionWorkflowStatus {
