@@ -218,4 +218,30 @@ describe("User Registration, Authentication & Profile Management", () => {
     const meAfterData = (await meAfterRes.json()) as { user: { name: string } };
     expect(meAfterData.user.name).toBe("Ruba");
   });
+
+  it("rejects demo login and caller-supplied identities in production", async () => {
+    const previousNodeEnv = process.env["NODE_ENV"];
+    process.env["NODE_ENV"] = "production";
+
+    try {
+      const demoRes = await handleApiRequest(
+        new Request("https://app.example.test/api/auth/demo", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ role: "admin" }),
+        }),
+      );
+      expect(demoRes.status).toBe(404);
+
+      const statsRes = await handleApiRequest(
+        new Request("https://app.example.test/api/stats", {
+          headers: { Authorization: "Bearer u-1", "x-user-id": "u-1" },
+        }),
+      );
+      expect(statsRes.status).toBe(401);
+    } finally {
+      if (previousNodeEnv === undefined) delete process.env["NODE_ENV"];
+      else process.env["NODE_ENV"] = previousNodeEnv;
+    }
+  });
 });

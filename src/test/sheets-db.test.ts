@@ -1,16 +1,25 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
-import { generateUniqueId, SHEET_SCHEMA, testSheetsConnection } from "@/server/sheets";
+import { describe, expect, it, vi } from "vitest";
+import {
+  generateUniqueId,
+  SHEET_SCHEMA,
+  syncUserToGoogleSheets,
+  testSheetsConnection,
+  type SheetUserPayload,
+} from "@/server/sheets";
 import { metadataRepository } from "@/server/db-adapter";
 import { handleApiRequest } from "@/server/api";
 
 describe("Google Sheets Metadata Database & Modular Adapter", () => {
-  it("defines all 10 required spreadsheet tabs and exact column headers", () => {
+  it("defines the spreadsheet tabs without storing password hashes", () => {
     expect(Object.keys(SHEET_SCHEMA)).toEqual([
       "Users",
       "Videos",
+      "Submissions",
+      "Reviews",
+      "Notifications",
       "Categories",
       "Tags",
       "VideoTags",
@@ -20,8 +29,12 @@ describe("Google Sheets Metadata Database & Modular Adapter", () => {
       "VideoTranscripts",
       "ActivityLogs",
     ]);
-    expect(SHEET_SCHEMA.Users).toContain("password_hash");
+    expect(SHEET_SCHEMA.Users).not.toContain("password_hash");
     expect(SHEET_SCHEMA.Videos).toContain("storage_key");
+    expect(SHEET_SCHEMA.Videos).toContain("author_email");
+    expect(SHEET_SCHEMA.Videos).toContain("cms_url");
+    expect(SHEET_SCHEMA.Submissions).toContain("application_number");
+    expect(SHEET_SCHEMA.Reviews).toContain("rejection_reason");
     expect(SHEET_SCHEMA.ActivityLogs).toContain("log_id");
   });
 
@@ -33,7 +46,77 @@ describe("Google Sheets Metadata Database & Modular Adapter", () => {
     const status = await testSheetsConnection();
     expect(status.configured).toBe(false);
     expect(status.connected).toBe(false);
-    expect(status.missingTabs.length).toBe(10);
+    expect(status.missingTabs.length).toBe(Object.keys(SHEET_SCHEMA).length);
+  });
+
+  it("authenticates Apps Script webhook syncs and excludes password hashes", async () => {
+    const previousUrl = process.env["GOOGLE_SHEETS_WEBHOOK_URL"];
+    const previousSecret = process.env["GOOGLE_SHEETS_WEBHOOK_SECRET"];
+    const fetchMock = vi.fn<typeof fetch>(
+      async () =>
+        new Response(JSON.stringify({ synced: true }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+    );
+    process.env["GOOGLE_SHEETS_WEBHOOK_URL"] = "https://script.google.com/macros/s/test/exec";
+    process.env["GOOGLE_SHEETS_WEBHOOK_SECRET"] = "test-shared-secret";
+    vi.stubGlobal("fetch", fetchMock);
+
+    try {
+      const user = {
+        id: "student-1",
+        name: "Student One",
+        email: "student@example.test",
+        role: "creator",
+        passwordHash: "must-not-sync",
+      } as SheetUserPayload;
+      const result = await syncUserToGoogleSheets("register", user);
+
+      expect(result.synced).toBe(true);
+      const request = fetchMock.mock.calls[0]?.[1];
+      const payload = JSON.parse(String(request?.body)) as {
+        apiSecret: string;
+        user: Record<string, unknown>;
+      };
+      expect(payload.apiSecret).toBe("test-shared-secret");
+      expect(payload.user).not.toHaveProperty("passwordHash");
+      expect(payload.user).not.toHaveProperty("password_hash");
+      expect(new Headers(request?.headers).get("x-webhook-secret")).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+      if (previousUrl === undefined) delete process.env["GOOGLE_SHEETS_WEBHOOK_URL"];
+      else process.env["GOOGLE_SHEETS_WEBHOOK_URL"] = previousUrl;
+      if (previousSecret === undefined) delete process.env["GOOGLE_SHEETS_WEBHOOK_SECRET"];
+      else process.env["GOOGLE_SHEETS_WEBHOOK_SECRET"] = previousSecret;
+    }
+  });
+
+  it("does not call an Apps Script webhook without its shared secret", async () => {
+    const previousUrl = process.env["GOOGLE_SHEETS_WEBHOOK_URL"];
+    const previousSecret = process.env["GOOGLE_SHEETS_WEBHOOK_SECRET"];
+    const fetchMock = vi.fn<typeof fetch>();
+    process.env["GOOGLE_SHEETS_WEBHOOK_URL"] = "https://script.google.com/macros/s/test/exec";
+    delete process.env["GOOGLE_SHEETS_WEBHOOK_SECRET"];
+    vi.stubGlobal("fetch", fetchMock);
+
+    try {
+      const result = await syncUserToGoogleSheets("register", {
+        id: "student-2",
+        name: "Student Two",
+        email: "student2@example.test",
+        role: "creator",
+      });
+      expect(result.synced).toBe(false);
+      expect(result.reason).toContain("GOOGLE_SHEETS_WEBHOOK_SECRET");
+      expect(fetchMock).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+      if (previousUrl === undefined) delete process.env["GOOGLE_SHEETS_WEBHOOK_URL"];
+      else process.env["GOOGLE_SHEETS_WEBHOOK_URL"] = previousUrl;
+      if (previousSecret === undefined) delete process.env["GOOGLE_SHEETS_WEBHOOK_SECRET"];
+      else process.env["GOOGLE_SHEETS_WEBHOOK_SECRET"] = previousSecret;
+    }
   });
 
   it("performs CRUD, search, unique ID generation, and duplicate prevention via modular repository", async () => {
@@ -108,7 +191,7 @@ describe("Google Sheets Metadata Database & Modular Adapter", () => {
         schemaTabs: string[];
       };
       expect(statusJson.configured).toBe(false);
-      expect(statusJson.schemaTabs.length).toBe(10);
+      expect(statusJson.schemaTabs.length).toBe(Object.keys(SHEET_SCHEMA).length);
 
       const postRes = await handleApiRequest(
         new Request("http://localhost/api/cms/Tags", {

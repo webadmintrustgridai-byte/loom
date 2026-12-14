@@ -142,54 +142,57 @@ export function AuthForm({ mode }: { mode: "login" | "signup" }) {
               : "Access your videos, library, and studio dashboard."}
           </p>
 
-          {/* Quick Demo Persona Shortcuts */}
-          <div className="mt-6 rounded-2xl border bg-muted/30 p-3.5 space-y-2">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-bold uppercase tracking-wider text-muted-foreground flex items-center gap-1">
-                <Sparkles className="h-3.5 w-3.5 text-primary" />
-                1-Click Demo Login
-              </span>
-              <span className="text-[10px] text-muted-foreground">Switch personas</span>
+          {import.meta.env.DEV && (
+            <div className="mt-6 rounded-2xl border bg-muted/30 p-3.5 space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold uppercase tracking-wider text-muted-foreground flex items-center gap-1">
+                  <Sparkles className="h-3.5 w-3.5 text-primary" />
+                  1-Click Demo Login
+                </span>
+                <span className="text-[10px] text-muted-foreground">Switch personas</span>
+              </div>
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                <button
+                  type="button"
+                  disabled={loading}
+                  onClick={() => handleDemoLogin("admin", "admin@loomstudio.io", "Ruba")}
+                  className="flex flex-col items-center justify-center rounded-xl border bg-card p-2 text-xs font-semibold shadow-xs hover:border-primary hover:text-primary transition"
+                >
+                  <Shield className="h-4 w-4 mb-1 text-purple-600" />
+                  <span>Ruba (Admin)</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={loading}
+                  onClick={() =>
+                    handleDemoLogin("creator", "creator@loomstudio.io", "Elena Rostova")
+                  }
+                  className="flex flex-col items-center justify-center rounded-xl border bg-card p-2 text-xs font-semibold shadow-xs hover:border-primary hover:text-primary transition"
+                >
+                  <Video className="h-4 w-4 mb-1 text-blue-600" />
+                  <span>Creator</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={loading}
+                  onClick={() => handleDemoLogin("moderator", "mod@loomstudio.io", "Marcus Vance")}
+                  className="flex flex-col items-center justify-center rounded-xl border bg-card p-2 text-xs font-semibold shadow-xs hover:border-primary hover:text-primary transition"
+                >
+                  <Eye className="h-4 w-4 mb-1 text-amber-600" />
+                  <span>Moderator</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={loading}
+                  onClick={() => handleDemoLogin("viewer", "viewer@loomstudio.io", "Sarah Connor")}
+                  className="flex flex-col items-center justify-center rounded-xl border bg-card p-2 text-xs font-semibold shadow-xs hover:border-primary hover:text-primary transition"
+                >
+                  <User className="h-4 w-4 mb-1 text-emerald-600" />
+                  <span>Viewer</span>
+                </button>
+              </div>
             </div>
-            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-              <button
-                type="button"
-                disabled={loading}
-                onClick={() => handleDemoLogin("admin", "admin@loomstudio.io", "Ruba")}
-                className="flex flex-col items-center justify-center rounded-xl border bg-card p-2 text-xs font-semibold shadow-xs hover:border-primary hover:text-primary transition"
-              >
-                <Shield className="h-4 w-4 mb-1 text-purple-600" />
-                <span>Ruba (Admin)</span>
-              </button>
-              <button
-                type="button"
-                disabled={loading}
-                onClick={() => handleDemoLogin("creator", "creator@loomstudio.io", "Elena Rostova")}
-                className="flex flex-col items-center justify-center rounded-xl border bg-card p-2 text-xs font-semibold shadow-xs hover:border-primary hover:text-primary transition"
-              >
-                <Video className="h-4 w-4 mb-1 text-blue-600" />
-                <span>Creator</span>
-              </button>
-              <button
-                type="button"
-                disabled={loading}
-                onClick={() => handleDemoLogin("moderator", "mod@loomstudio.io", "Marcus Vance")}
-                className="flex flex-col items-center justify-center rounded-xl border bg-card p-2 text-xs font-semibold shadow-xs hover:border-primary hover:text-primary transition"
-              >
-                <Eye className="h-4 w-4 mb-1 text-amber-600" />
-                <span>Moderator</span>
-              </button>
-              <button
-                type="button"
-                disabled={loading}
-                onClick={() => handleDemoLogin("viewer", "viewer@loomstudio.io", "Sarah Connor")}
-                className="flex flex-col items-center justify-center rounded-xl border bg-card p-2 text-xs font-semibold shadow-xs hover:border-primary hover:text-primary transition"
-              >
-                <User className="h-4 w-4 mb-1 text-emerald-600" />
-                <span>Viewer</span>
-              </button>
-            </div>
-          </div>
+          )}
 
           <div className="relative my-6 text-center">
             <div className="absolute inset-0 flex items-center">
@@ -459,13 +462,12 @@ export function AuthForm({ mode }: { mode: "login" | "signup" }) {
           <div className="flex items-center gap-3">
             <div className="rounded-xl bg-white/95 p-1.5 shadow-sm">
               <img
-                src="/rit-logo.png"
-                alt="Ramco Institute of Technology"
-                className="h-9 w-auto object-contain"
+                src="/trustgrid-logo.png"
+                alt="TrustGrid"
+                className="h-10 w-auto object-contain"
               />
             </div>
             <div>
-              <span className="block text-sm font-black tracking-wide text-white">TRUSTGRID</span>
               <span className="block text-[11px] font-semibold text-amber-200">
                 AI SDE/FDE Internship 2028 G3
               </span>
@@ -498,7 +500,7 @@ export function AuthForm({ mode }: { mode: "login" | "signup" }) {
         </div>
 
         <div className="relative z-10 text-xs text-white/75">
-          © 2026 TRUSTGRID · AI SDE/FDE Internship 2028 G3 · Ramco Institute of Technology.
+          © 2026 TRUSTGRID · AI SDE/FDE Internship 2028 G3.
         </div>
       </div>
     </div>

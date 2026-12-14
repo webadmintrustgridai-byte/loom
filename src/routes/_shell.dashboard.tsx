@@ -201,13 +201,12 @@ function DashboardPage() {
             <div className="flex flex-wrap items-center gap-3">
               <div className="rounded-xl bg-white/95 p-1.5 shadow-sm">
                 <img
-                  src="/rit-logo.png"
-                  alt="Ramco Institute of Technology"
+                  src="/trustgrid-logo.png"
+                  alt="TrustGrid"
                   className="h-9 w-auto object-contain"
                 />
               </div>
               <div className="flex flex-col">
-                <span className="text-sm font-black tracking-wider text-white">TRUSTGRID</span>
                 <span className="text-xs font-semibold text-amber-200">
                   AI SDE/FDE Internship 2028 G3
                 </span>

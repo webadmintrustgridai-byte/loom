@@ -5,9 +5,18 @@ import { findUserById, toSafeUser, type SafeUserProfile } from "./users";
 const SESSION_COOKIE_NAME = "loom_session";
 const SESSION_SECRET =
   process.env["SESSION_SECRET"] ||
-  process.env["PLAYBACK_SIGNING_SECRET"] ||
-  "loom-studio-session-secret-2026";
+  (process.env["NODE_ENV"] === "production" ? "" : "loom-studio-session-secret-2026");
+if (process.env["NODE_ENV"] === "production" && SESSION_SECRET.length < 32) {
+  throw new Error("SESSION_SECRET must contain at least 32 characters in production.");
+}
 const SESSION_MAX_AGE_SEC = 60 * 60 * 24 * 7; // 7 days
+
+export class AuthenticationRequiredError extends Error {
+  constructor() {
+    super("Authentication required.");
+    this.name = "AuthenticationRequiredError";
+  }
+}
 
 export const KNOWN_USERS: Record<string, VideoAuthor> = {
   "u-1": {
@@ -160,7 +169,8 @@ export function getSessionUserProfile(request: Request): SafeUserProfile | null 
       organization: "Loom Studio Workspace",
       designation: demoUser.role === "admin" ? "Super Administrator" : "Team Member",
       role: (session.role as SafeUserProfile["role"]) || "creator",
-      userCategory: demoUser.userCategory || (demoUser.role === "admin" ? "super_admin" : "direct_user"),
+      userCategory:
+        demoUser.userCategory || (demoUser.role === "admin" ? "super_admin" : "direct_user"),
       accountStatus: "active",
       title: demoUser.role === "admin" ? "Super Administrator" : "Team Member",
       createdAt: new Date().toISOString(),
@@ -193,6 +203,8 @@ export function getOptionalAuthenticatedUser(request: Request): VideoAuthor | nu
     const known = KNOWN_USERS[session.userId];
     if (known) return known;
   }
+
+  if (process.env["NODE_ENV"] === "production") return null;
 
   const authHeader = request.headers.get("authorization") || request.headers.get("Authorization");
   const userIdHeader = request.headers.get("x-user-id");
@@ -233,63 +245,10 @@ export function getOptionalAuthenticatedUser(request: Request): VideoAuthor | nu
 }
 
 export function getAuthenticatedUser(request: Request): VideoAuthor {
-  const session = getSessionFromRequest(request);
-  if (session) {
-    const dbUser = findUserById(session.userId);
-    if (dbUser) {
-      return {
-        id: dbUser.id,
-        name: dbUser.name,
-        email: dbUser.email,
-        role: dbUser.role,
-        userCategory: dbUser.userCategory,
-        ...(dbUser.organizationId ? { organizationId: dbUser.organizationId } : {}),
-        ...(dbUser.organization ? { organizationName: dbUser.organization } : {}),
-        avatar: dbUser.name.slice(0, 2).toUpperCase(),
-      };
-    }
-    const known = KNOWN_USERS[session.userId];
-    if (known) return known;
-  }
-
-  // Check Authorization header (e.g. "Bearer u-1") or x-user-id
-  const authHeader = request.headers.get("authorization") || request.headers.get("Authorization");
-  const userIdHeader = request.headers.get("x-user-id");
-
-  let userId = "u-1"; // Default to session user if not provided in header
-  if (authHeader && authHeader.startsWith("Bearer ")) {
-    userId = authHeader.substring(7).trim();
-  } else if (userIdHeader) {
-    userId = userIdHeader.trim();
-  }
-
-  const dbUser = findUserById(userId);
-  if (dbUser) {
-    return {
-      id: dbUser.id,
-      name: dbUser.name,
-      email: dbUser.email,
-      role: dbUser.role,
-      userCategory: dbUser.userCategory,
-      ...(dbUser.organizationId ? { organizationId: dbUser.organizationId } : {}),
-      ...(dbUser.organization ? { organizationName: dbUser.organization } : {}),
-      avatar: dbUser.name.slice(0, 2).toUpperCase(),
-    };
-  }
-
-  const foundUser = KNOWN_USERS[userId];
-  if (foundUser) {
-    return foundUser;
-  }
-
-  return {
-    id: userId,
-    name: "Authenticated Creator",
-    email: `${userId}@loomstudio.internal`,
-    role: "creator",
-    userCategory: "direct_user",
-    avatar: "AC",
-  };
+  const user = getOptionalAuthenticatedUser(request);
+  if (user) return user;
+  if (process.env["NODE_ENV"] === "production") throw new AuthenticationRequiredError();
+  return KNOWN_USERS["u-1"]!;
 }
 
 function isPlatformSuperAdmin(user: VideoAuthor): boolean {
@@ -336,7 +295,10 @@ export function canViewVideo(user: VideoAuthor | null, video: VideoRecord): bool
   if (video.status === "Rejected") {
     if (!user) return false;
     if (isPlatformSuperAdmin(user) || isSameOrgAdmin(user, video)) return true;
-    if (user.role === "moderator" && (!video.organizationId || user.organizationId === video.organizationId)) {
+    if (
+      user.role === "moderator" &&
+      (!video.organizationId || user.organizationId === video.organizationId)
+    ) {
       return true;
     }
     return video.ownerId === user.id;

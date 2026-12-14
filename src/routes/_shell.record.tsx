@@ -514,21 +514,14 @@ export function StudioPage({
 
   return (
     <div className="space-y-6">
-      {/* Studio Header with TRUSTGRID & Ramco Institute of Technology Branding */}
+      {/* Studio Header with TrustGrid branding */}
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 rounded-3xl border bg-card p-5 shadow-card">
         <div className="flex items-start sm:items-center gap-3.5">
           <div className="rounded-xl border bg-white p-1.5 shadow-xs shrink-0">
-            <img
-              src="/rit-logo.png"
-              alt="Ramco Institute of Technology"
-              className="h-10 w-auto object-contain"
-            />
+            <img src="/trustgrid-logo.png" alt="TrustGrid" className="h-10 w-auto object-contain" />
           </div>
           <div>
             <div className="flex flex-wrap items-center gap-2">
-              <span className="text-xs font-black tracking-wider text-primary uppercase">
-                TRUSTGRID
-              </span>
               <span className="rounded-full border border-amber-500/30 bg-amber-500/10 px-2.5 py-0.5 text-[11px] font-semibold text-amber-800 dark:text-amber-300">
                 AI SDE/FDE Internship 2028 G3
               </span>

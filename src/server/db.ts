@@ -32,8 +32,11 @@ function normalizeModeration(status?: string | undefined): VideoModerationStatus
   if (!status) return "Approved";
   const s = status.toLowerCase();
   if (s === "approved") return "Approved";
+  if (s === "in review") return "In Review";
   if (s === "pending" || s === "needs review" || s === "flagged") return "Pending";
   if (s === "rejected") return "Rejected";
+  if (s === "resubmission required" || s === "reupload required") return "Resubmission Required";
+  if (s === "on hold" || s === "hold") return "On Hold";
   if (s === "escalated") return "Escalated";
   return "Approved";
 }

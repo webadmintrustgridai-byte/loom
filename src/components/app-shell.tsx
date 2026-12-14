@@ -34,14 +34,12 @@ import {
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Logo } from "./logo";
 import { useVideos } from "@/lib/video-store";
-import type { UserRole } from "@/lib/videos";
 
 export function AppShell({ children }: { children: ReactNode }) {
   const [open, setOpen] = useState(false);
   const path = useRouterState({ select: (r) => r.location.pathname });
   const nav = useNavigate();
-  const { user, setRole, notifications, logoutUser, updateProfile } = useVideos();
-  const [roleMenuOpen, setRoleMenuOpen] = useState(false);
+  const { user, notifications, logoutUser, updateProfile } = useVideos();
 
   // Top-right profile dropdown & modals
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
@@ -164,15 +162,6 @@ export function AppShell({ children }: { children: ReactNode }) {
 
   const availablePrimary = primaryNav.filter((item) => item.roles.includes(currentRole));
   const availableAdmin = adminNav.filter((item) => item.roles.includes(currentRole));
-
-  const roleColors: Record<UserRole, string> = {
-    super_admin: "bg-purple-500/10 text-purple-700 border-purple-300 dark:text-purple-300",
-    org_admin: "bg-indigo-500/10 text-indigo-700 border-indigo-300 dark:text-indigo-300",
-    admin: "bg-purple-500/10 text-purple-700 border-purple-300 dark:text-purple-300",
-    creator: "bg-blue-500/10 text-blue-700 border-blue-300 dark:text-blue-300",
-    moderator: "bg-amber-500/10 text-amber-700 border-amber-300 dark:text-amber-300",
-    viewer: "bg-emerald-500/10 text-emerald-700 border-emerald-300 dark:text-emerald-300",
-  };
 
   const sidebar = (
     <div className="flex h-full flex-col gap-5 p-4 overflow-y-auto">
@@ -307,41 +296,10 @@ export function AppShell({ children }: { children: ReactNode }) {
                 <p className="truncate text-[11px] text-muted-foreground">{user?.email}</p>
               </div>
             </div>
-            <button
-              onClick={() => setRoleMenuOpen((v) => !v)}
-              className="flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-semibold hover:bg-muted transition"
-              title="Switch demo role"
-            >
-              <span className={`capitalize ${roleColors[currentRole]}`}>{currentRole}</span>
-              <ChevronDown className="h-3 w-3 text-muted-foreground" />
-            </button>
+            <span className="rounded-lg border px-2 py-1 text-[11px] font-semibold capitalize text-muted-foreground">
+              {currentRole.replace("_", " ")}
+            </span>
           </div>
-
-          {/* Role selector dropdown */}
-          {roleMenuOpen && (
-            <div className="mt-3 space-y-1 rounded-xl border bg-background p-1.5 shadow-card">
-              <p className="px-2 py-1 text-[10px] font-semibold text-muted-foreground">
-                Preview Navigation As Role:
-              </p>
-              {(["admin", "creator", "moderator", "viewer"] as UserRole[]).map((r) => (
-                <button
-                  key={r}
-                  onClick={() => {
-                    setRole(r);
-                    setRoleMenuOpen(false);
-                  }}
-                  className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-xs font-medium capitalize transition ${
-                    currentRole === r
-                      ? "bg-accent text-primary font-bold"
-                      : "hover:bg-muted text-foreground"
-                  }`}
-                >
-                  <span>{r}</span>
-                  {currentRole === r && <span className="h-1.5 w-1.5 rounded-full bg-primary" />}
-                </button>
-              ))}
-            </div>
-          )}
         </div>
 
         {/* Demo Mode Notice */}

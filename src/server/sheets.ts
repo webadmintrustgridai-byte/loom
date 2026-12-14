@@ -8,7 +8,6 @@ export const SHEET_SCHEMA = {
     "phone",
     "organization",
     "designation",
-    "password_hash",
     "role",
     "created_at",
   ],
@@ -26,6 +25,64 @@ export const SHEET_SCHEMA = {
     "visibility",
     "status",
     "created_at",
+    "author_name",
+    "author_email",
+    "assignment_id",
+    "assignment_title",
+    "cms_url",
+    "review_status",
+    "reviewer_id",
+    "review_date",
+    "review_comments",
+    "rejection_reason",
+    "resubmission_count",
+    "updated_at",
+  ],
+  Submissions: [
+    "submission_id",
+    "student_id",
+    "student_name",
+    "student_email",
+    "student_phone",
+    "application_number",
+    "video_id",
+    "file_name",
+    "upload_timestamp",
+    "duration_seconds",
+    "file_size_bytes",
+    "storage_path",
+    "cms_url",
+    "cms_entry_id",
+    "review_status",
+    "reviewer_id",
+    "review_date",
+    "comments",
+    "rejection_reason",
+    "resubmission_count",
+  ],
+  Reviews: [
+    "review_id",
+    "submission_id",
+    "video_id",
+    "reviewer_id",
+    "reviewer_name",
+    "status",
+    "comments",
+    "rejection_reason",
+    "created_at",
+    "updated_at",
+  ],
+  Notifications: [
+    "notification_id",
+    "user_id",
+    "email",
+    "event_type",
+    "subject",
+    "message",
+    "submission_id",
+    "cms_url",
+    "status",
+    "created_at",
   ],
   Categories: ["category_id", "category_name", "description", "created_at"],
   Tags: ["tag_id", "tag_name", "created_at"],
@@ -41,7 +98,19 @@ export const SHEET_SCHEMA = {
     "transcription_status",
     "created_at",
   ],
-  ActivityLogs: ["log_id", "user_id", "action", "entity_type", "entity_id", "timestamp"],
+  ActivityLogs: [
+    "log_id",
+    "user_id",
+    "action",
+    "entity_type",
+    "entity_id",
+    "timestamp",
+    "actor_name",
+    "actor_email",
+    "result",
+    "ip_address",
+    "details",
+  ],
 } as const;
 
 export type SheetTabName = keyof typeof SHEET_SCHEMA;
@@ -53,7 +122,6 @@ export type SheetUserPayload = {
   phone?: string | undefined;
   organization?: string | undefined;
   designation?: string | undefined;
-  passwordHash?: string | undefined;
   role: string;
   createdAt?: string | undefined;
   updatedAt?: string | undefined;
@@ -67,6 +135,9 @@ export type SheetVideoPayload = {
   originalFilename?: string | undefined;
   authorName: string;
   authorEmail: string;
+  authorPhone?: string | undefined;
+  applicationNumber?: string | undefined;
+  cmsEntryId?: string | undefined;
   storageKey: string;
   mimeType: string;
   fileSize: number;
@@ -75,6 +146,15 @@ export type SheetVideoPayload = {
   visibility: string;
   category: string;
   tags: string[];
+  assignmentId?: string | undefined;
+  assignmentTitle?: string | undefined;
+  cmsUrl?: string | undefined;
+  reviewStatus?: string | undefined;
+  reviewerId?: string | undefined;
+  reviewDate?: string | undefined;
+  reviewComments?: string | undefined;
+  rejectionReason?: string | undefined;
+  resubmissionCount?: number | undefined;
   createdAt: string;
   updatedAt: string;
 };
@@ -143,6 +223,46 @@ function base64UrlEncode(input: string | Buffer): string {
     .replace(/=/g, "")
     .replace(/\+/g, "-")
     .replace(/\//g, "_");
+}
+
+async function postWebhook(payload: Record<string, unknown>): Promise<SheetSyncResult> {
+  const webhookUrl = process.env["GOOGLE_SHEETS_WEBHOOK_URL"]?.trim();
+  if (!webhookUrl) return { synced: false, reason: "Webhook not configured" };
+  const secret = process.env["GOOGLE_SHEETS_WEBHOOK_SECRET"]?.trim();
+  if (!secret) {
+    return {
+      synced: false,
+      provider: "webhook",
+      reason: "GOOGLE_SHEETS_WEBHOOK_SECRET is not configured",
+    };
+  }
+
+  try {
+    const res = await fetch(webhookUrl, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ...payload, apiSecret: secret }),
+    });
+    if (!res.ok) {
+      return { synced: false, provider: "webhook", reason: `Webhook returned HTTP ${res.status}` };
+    }
+
+    const result = (await res.json()) as { synced?: boolean; error?: string };
+    if (result.synced !== true) {
+      return {
+        synced: false,
+        provider: "webhook",
+        reason: result.error || "Webhook rejected the sync request",
+      };
+    }
+    return { synced: true, provider: "webhook" };
+  } catch (err) {
+    return {
+      synced: false,
+      provider: "webhook",
+      reason: err instanceof Error ? err.message : "Webhook failed",
+    };
+  }
 }
 
 async function getGoogleAccessToken(clientEmail: string, privateKeyRaw: string): Promise<string> {
@@ -242,6 +362,17 @@ type SpreadsheetMetadata = {
   sheets?: { properties?: { sheetId?: number; title?: string } }[];
 };
 
+function columnName(oneBasedIndex: number): string {
+  let index = oneBasedIndex;
+  let name = "";
+  while (index > 0) {
+    const remainder = (index - 1) % 26;
+    name = String.fromCharCode(65 + remainder) + name;
+    index = Math.floor((index - 1) / 26);
+  }
+  return name;
+}
+
 async function getSpreadsheetMetadata(spreadsheetId: string): Promise<Map<string, number>> {
   const url = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
     spreadsheetId,
@@ -274,7 +405,8 @@ export async function ensureSpreadsheetSchema(force: boolean = false): Promise<{
   }
 
   return withTabLock("__schema__", async () => {
-    const existing = await getSpreadsheetMetadata(cfg.spreadsheetId);
+    let existing = await getSpreadsheetMetadata(cfg.spreadsheetId);
+    const originalTabs = Array.from(existing.keys());
     const missingTabs = (Object.keys(SHEET_SCHEMA) as SheetTabName[]).filter(
       (tab) => !existing.has(tab),
     );
@@ -291,12 +423,46 @@ export async function ensureSpreadsheetSchema(force: boolean = false): Promise<{
           })),
         }),
       });
+      existing = await getSpreadsheetMetadata(cfg.spreadsheetId);
     }
 
-    // Ensure row 1 headers exist on each tab
+    const userSheetId = existing.get("Users");
+    if (userSheetId !== undefined) {
+      const usersHeaderUrl = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
+        cfg.spreadsheetId,
+      )}/values/${encodeURIComponent("Users!A1:ZZ1")}`;
+      const usersHeaderRes = await sheetsFetch(usersHeaderUrl, { method: "GET" });
+      const usersHeaderData = (await usersHeaderRes.json()) as { values?: string[][] };
+      const usersHeaders = usersHeaderData.values?.[0] ?? [];
+      const passwordHashColumns = usersHeaders
+        .map((header, index) => (header === "password_hash" ? index : -1))
+        .filter((index) => index >= 0)
+        .sort((a, b) => b - a);
+      if (passwordHashColumns.length > 0) {
+        const batchUrl = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
+          cfg.spreadsheetId,
+        )}:batchUpdate`;
+        await sheetsFetch(batchUrl, {
+          method: "POST",
+          body: JSON.stringify({
+            requests: passwordHashColumns.map((index) => ({
+              deleteDimension: {
+                range: {
+                  sheetId: userSheetId,
+                  dimension: "COLUMNS",
+                  startIndex: index,
+                  endIndex: index + 1,
+                },
+              },
+            })),
+          }),
+        });
+      }
+    }
+
     for (const tab of Object.keys(SHEET_SCHEMA) as SheetTabName[]) {
       const headers = SHEET_SCHEMA[tab];
-      const headerRange = `${tab}!A1:${String.fromCharCode(64 + headers.length)}1`;
+      const headerRange = `${tab}!A1:ZZ1`;
       const checkRes = await sheetsFetch(
         `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
           cfg.spreadsheetId,
@@ -304,15 +470,41 @@ export async function ensureSpreadsheetSchema(force: boolean = false): Promise<{
         { method: "GET" },
       );
       const checkJson = (await checkRes.json()) as { values?: string[][] };
-      const firstRow = checkJson.values?.[0] ?? [];
+      const firstRow = [...(checkJson.values?.[0] ?? [])];
+      while (firstRow.length > 0 && !firstRow[firstRow.length - 1]) firstRow.pop();
       if (firstRow.length === 0) {
+        const writeRange = `${tab}!A1:${columnName(headers.length)}1`;
         await sheetsFetch(
           `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
             cfg.spreadsheetId,
-          )}/values/${encodeURIComponent(headerRange)}?valueInputOption=RAW`,
+          )}/values/${encodeURIComponent(writeRange)}?valueInputOption=RAW`,
           {
             method: "PUT",
             body: JSON.stringify({ values: [[...headers]] }),
+          },
+        );
+        continue;
+      }
+
+      const prefixMatches = firstRow.every((header, index) => headers[index] === header);
+      if (!prefixMatches || firstRow.length > headers.length) {
+        throw new Error(
+          `Google Sheets schema mismatch in "${tab}". Update or migrate its header row before syncing.`,
+        );
+      }
+
+      if (firstRow.length < headers.length) {
+        const startColumn = columnName(firstRow.length + 1);
+        const endColumn = columnName(headers.length);
+        const missingHeaders = headers.slice(firstRow.length);
+        const appendRange = `${tab}!${startColumn}1:${endColumn}1`;
+        await sheetsFetch(
+          `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
+            cfg.spreadsheetId,
+          )}/values/${encodeURIComponent(appendRange)}?valueInputOption=RAW`,
+          {
+            method: "PUT",
+            body: JSON.stringify({ values: [missingHeaders] }),
           },
         );
       }
@@ -321,7 +513,7 @@ export async function ensureSpreadsheetSchema(force: boolean = false): Promise<{
     schemaVerifiedForId = cfg.spreadsheetId;
     return {
       createdTabs: missingTabs,
-      existingTabs: Array.from(existing.keys()),
+      existingTabs: originalTabs,
     };
   });
 }
@@ -353,7 +545,7 @@ export async function readRecords<T extends Record<string, string>>(
   await ensureSpreadsheetSchema();
 
   const headers = SHEET_SCHEMA[tab];
-  const range = `${tab}!A2:${String.fromCharCode(64 + headers.length)}`;
+  const range = `${tab}!A2:${columnName(headers.length)}`;
   const res = await sheetsFetch(
     `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
       cfg.spreadsheetId,
@@ -420,7 +612,7 @@ export async function insertRecord<T extends Record<string, unknown>>(
     }
 
     const rowValues = recordToRow(headers, record);
-    const range = `${tab}!A:${String.fromCharCode(64 + headers.length)}`;
+    const range = `${tab}!A:${columnName(headers.length)}`;
     await sheetsFetch(
       `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
         cfg.spreadsheetId,
@@ -458,7 +650,7 @@ export async function updateRecord(
     const merged: Record<string, unknown> = { ...current, ...updates };
     const rowValues = recordToRow(headers, merged);
     const sheetRowNum = idx + 2; // 1-indexed, skipping header row 1
-    const range = `${tab}!A${sheetRowNum}:${String.fromCharCode(64 + headers.length)}${sheetRowNum}`;
+    const range = `${tab}!A${sheetRowNum}:${columnName(headers.length)}${sheetRowNum}`;
 
     await sheetsFetch(
       `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
@@ -571,25 +763,18 @@ export async function syncUserToGoogleSheets(
   user: SheetUserPayload,
 ): Promise<SheetSyncResult> {
   const webhookUrl = process.env["GOOGLE_SHEETS_WEBHOOK_URL"];
-  if (webhookUrl) {
-    try {
-      const secret = process.env["GOOGLE_SHEETS_WEBHOOK_SECRET"];
-      const res = await fetch(webhookUrl, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          ...(secret ? { "x-webhook-secret": secret } : {}),
-        },
-        body: JSON.stringify({ entity: "user", action, user }),
-      });
-      return { synced: res.ok, provider: "webhook" };
-    } catch (err) {
-      return {
-        synced: false,
-        provider: "webhook",
-        reason: err instanceof Error ? err.message : "Webhook failed",
-      };
-    }
+  const webhookUser = {
+    id: user.id,
+    name: user.name,
+    email: user.email,
+    phone: user.phone,
+    organization: user.organization,
+    designation: user.designation,
+    role: user.role,
+    createdAt: user.createdAt,
+  };
+  if (webhookUrl && !isSheetsConfigured()) {
+    return postWebhook({ entity: "user", action, user: webhookUser });
   }
 
   if (!isSheetsConfigured()) {
@@ -607,7 +792,6 @@ export async function syncUserToGoogleSheets(
           phone: user.phone || "",
           organization: user.organization || "",
           designation: user.designation || "",
-          password_hash: user.passwordHash || "[redacted]",
           role: user.role,
           created_at: user.createdAt || new Date().toISOString(),
         },
@@ -632,6 +816,10 @@ export async function syncUserToGoogleSheets(
       timestamp: new Date().toISOString(),
     });
 
+    if (webhookUrl) {
+      const webhookResult = await postWebhook({ entity: "user", action, user: webhookUser });
+      if (!webhookResult.synced) return webhookResult;
+    }
     return { synced: true, provider: "sheets-api" };
   } catch (err) {
     return {
@@ -648,25 +836,36 @@ export async function syncVideoToGoogleSheets(
   video: SheetVideoPayload,
 ): Promise<SheetSyncResult> {
   const webhookUrl = process.env["GOOGLE_SHEETS_WEBHOOK_URL"];
-  if (webhookUrl) {
-    try {
-      const secret = process.env["GOOGLE_SHEETS_WEBHOOK_SECRET"];
-      const res = await fetch(webhookUrl, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          ...(secret ? { "x-webhook-secret": secret } : {}),
-        },
-        body: JSON.stringify({ entity: "video", action, video }),
-      });
-      return { synced: res.ok, provider: "webhook" };
-    } catch (err) {
-      return {
-        synced: false,
-        provider: "webhook",
-        reason: err instanceof Error ? err.message : "Webhook failed",
-      };
-    }
+  const webhookVideo = {
+    id: video.id,
+    title: video.title,
+    description: video.description,
+    ownerId: video.ownerId,
+    authorName: video.authorName,
+    authorEmail: video.authorEmail,
+    originalFilename: video.originalFilename,
+    storageKey: video.storageKey,
+    mimeType: video.mimeType,
+    fileSize: video.fileSize,
+    durationSec: video.durationSec,
+    status: video.status,
+    visibility: video.visibility,
+    category: video.category,
+    assignmentId: video.assignmentId,
+    assignmentTitle: video.assignmentTitle,
+    cmsUrl: video.cmsUrl,
+    cmsEntryId: video.cmsEntryId,
+    reviewStatus: video.reviewStatus,
+    reviewerId: video.reviewerId,
+    reviewDate: video.reviewDate,
+    reviewComments: video.reviewComments,
+    rejectionReason: video.rejectionReason,
+    resubmissionCount: video.resubmissionCount,
+    createdAt: video.createdAt,
+    updatedAt: video.updatedAt,
+  };
+  if (webhookUrl && !isSheetsConfigured()) {
+    return postWebhook({ entity: "video", action, video: webhookVideo });
   }
 
   if (!isSheetsConfigured()) {
@@ -682,6 +881,8 @@ export async function syncVideoToGoogleSheets(
           title: video.title,
           description: video.description || "",
           owner_id: video.ownerId,
+          author_name: video.authorName,
+          author_email: video.authorEmail,
           original_filename: video.originalFilename || `${video.id}.webm`,
           storage_key: video.storageKey,
           file_size: video.fileSize,
@@ -690,9 +891,45 @@ export async function syncVideoToGoogleSheets(
           category_id: video.category,
           visibility: video.visibility,
           status: video.status,
+          assignment_id: video.assignmentId || "",
+          assignment_title: video.assignmentTitle || "",
+          cms_url: video.cmsUrl || "",
+          review_status: video.reviewStatus || "Pending",
+          reviewer_id: video.reviewerId || "",
+          review_date: video.reviewDate || "",
+          review_comments: video.reviewComments || "",
+          rejection_reason: video.rejectionReason || "",
+          resubmission_count: video.resubmissionCount || 0,
           created_at: video.createdAt,
+          updated_at: video.updatedAt,
         },
         ["video_id"],
+      );
+      await insertRecord(
+        "Submissions",
+        {
+          submission_id: video.id,
+          student_id: video.ownerId,
+          student_name: video.authorName,
+          student_email: video.authorEmail,
+          student_phone: video.authorPhone || "",
+          application_number: video.applicationNumber || "",
+          video_id: video.id,
+          file_name: video.originalFilename || `${video.id}.webm`,
+          upload_timestamp: video.createdAt,
+          duration_seconds: video.durationSec,
+          file_size_bytes: video.fileSize,
+          storage_path: video.storageKey,
+          cms_url: video.cmsUrl || "",
+          cms_entry_id: video.cmsEntryId || "",
+          review_status: video.reviewStatus || "Pending",
+          reviewer_id: video.reviewerId || "",
+          review_date: video.reviewDate || "",
+          comments: video.reviewComments || "",
+          rejection_reason: video.rejectionReason || "",
+          resubmission_count: video.resubmissionCount || 0,
+        },
+        ["submission_id"],
       );
     } else if (action === "update") {
       await updateRecord("Videos", "video_id", video.id, {
@@ -702,9 +939,30 @@ export async function syncVideoToGoogleSheets(
         visibility: video.visibility,
         status: video.status,
         duration: video.durationSec,
+        assignment_id: video.assignmentId || "",
+        assignment_title: video.assignmentTitle || "",
+        cms_url: video.cmsUrl || "",
+        review_status: video.reviewStatus || "",
+        reviewer_id: video.reviewerId || "",
+        review_date: video.reviewDate || "",
+        review_comments: video.reviewComments || "",
+        rejection_reason: video.rejectionReason || "",
+        resubmission_count: video.resubmissionCount || 0,
+        updated_at: video.updatedAt,
+      });
+      await updateRecord("Submissions", "submission_id", video.id, {
+        cms_url: video.cmsUrl || "",
+        cms_entry_id: video.cmsEntryId || "",
+        review_status: video.reviewStatus || "",
+        reviewer_id: video.reviewerId || "",
+        review_date: video.reviewDate || "",
+        comments: video.reviewComments || "",
+        rejection_reason: video.rejectionReason || "",
+        resubmission_count: video.resubmissionCount || 0,
       });
     } else if (action === "delete") {
       await deleteRecord("Videos", "video_id", video.id);
+      await deleteRecord("Submissions", "submission_id", video.id);
     }
 
     await insertRecord("ActivityLogs", {
@@ -716,6 +974,14 @@ export async function syncVideoToGoogleSheets(
       timestamp: new Date().toISOString(),
     });
 
+    if (webhookUrl) {
+      const webhookResult = await postWebhook({
+        entity: "video",
+        action,
+        video: webhookVideo,
+      });
+      if (!webhookResult.synced) return webhookResult;
+    }
     return { synced: true, provider: "sheets-api" };
   } catch (err) {
     return {
@@ -736,24 +1002,7 @@ export async function syncEntityToWebhook(
   if (!webhookUrl) {
     return { synced: false, reason: "Webhook not configured" };
   }
-  try {
-    const secret = process.env["GOOGLE_SHEETS_WEBHOOK_SECRET"];
-    const res = await fetch(webhookUrl, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        ...(secret ? { "x-webhook-secret": secret } : {}),
-      },
-      body: JSON.stringify({ entity: tab, action, record }),
-    });
-    return { synced: res.ok, provider: "webhook" };
-  } catch (err) {
-    return {
-      synced: false,
-      provider: "webhook",
-      reason: err instanceof Error ? err.message : "Webhook failed",
-    };
-  }
+  return postWebhook({ entity: tab, action, record });
 }
 
 export type SheetTranscriptPayload = {
@@ -772,36 +1021,20 @@ export async function syncTranscriptToGoogleSheets(
   payload: SheetTranscriptPayload,
 ): Promise<SheetSyncResult> {
   const webhookUrl = process.env["GOOGLE_SHEETS_WEBHOOK_URL"];
-  if (webhookUrl) {
-    try {
-      const secret = process.env["GOOGLE_SHEETS_WEBHOOK_SECRET"];
-      const res = await fetch(webhookUrl, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          ...(secret ? { "x-webhook-secret": secret } : {}),
-        },
-        body: JSON.stringify({
-          entity: "VideoTranscripts",
-          action: action === "queued" ? "insert" : "update",
-          record: {
-            transcript_id: payload.transcriptId,
-            video_id: payload.videoId,
-            transcript_text: payload.transcriptText,
-            language: payload.language,
-            transcription_status: payload.transcriptionStatus,
-            created_at: payload.createdAt || new Date().toISOString(),
-          },
-        }),
-      });
-      return { synced: res.ok, provider: "webhook" };
-    } catch (err) {
-      return {
-        synced: false,
-        provider: "webhook",
-        reason: err instanceof Error ? err.message : "Webhook failed",
-      };
-    }
+  const webhookPayload = {
+    entity: "VideoTranscripts",
+    action: action === "queued" ? "insert" : "update",
+    record: {
+      transcript_id: payload.transcriptId,
+      video_id: payload.videoId,
+      transcript_text: payload.transcriptText,
+      language: payload.language,
+      transcription_status: payload.transcriptionStatus,
+      created_at: payload.createdAt || new Date().toISOString(),
+    },
+  };
+  if (webhookUrl && !isSheetsConfigured()) {
+    return postWebhook(webhookPayload);
   }
 
   if (!isSheetsConfigured()) {
@@ -839,6 +1072,10 @@ export async function syncTranscriptToGoogleSheets(
       timestamp: new Date().toISOString(),
     });
 
+    if (webhookUrl) {
+      const webhookResult = await postWebhook(webhookPayload);
+      if (!webhookResult.synced) return webhookResult;
+    }
     return { synced: true, provider: "sheets-api" };
   } catch (err) {
     return {

@@ -33,6 +33,7 @@ import {
   createSessionCookieHeader,
   clearSessionCookieHeader,
   getSessionUserProfile,
+  AuthenticationRequiredError,
 } from "./auth";
 import {
   createRegisteredUser,
@@ -57,14 +58,17 @@ import { handleAnalyticsApiRequest } from "./analytics-api";
 import { canAccessOrganization, isSuperAdmin, recordActivityLog } from "./enterprise";
 import { isFfmpegAvailable, runServerFfmpegOperation } from "./editor-ffmpeg";
 import type { UserCategory, VideoRecord, VideoStatus, VideoVisibility } from "./types";
+import { syncWordPressSubmission } from "./wordpress";
 
 function toSheetVideoPayload(v: VideoRecord) {
   return {
     id: v.id,
     title: v.title,
+    description: v.description,
     ownerId: v.ownerId,
     authorName: v.author.name,
     authorEmail: v.author.email,
+    originalFilename: v.originalFilename,
     storageKey: v.storageKey,
     mimeType: v.mimeType,
     fileSize: v.fileSize,
@@ -73,6 +77,11 @@ function toSheetVideoPayload(v: VideoRecord) {
     visibility: v.visibility,
     category: v.category,
     tags: v.tags,
+    ...(v.assignmentId ? { assignmentId: v.assignmentId } : {}),
+    ...(v.assignmentTitle ? { assignmentTitle: v.assignmentTitle } : {}),
+    ...(v.cmsUrl ? { cmsUrl: v.cmsUrl } : {}),
+    ...(v.cmsEntryId ? { cmsEntryId: v.cmsEntryId } : {}),
+    reviewStatus: v.moderationStatus,
     createdAt: v.createdAt,
     updatedAt: v.updatedAt,
   };
@@ -295,6 +304,9 @@ export async function handleApiRequest(request: Request): Promise<Response> {
 
     // 0C. POST /api/auth/demo - Establish demo persona session cookie
     if (pathname === "/api/auth/demo" && method === "POST") {
+      if (process.env["NODE_ENV"] === "production") {
+        return errorResponse("Demo authentication is disabled in production.", 404);
+      }
       const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
       const role =
         body &&
@@ -419,6 +431,9 @@ export async function handleApiRequest(request: Request): Promise<Response> {
       const idColumns: Record<SheetTabName, string> = {
         Users: "user_id",
         Videos: "video_id",
+        Submissions: "submission_id",
+        Reviews: "review_id",
+        Notifications: "notification_id",
         Categories: "category_id",
         Tags: "tag_id",
         VideoTags: "video_id",
@@ -882,7 +897,7 @@ export async function handleApiRequest(request: Request): Promise<Response> {
       await saveVideoFile(storageKey, buffer);
 
       // Save metadata to database
-      const record: VideoRecord = {
+      let record: VideoRecord = {
         id: videoId,
         title,
         description,
@@ -899,7 +914,7 @@ export async function handleApiRequest(request: Request): Promise<Response> {
         createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString(),
         status,
-        moderationStatus: status === "Needs Review" ? "Pending" : "Approved",
+        moderationStatus: assignmentId || status === "Needs Review" ? "Pending" : "Approved",
         visibility,
         views: 0,
         favorite: false,
@@ -931,6 +946,14 @@ export async function handleApiRequest(request: Request): Promise<Response> {
         entityId: record.id,
         details: `Uploaded video "${record.title}" (${record.visibility})`,
       });
+      const cmsResult = record.assignmentId ? await syncWordPressSubmission(record) : null;
+      if (cmsResult?.synced && cmsResult.cmsEntryId && cmsResult.cmsUrl) {
+        record =
+          updateVideo(record.id, {
+            cmsEntryId: cmsResult.cmsEntryId,
+            cmsUrl: cmsResult.cmsUrl,
+          }) || record;
+      }
       const sheetsResult = await syncVideoToGoogleSheets("upload", toSheetVideoPayload(record));
       if (autoTranscribe) {
         enqueueTranscriptionJob(videoId, { language: requestedLanguage });
@@ -945,7 +968,12 @@ export async function handleApiRequest(request: Request): Promise<Response> {
           video: record,
           playbackUrl,
           sheetsSynced: sheetsResult.synced,
-          message: "Video uploaded and processed successfully",
+          cmsSynced: cmsResult?.synced ?? null,
+          ...(cmsResult && !cmsResult.synced ? { cmsSyncError: cmsResult.reason } : {}),
+          message:
+            cmsResult?.synced === false
+              ? "Video uploaded; WordPress CMS synchronization needs attention."
+              : "Video uploaded and processed successfully.",
         },
         201,
       );
@@ -1137,6 +1165,19 @@ export async function handleApiRequest(request: Request): Promise<Response> {
         const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
         if (!body) return errorResponse("Invalid JSON payload", 400);
 
+        const reviewFields = [
+          "moderationStatus",
+          "reviewComments",
+          "rejectionReason",
+          "reviewerId",
+          "reviewDate",
+        ];
+        const changesReview = reviewFields.some((field) => field in body);
+        const canReview = isSuperAdmin(user) || user.role === "admin" || user.role === "moderator";
+        if (changesReview && !canReview) {
+          return errorResponse("Forbidden: Reviewer permissions are required.", 403);
+        }
+
         const patchData: Partial<VideoRecord> = {};
         if (body["title"] !== undefined) patchData.title = String(body["title"]).trim();
         if (body["description"] !== undefined)
@@ -1157,16 +1198,61 @@ export async function handleApiRequest(request: Request): Promise<Response> {
         }
         if (typeof body["hue"] === "number") patchData.hue = body["hue"];
         if (typeof body["status"] === "string") patchData.status = body["status"] as VideoStatus;
+        if (typeof body["moderationStatus"] === "string") {
+          const moderationStatuses = new Set([
+            "Pending",
+            "In Review",
+            "Approved",
+            "Rejected",
+            "Resubmission Required",
+            "On Hold",
+            "Escalated",
+          ]);
+          if (!moderationStatuses.has(body["moderationStatus"])) {
+            return errorResponse("Invalid review status.", 400);
+          }
+          patchData.moderationStatus = body["moderationStatus"] as VideoRecord["moderationStatus"];
+          patchData.reviewerId = user.id;
+          patchData.reviewDate = new Date().toISOString();
+        }
+        if (typeof body["reviewComments"] === "string") {
+          if (body["reviewComments"].length > 5000) {
+            return errorResponse("Review comments must be 5,000 characters or fewer.", 400);
+          }
+          patchData.reviewComments = body["reviewComments"].trim();
+        }
+        if (typeof body["rejectionReason"] === "string") {
+          if (body["rejectionReason"].length > 2000) {
+            return errorResponse("Rejection reason must be 2,000 characters or fewer.", 400);
+          }
+          patchData.rejectionReason = body["rejectionReason"].trim();
+        }
         if (typeof body["favorite"] === "boolean") patchData.favorite = body["favorite"];
         if (typeof body["shared"] === "boolean") patchData.shared = body["shared"];
         if (typeof body["durationSec"] === "number") patchData.durationSec = body["durationSec"];
 
-        const updated = updateVideo(videoId, patchData);
+        let updated = updateVideo(videoId, patchData);
+        let cmsResult: Awaited<ReturnType<typeof syncWordPressSubmission>> | null = null;
         if (updated) {
+          if (updated.assignmentId && updated.cmsEntryId) {
+            cmsResult = await syncWordPressSubmission(updated);
+            if (cmsResult.synced && cmsResult.cmsUrl) {
+              updated =
+                updateVideo(videoId, {
+                  cmsEntryId: cmsResult.cmsEntryId || updated.cmsEntryId,
+                  cmsUrl: cmsResult.cmsUrl,
+                }) || updated;
+            }
+          }
           await syncVideoToGoogleSheets("update", toSheetVideoPayload(updated));
         }
 
-        return jsonResponse({ video: updated, success: true });
+        return jsonResponse({
+          video: updated,
+          success: true,
+          cmsSynced: cmsResult?.synced ?? null,
+          ...(cmsResult && !cmsResult.synced ? { cmsSyncError: cmsResult.reason } : {}),
+        });
       }
 
       // Main route: DELETE /api/videos/:id - Delete Video
@@ -1202,6 +1288,9 @@ export async function handleApiRequest(request: Request): Promise<Response> {
 
     return errorResponse(`Endpoint not found: ${method} ${pathname}`, 404);
   } catch (err) {
+    if (err instanceof AuthenticationRequiredError) {
+      return errorResponse("Authentication required.", 401);
+    }
     console.error("API error:", err);
     return errorResponse(err instanceof Error ? err.message : "Internal Server Error", 500);
   }

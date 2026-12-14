@@ -1,7 +1,14 @@
 export type VideoStatus =
   "Draft" | "Uploading" | "Processing" | "Needs Review" | "Published" | "Rejected" | "Failed";
 
-export type VideoModerationStatus = "Pending" | "Approved" | "Rejected" | "Escalated";
+export type VideoModerationStatus =
+  | "Pending"
+  | "In Review"
+  | "Approved"
+  | "Rejected"
+  | "Resubmission Required"
+  | "On Hold"
+  | "Escalated";
 
 export type TranscriptionStatus = "Not Started" | "Queued" | "Processing" | "Completed" | "Failed";
 
@@ -63,6 +70,12 @@ export type VideoRecord = {
   assignmentId?: string | undefined;
   assignmentTitle?: string | undefined;
   cmsUrl?: string | undefined;
+  cmsEntryId?: string | undefined;
+  reviewerId?: string | undefined;
+  reviewDate?: string | undefined;
+  reviewComments?: string | undefined;
+  rejectionReason?: string | undefined;
+  resubmissionCount?: number | undefined;
   speechAnalytics?: SpeechAnalyticsMetrics | undefined;
   tags: string[];
   folderId?: string | undefined;

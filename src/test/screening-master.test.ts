@@ -1,3 +1,5 @@
+// @vitest-environment node
+
 import { describe, expect, it } from "vitest";
 import { handleApiRequest } from "@/server/api";
 import { calculateSpeechAnalytics } from "@/server/transcription";

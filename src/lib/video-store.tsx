@@ -86,7 +86,6 @@ export type VideoStore = {
   user: UserProfile | null;
   authLoading: boolean;
   setUser: (u: UserProfile | null) => void;
-  setRole: (role: UserRole) => void;
   registerUser: (payload: RegisterPayload) => Promise<AuthActionResult>;
   loginUser: (email: string, password: string) => Promise<AuthActionResult>;
   demoLogin: (role: UserRole, email: string, name: string) => Promise<void>;
@@ -130,18 +129,7 @@ export function VideoStoreProvider({ children }: { children: ReactNode }) {
   const [error, setError] = useState<string | null>(null);
   const [stats, setStats] = useState<CmsDashboardStats | null>(null);
 
-  const [user, setUser] = useState<UserProfile | null>({
-    id: "u-1",
-    name: "Ruba",
-    email: "alex@example.com",
-    role: "admin",
-    userCategory: "super_admin",
-    phone: "",
-    organization: "TRUSTGRID Workspace",
-    designation: "Product & Engineering Lead",
-    title: "Product & Engineering Lead",
-    timezone: "America/Los_Angeles (PST)",
-  });
+  const [user, setUser] = useState<UserProfile | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
 
   const [notifications, setNotifications] = useState<NotificationItem[]>(SAMPLE_NOTIFICATIONS);
@@ -406,21 +394,6 @@ export function VideoStoreProvider({ children }: { children: ReactNode }) {
       ...v,
       comments: [newComment, ...(v.comments || [])],
     }));
-  };
-
-  const setRole = (role: UserRole) => {
-    if (user) {
-      setUser({ ...user, role });
-      addAuditLog({
-        actor: user.name,
-        actorEmail: user.email,
-        action: "role.switched_in_session",
-        target: `Role changed to: ${role.toUpperCase()}`,
-        ip: "127.0.0.1 (Local Session)",
-        severity: "info",
-        details: `Active viewing role updated to ${role} for UI permissions preview.`,
-      });
-    }
   };
 
   const markNotificationRead = (id: string) => {
@@ -712,7 +685,6 @@ export function VideoStoreProvider({ children }: { children: ReactNode }) {
         user,
         authLoading,
         setUser,
-        setRole,
         registerUser,
         loginUser,
         demoLogin,
