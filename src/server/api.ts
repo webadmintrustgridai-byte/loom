@@ -66,7 +66,7 @@ import { checkRateLimit, extractClientIp, sanitizePlainText, verifyCsrfRequest }
 import { writeAuditLog } from "./audit-logs";
 import { createSubmissionRecord, updateSubmissionCmsStatus } from "./submissions";
 import { notifyOnCmsLinkGenerated, notifyOnSubmissionCreated } from "./notifications";
-import { validateEmail } from "../lib/validation";
+import { validateEmail, validateVideoSubmissionFile } from "../lib/validation";
 
 function toSheetVideoPayload(v: VideoRecord) {
   return {
@@ -662,7 +662,10 @@ export async function handleApiRequest(request: Request): Promise<Response> {
 
       const allRegistered = listRegisteredUsers();
       const studentUsers = allRegistered.filter(
-        (u) => u.role !== "super_admin" && u.role !== "admin" && u.userCategory !== "super_admin",
+        (u) =>
+          !["super_admin", "admin", "reviewer", "moderator"].includes(u.role) &&
+          u.userCategory !== "super_admin" &&
+          u.userCategory !== "reviewer",
       );
       const allVideos = listVideos();
 
@@ -679,6 +682,10 @@ export async function handleApiRequest(request: Request): Promise<Response> {
             status: "Submitted" | "Completed" | "Processing" | "Failed" | "Pending";
             videoId?: string;
             cmsUrl?: string;
+            cmsMediaId?: string;
+            cmsMediaUrl?: string;
+            thumbnailUrl?: string;
+            submissionMethod?: "recorded" | "uploaded";
             playbackUrl?: string;
             durationSec?: number;
             createdAt?: string;
@@ -689,12 +696,14 @@ export async function handleApiRequest(request: Request): Promise<Response> {
 
         let completedCount = 0;
         for (const a of SCREENING_ASSIGNMENTS) {
-          const matched = studentVideos.find(
-            (v) =>
-              v.assignmentId === a.id ||
-              v.title.toLowerCase().includes(a.title.toLowerCase()) ||
-              v.category.toLowerCase() === a.title.toLowerCase(),
-          );
+          const matched =
+            studentVideos.find((v) => v.assignmentId === a.id) ||
+            studentVideos.find(
+              (v) =>
+                !v.assignmentId &&
+                (v.title.toLowerCase().includes(a.title.toLowerCase()) ||
+                  v.category.toLowerCase() === a.title.toLowerCase()),
+            );
           if (!matched) {
             assignmentsMap[a.id] = {
               assignmentId: a.id,
@@ -703,13 +712,20 @@ export async function handleApiRequest(request: Request): Promise<Response> {
             };
           } else {
             const vStat = (matched.status || "Published").toLowerCase();
+            const cmsStatus = matched.cmsSyncStatus || "pending";
             const status: "Submitted" | "Completed" | "Processing" | "Failed" | "Pending" =
-              vStat === "failed" || vStat === "rejected"
+              vStat === "failed" ||
+              vStat === "rejected" ||
+              cmsStatus === "failed" ||
+              cmsStatus === "not_configured" ||
+              (cmsStatus === "synced" && !matched.cmsMediaId)
                 ? "Failed"
-                : vStat === "processing" || vStat === "uploading"
+                : cmsStatus === "pending" || vStat === "processing" || vStat === "uploading"
                   ? "Processing"
-                  : "Submitted";
-            if (status === "Submitted") completedCount++;
+                  : cmsStatus === "synced" && matched.cmsMediaId
+                    ? "Completed"
+                    : "Submitted";
+            if (status === "Completed") completedCount++;
             const token = generateSignedPlaybackToken(matched.id);
             assignmentsMap[a.id] = {
               assignmentId: a.id,
@@ -717,6 +733,10 @@ export async function handleApiRequest(request: Request): Promise<Response> {
               status,
               videoId: matched.id,
               cmsUrl: matched.cmsUrl || `/videos/${matched.id}`,
+              ...(matched.cmsMediaId ? { cmsMediaId: matched.cmsMediaId } : {}),
+              ...(matched.cmsMediaUrl ? { cmsMediaUrl: matched.cmsMediaUrl } : {}),
+              ...(matched.thumbnailUrl ? { thumbnailUrl: matched.thumbnailUrl } : {}),
+              ...(matched.submissionMethod ? { submissionMethod: matched.submissionMethod } : {}),
               playbackUrl: `/api/videos/${matched.id}/playback?token=${token}`,
               durationSec: matched.durationSec,
               createdAt: matched.createdAt,
@@ -730,10 +750,13 @@ export async function handleApiRequest(request: Request): Promise<Response> {
           }
         }
 
+        const hasAssessmentActivity = studentVideos.some((video) =>
+          SCREENING_ASSIGNMENTS.some((assignment) => video.assignmentId === assignment.id),
+        );
         const overallStatus =
           completedCount === SCREENING_ASSIGNMENTS.length
             ? "Completed"
-            : completedCount > 0
+            : hasAssessmentActivity
               ? "In Progress"
               : "Pending";
 
@@ -784,6 +807,9 @@ export async function handleApiRequest(request: Request): Promise<Response> {
       const failedSubmissions = studentVideosAll.filter(
         (v) =>
           ["failed", "rejected"].includes((v.status || "").toLowerCase()) ||
+          v.cmsSyncStatus === "failed" ||
+          v.cmsSyncStatus === "not_configured" ||
+          (v.cmsSyncStatus === "synced" && !v.cmsMediaId) ||
           v.transcriptionStatus === "Failed",
       ).length;
 
@@ -956,13 +982,65 @@ export async function handleApiRequest(request: Request): Promise<Response> {
       const category = (formData.get("category") as string)?.trim() || "Screening Assignment";
       const rawAssignmentId = (formData.get("assignmentId") as string)?.trim() || undefined;
       const matchedAssignment = getAssignmentById(rawAssignmentId);
+      if (rawAssignmentId && !matchedAssignment) {
+        return errorResponse("The selected assessment topic is invalid.", 400);
+      }
+      if (matchedAssignment) {
+        if (formData.get("consent") !== "true") {
+          return errorResponse("Student consent is required before assessment video storage.", 400);
+        }
+        const existingAssignment = listVideos().find(
+          (video) =>
+            video.ownerId === user.id &&
+            video.assignmentId === matchedAssignment.id &&
+            !["Failed", "Rejected"].includes(video.status),
+        );
+        if (existingAssignment) {
+          return errorResponse(
+            "A video already exists for this assessment. Use the existing submission's retry or re-upload flow instead.",
+            409,
+          );
+        }
+      }
       const assignmentId = matchedAssignment?.id || rawAssignmentId;
       const assignmentTitle =
         (formData.get("assignmentTitle") as string)?.trim() ||
         matchedAssignment?.title ||
         undefined;
-      const durationSec = parseInt((formData.get("durationSec") as string) || "0", 10);
-      const visibility = ((formData.get("visibility") as string) || "public") as VideoVisibility;
+      const submissionMethod =
+        formData.get("submissionMethod") === "recorded" ? "recorded" : "uploaded";
+      const durationSec = Number(formData.get("durationSec") || 0);
+      if (
+        matchedAssignment &&
+        (!Number.isFinite(durationSec) ||
+          durationSec < matchedAssignment.minDurationSec ||
+          durationSec > matchedAssignment.maxDurationSec)
+      ) {
+        return errorResponse(
+          `Assessment videos must be between ${matchedAssignment.minDurationSec} and ${matchedAssignment.maxDurationSec} seconds.`,
+          400,
+        );
+      }
+      if (matchedAssignment) {
+        const validation = validateVideoSubmissionFile({
+          filename: originalFilename,
+          mimeType,
+          fileSize,
+          durationSec,
+          minDurationSec: matchedAssignment.minDurationSec,
+          maxDurationSec: matchedAssignment.maxDurationSec,
+          headerBytes: buffer.subarray(0, 16),
+        });
+        if (!validation.valid) {
+          return errorResponse(
+            Object.values(validation.errors)[0] || "Assessment video validation failed.",
+            400,
+          );
+        }
+      }
+      const visibility = matchedAssignment
+        ? "private"
+        : (((formData.get("visibility") as string) || "public") as VideoVisibility);
       const status = ((formData.get("status") as string) || "Published") as VideoStatus;
       const requestedLanguage =
         (formData.get("language") as string)?.trim() ||
@@ -1004,7 +1082,9 @@ export async function handleApiRequest(request: Request): Promise<Response> {
         category: assignmentTitle || category,
         ...(assignmentId ? { assignmentId } : {}),
         ...(assignmentTitle ? { assignmentTitle } : {}),
+        ...(assignmentId ? { submissionMethod } : {}),
         cmsUrl: `/videos/${videoId}`,
+        ...(assignmentId ? { cmsSyncStatus: "pending" as const } : {}),
         tags: assignmentId
           ? ["Assignment", assignmentId, assignmentTitle || category]
           : ["Upload", category],
@@ -1047,28 +1127,45 @@ export async function handleApiRequest(request: Request): Promise<Response> {
       const cmsResult = record.assignmentId
         ? await syncWordPressSubmission(record, { fileBuffer: buffer })
         : null;
-      if (cmsResult?.synced && cmsResult.cmsEntryId && cmsResult.cmsUrl) {
+      const missingMedia = Boolean(cmsResult?.synced && !cmsResult.cmsMediaId);
+      const cmsError = missingMedia
+        ? "CMS metadata was created, but the CMS did not return a video media ID. Assessment completion requires a video asset in the CMS."
+        : cmsResult?.reason;
+      if (cmsResult?.synced && cmsResult.cmsEntryId && cmsResult.cmsUrl && cmsResult.cmsMediaId) {
         record =
           updateVideo(record.id, {
             cmsEntryId: cmsResult.cmsEntryId,
             cmsUrl: cmsResult.cmsUrl,
+            cmsMediaId: cmsResult.cmsMediaId,
+            cmsMediaUrl: cmsResult.cmsMediaUrl,
             cmsSyncStatus: "synced",
           }) || record;
         updateSubmissionCmsStatus(subRecord.submissionId, {
           cmsSyncStatus: "synced",
           cmsEntryId: cmsResult.cmsEntryId,
           cmsUrl: cmsResult.cmsUrl,
+          cmsMediaId: cmsResult.cmsMediaId,
+          cmsMediaUrl: cmsResult.cmsMediaUrl,
           transitionToPendingReview: true,
         });
       } else {
+        const cmsSyncStatus = missingMedia
+          ? "failed"
+          : cmsResult === null || (cmsResult.reason || "").includes("not configured")
+            ? "not_configured"
+            : "failed";
+        record =
+          updateVideo(record.id, {
+            ...(cmsResult?.cmsEntryId ? { cmsEntryId: cmsResult.cmsEntryId } : {}),
+            ...(cmsResult?.cmsUrl ? { cmsUrl: cmsResult.cmsUrl } : {}),
+            cmsSyncStatus,
+            ...(cmsError ? { cmsSyncError: cmsError } : {}),
+          }) || record;
         updateSubmissionCmsStatus(subRecord.submissionId, {
-          cmsSyncStatus:
-            cmsResult === null
-              ? "not_configured"
-              : (cmsResult.reason || "").includes("not configured")
-                ? "not_configured"
-                : "failed",
-          cmsSyncError: cmsResult?.reason,
+          cmsSyncStatus,
+          cmsSyncError: cmsError,
+          ...(cmsResult?.cmsEntryId ? { cmsEntryId: cmsResult.cmsEntryId } : {}),
+          ...(cmsResult?.cmsUrl ? { cmsUrl: cmsResult.cmsUrl } : {}),
           transitionToPendingReview: true,
         });
       }
@@ -1079,7 +1176,7 @@ export async function handleApiRequest(request: Request): Promise<Response> {
       if (record.assignmentId) {
         const origin = new URL(request.url).origin;
         void notifyOnSubmissionCreated(subRecord, origin).catch(() => {});
-        if (cmsResult?.synced && cmsResult.cmsUrl) {
+        if (cmsResult?.synced && cmsResult.cmsUrl && cmsResult.cmsMediaId) {
           void notifyOnCmsLinkGenerated(subRecord, origin).catch(() => {});
         }
       }
@@ -1093,12 +1190,12 @@ export async function handleApiRequest(request: Request): Promise<Response> {
           video: record,
           playbackUrl,
           sheetsSynced: sheetsResult.synced,
-          cmsSynced: cmsResult?.synced ?? null,
-          ...(cmsResult && !cmsResult.synced ? { cmsSyncError: cmsResult.reason } : {}),
+          cmsSynced: Boolean(cmsResult?.synced && cmsResult.cmsMediaId),
+          ...(cmsError ? { cmsSyncError: cmsError } : {}),
           message:
-            cmsResult?.synced === false
-              ? "Video uploaded; WordPress CMS synchronization needs attention."
-              : "Video uploaded and processed successfully.",
+            cmsResult?.synced && cmsResult.cmsMediaId
+              ? "Video uploaded to the CMS and processed successfully."
+              : "Video was saved, but CMS media synchronization needs attention before assessment completion.",
         },
         201,
       );

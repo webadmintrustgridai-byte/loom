@@ -1,28 +1,42 @@
 import { useEffect, useRef, useState, type ChangeEvent, type DragEvent } from "react";
-import { createFileRoute } from "@tanstack/react-router";
-import { AlertCircle, CheckCircle2, FileVideo2, Maximize2, Trash2, Upload } from "lucide-react";
+import { createFileRoute, Link } from "@tanstack/react-router";
+import {
+  AlertCircle,
+  ArrowLeft,
+  CheckCircle2,
+  FileVideo2,
+  Maximize2,
+  Trash2,
+  Upload,
+} from "lucide-react";
 import {
   StudentSubmissionForm,
   type SubmittableVideoAsset,
 } from "../components/student-submission-form";
 import {
+  getAssignmentById,
+  MAX_ASSIGNMENT_DURATION_SEC,
+  MIN_ASSIGNMENT_DURATION_SEC,
+} from "../lib/assignments";
+import {
   ALLOWED_VIDEO_EXTENSIONS,
   detectVideoMagicBytes,
-  MAX_VIDEO_DURATION_SEC,
   MAX_VIDEO_FILE_SIZE_BYTES,
-  MIN_VIDEO_DURATION_SEC,
   MIN_VIDEO_FILE_SIZE_BYTES,
 } from "../lib/validation";
+import { captureVideoThumbnail } from "../lib/video-thumbnail";
 import { formatDuration } from "../lib/videos";
 
 type UploadSearch = {
   resubmit?: string;
+  assignmentId?: string;
 };
 
 export const Route = createFileRoute("/student/upload")({
   validateSearch: (search: Record<string, unknown>): UploadSearch => {
     const out: UploadSearch = {};
     if (typeof search["resubmit"] === "string") out.resubmit = search["resubmit"];
+    if (typeof search["assignmentId"] === "string") out.assignmentId = search["assignmentId"];
     return out;
   },
   head: () => ({
@@ -31,11 +45,15 @@ export const Route = createFileRoute("/student/upload")({
   component: StudentUploadPage,
 });
 
-async function probeVideoFile(file: File): Promise<{
+async function probeVideoFile(
+  file: File,
+  assignmentId?: string,
+): Promise<{
   ok: boolean;
   error?: string;
   durationSec?: number;
   previewUrl?: string;
+  thumbnailUrl?: string;
 }> {
   const lower = file.name.toLowerCase();
   const hasAllowedExt = ALLOWED_VIDEO_EXTENSIONS.some((ext) => lower.endsWith(ext));
@@ -116,34 +134,40 @@ async function probeVideoFile(file: File): Promise<{
   const durationSec = Math.max(
     detectedContainer.detectedFormat === "avi" && !probeDuration.playable
       ? 10
-      : Math.round(probeDuration.durationSec),
+      : probeDuration.durationSec,
     0,
   );
 
-  if (durationSec < MIN_VIDEO_DURATION_SEC) {
+  const assignment = getAssignmentById(assignmentId);
+  const minDuration = assignment?.minDurationSec ?? MIN_ASSIGNMENT_DURATION_SEC;
+  const maxDuration = assignment?.maxDurationSec ?? MAX_ASSIGNMENT_DURATION_SEC;
+  if (durationSec < minDuration) {
     URL.revokeObjectURL(previewUrl);
     return {
       ok: false,
-      error: `Video duration must be at least ${MIN_VIDEO_DURATION_SEC} second.`,
+      error: `Video duration (${durationSec}s) is below the required ${minDuration} seconds (2 minutes).`,
     };
   }
-  if (durationSec > MAX_VIDEO_DURATION_SEC) {
+  if (durationSec > maxDuration) {
     URL.revokeObjectURL(previewUrl);
     return {
       ok: false,
-      error: `Video duration exceeds maximum ${Math.round(MAX_VIDEO_DURATION_SEC / 60)} minutes.`,
+      error: `Video duration (${durationSec}s) exceeds maximum allowed ${maxDuration} seconds (3 minutes).`,
     };
   }
+
+  const thumbnailUrl = await captureVideoThumbnail(previewUrl);
 
   return {
     ok: true,
     durationSec,
     previewUrl,
+    ...(thumbnailUrl ? { thumbnailUrl } : {}),
   };
 }
 
 function StudentUploadPage() {
-  const { resubmit } = Route.useSearch();
+  const { resubmit, assignmentId } = Route.useSearch();
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const previewVideoRef = useRef<HTMLVideoElement | null>(null);
@@ -169,7 +193,7 @@ function StudentUploadPage() {
       setPreviewUrl(null);
     }
 
-    const result = await probeVideoFile(file);
+    const result = await probeVideoFile(file, assignmentId);
     setChecking(false);
 
     if (!result.ok || !result.previewUrl || !result.durationSec) {
@@ -185,6 +209,8 @@ function StudentUploadPage() {
       mimeType: file.type || "video/mp4",
       durationSec: result.durationSec,
       sizeBytes: file.size,
+      submissionMethod: "uploaded",
+      ...(result.thumbnailUrl ? { thumbnailUrl: result.thumbnailUrl } : {}),
     });
   };
 
@@ -214,16 +240,54 @@ function StudentUploadPage() {
     }
   };
 
+  const selectedTopic = getAssignmentById(assignmentId);
+
   return (
     <div className="space-y-6">
       <div>
+        <Link
+          to="/student/dashboard"
+          className="mb-2 inline-flex items-center gap-1.5 text-xs font-semibold text-indigo-700 hover:underline"
+        >
+          <ArrowLeft className="h-3.5 w-3.5" />
+          Back to Assessment Dashboard
+        </Link>
         <h1 className="text-2xl font-bold tracking-tight text-slate-900">
-          {resubmit ? "Upload Replacement Video" : "Upload Pre-recorded Video"}
+          {resubmit
+            ? "Upload Replacement Assessment Video"
+            : selectedTopic
+              ? `Upload Video ${selectedTopic.number}: ${selectedTopic.title}`
+              : "Upload Pre-recorded Assessment Video"}
         </h1>
         <p className="mt-1 text-sm text-slate-600">
-          Supported formats: MP4, MOV, AVI, WEBM · File size 10 KB to 500 MB · Up to 30 minutes.
+          Supported formats: MP4, WebM, and compatible MOV · File size 10 KB to 500 MB · Mandatory
+          duration: 2–3 minutes (120–180 seconds).
         </p>
       </div>
+
+      {selectedTopic && (
+        <details open className="rounded-2xl border border-slate-200 bg-white p-4">
+          <summary className="cursor-pointer text-sm font-bold text-slate-900">
+            Topic Focus &amp; Guiding Questions
+          </summary>
+          <p className="mt-2 text-xs text-slate-600">{selectedTopic.focus}</p>
+          <div className="mt-3 grid gap-3 md:grid-cols-3">
+            {selectedTopic.sections.map((section) => (
+              <div key={section.title} className="rounded-xl bg-slate-50 p-3">
+                <p className="text-xs font-bold text-slate-900">{section.title}</p>
+                <p className="mt-1 text-[11px] font-semibold text-indigo-700">
+                  {section.durationLabel}
+                </p>
+                <ul className="mt-2 list-disc space-y-1 pl-4 text-xs leading-relaxed text-slate-600">
+                  {section.points.map((point) => (
+                    <li key={point}>{point}</li>
+                  ))}
+                </ul>
+              </div>
+            ))}
+          </div>
+        </details>
+      )}
 
       <div className="grid gap-6 lg:grid-cols-12">
         <div className="lg:col-span-7 space-y-4">
@@ -341,7 +405,11 @@ function StudentUploadPage() {
         </div>
 
         <div className="lg:col-span-5">
-          <StudentSubmissionForm asset={asset} resubmitSubmissionId={resubmit} />
+          <StudentSubmissionForm
+            asset={asset}
+            defaultAssignmentId={assignmentId}
+            resubmitSubmissionId={resubmit}
+          />
         </div>
       </div>
     </div>

@@ -6,7 +6,7 @@ import { formatDuration } from "../lib/videos";
 
 export const Route = createFileRoute("/student/submissions/")({
   head: () => ({
-    meta: [{ title: "My Submissions & Feedback — TRUSTGRID Student Portal" }],
+    meta: [{ title: "My Submissions — TRUSTGRID Student Portal" }],
   }),
   component: StudentSubmissionsPage,
 });
@@ -60,26 +60,26 @@ function StudentSubmissionsPage() {
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-slate-900">
-            Submissions & Review Feedback
+            My Assessment Submissions
           </h1>
           <p className="mt-1 text-sm text-slate-600">
-            Track review status, CMS published links, reviewer comments, and re-upload requests.
+            Track submission status, CMS media sync links, and preview your five assessment videos.
           </p>
         </div>
         <div className="flex gap-2">
           <Link
-            to="/student/record"
+            to="/student/dashboard"
             className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-indigo-700"
           >
             <Video className="h-3.5 w-3.5" />
-            Record
+            Assessment Dashboard
           </Link>
           <Link
             to="/student/upload"
             className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
           >
             <Upload className="h-3.5 w-3.5" />
-            Upload
+            Upload Video
           </Link>
         </div>
       </div>
@@ -180,7 +180,7 @@ function StudentSubmissionsPage() {
                     params={{ submissionId: item.submissionId }}
                     className="rounded-xl bg-slate-900 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-slate-800"
                   >
-                    Open Player & Feedback
+                    Preview Video
                   </Link>
                 </div>
               </div>

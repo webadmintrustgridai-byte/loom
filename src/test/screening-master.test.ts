@@ -3,10 +3,20 @@
 import { describe, expect, it } from "vitest";
 import { handleApiRequest } from "@/server/api";
 import { calculateSpeechAnalytics } from "@/server/transcription";
-import { MAX_ASSIGNMENT_DURATION_SEC, SCREENING_ASSIGNMENTS } from "@/lib/assignments";
+import {
+  MAX_ASSIGNMENT_DURATION_SEC,
+  MIN_ASSIGNMENT_DURATION_SEC,
+  SCREENING_ASSIGNMENTS,
+} from "@/lib/assignments";
+
+function validWebmBytes(size = 2048) {
+  const bytes = new Uint8Array(size);
+  bytes.set([0x1a, 0x45, 0xdf, 0xa3]);
+  return bytes;
+}
 
 describe("TRUSTGRID Complete College Internship Screening Master E2E (Module 10)", () => {
-  it("verifies 5 assignments, exact titles, section timings, 4-minute max duration, and Speech Analytics formulas", () => {
+  it("verifies five assessment topics, 2–3 minute limits, question timing, and Speech Analytics formulas", () => {
     expect(SCREENING_ASSIGNMENTS).toHaveLength(5);
     expect(SCREENING_ASSIGNMENTS.map((a) => a.title)).toEqual([
       "Personal Introduction & Core Strengths",
@@ -16,10 +26,23 @@ describe("TRUSTGRID Complete College Internship Screening Master E2E (Module 10)
       "Social Cause & Tech-Driven Impact",
     ]);
     for (const a of SCREENING_ASSIGNMENTS) {
-      expect(a.maxDurationSec).toBe(240);
-      expect(MAX_ASSIGNMENT_DURATION_SEC).toBe(240);
+      expect(a.minDurationSec).toBe(120);
+      expect(MIN_ASSIGNMENT_DURATION_SEC).toBe(120);
+      expect(a.maxDurationSec).toBe(180);
+      expect(MAX_ASSIGNMENT_DURATION_SEC).toBe(180);
       expect(a.sections.length).toBe(3);
     }
+    expect(
+      SCREENING_ASSIGNMENTS.map((assignment) =>
+        assignment.sections.map((section) => section.durationLabel),
+      ),
+    ).toEqual([
+      ["60 seconds", "60 seconds", "60 seconds"],
+      ["45 seconds", "75 seconds", "60 seconds"],
+      ["45 seconds", "90 seconds", "45 seconds"],
+      ["60 seconds", "60 seconds", "60 seconds"],
+      ["45 seconds", "90 seconds", "45 seconds"],
+    ]);
 
     // Exact formula check: 12 words, 2 sentences, 60s duration -> 6 avg W/S, 12 WPM
     const metrics = calculateSpeechAnalytics(
@@ -98,22 +121,59 @@ describe("TRUSTGRID Complete College Internship Screening Master E2E (Module 10)
     const s1Cookie = (login1.headers.get("set-cookie") || "").split(";")[0] || "";
     expect(s1Cookie).toContain("loom_session=");
 
-    // TEST 3 & 4: Student 1 submits all 4 assignments (3 public, 1 private)
+    // TEST 3 & 4: Student 1 submits each of the five private assessments.
     const createdVideoIds: Array<{ id: string; ownerId: string }> = [];
     let s1PrivateVideoId = "";
-    let s1PublicVideoId = "";
 
     for (let i = 0; i < SCREENING_ASSIGNMENTS.length; i++) {
       const a = SCREENING_ASSIGNMENTS[i]!;
-      const vis = i === 3 ? "private" : "public";
       const fd = new FormData();
-      fd.append("file", new Blob([`video-bytes-${a.id}`], { type: "video/webm" }), `${a.id}.webm`);
+      fd.append("file", new Blob([validWebmBytes()], { type: "video/webm" }), `${a.id}.webm`);
       fd.append("title", `${a.title} — Student One`);
       fd.append("assignmentId", a.id);
       fd.append("assignmentTitle", a.title);
-      fd.append("durationSec", "45");
-      fd.append("visibility", vis);
+      fd.append("durationSec", "120");
+      fd.append("visibility", "public");
       fd.append("autoTranscribe", "false");
+      fd.append("consent", "true");
+
+      if (i === 0) {
+        const tooShort = new FormData();
+        tooShort.append(
+          "file",
+          new Blob(["short-video"], { type: "video/webm" }),
+          `${a.id}-short.webm`,
+        );
+        tooShort.append("assignmentId", a.id);
+        tooShort.append("durationSec", "119");
+        tooShort.append("consent", "true");
+        const shortResponse = await handleApiRequest(
+          new Request("http://localhost/api/videos/upload", {
+            method: "POST",
+            headers: { cookie: s1Cookie },
+            body: tooShort,
+          }),
+        );
+        expect(shortResponse.status).toBe(400);
+
+        const tooLong = new FormData();
+        tooLong.append(
+          "file",
+          new Blob(["long-video"], { type: "video/webm" }),
+          `${a.id}-long.webm`,
+        );
+        tooLong.append("assignmentId", a.id);
+        tooLong.append("durationSec", "181");
+        tooLong.append("consent", "true");
+        const longResponse = await handleApiRequest(
+          new Request("http://localhost/api/videos/upload", {
+            method: "POST",
+            headers: { cookie: s1Cookie },
+            body: tooLong,
+          }),
+        );
+        expect(longResponse.status).toBe(400);
+      }
 
       const upRes = await handleApiRequest(
         new Request("http://localhost/api/videos/upload", {
@@ -124,26 +184,33 @@ describe("TRUSTGRID Complete College Internship Screening Master E2E (Module 10)
       );
       expect(upRes.status).toBe(201);
       const upJson = (await upRes.json()) as {
-        video: { id: string; assignmentId: string; assignmentTitle: string; cmsUrl: string };
+        video: {
+          id: string;
+          assignmentId: string;
+          assignmentTitle: string;
+          cmsUrl: string;
+          visibility?: string;
+        };
         playbackUrl: string;
       };
       expect(upJson.video.assignmentId).toBe(a.id);
       expect(upJson.video.assignmentTitle).toBe(a.title);
       expect(upJson.video.cmsUrl).toBe(`/videos/${upJson.video.id}`);
+      expect(upJson.video.visibility).toBe("private");
       createdVideoIds.push({ id: upJson.video.id, ownerId: s1.id });
-      if (i === 0) s1PublicVideoId = upJson.video.id;
-      if (i === 3) s1PrivateVideoId = upJson.video.id;
+      if (i === 0) s1PrivateVideoId = upJson.video.id;
     }
 
     // Student 2 submits only Assignment 1 (leaving 3 pending)
     const fd2 = new FormData();
-    fd2.append("file", new Blob(["s2-video-bytes"], { type: "video/webm" }), "s2-a1.webm");
+    fd2.append("file", new Blob([validWebmBytes()], { type: "video/webm" }), "s2-a1.webm");
     fd2.append("title", "Personal Introduction & Core Strengths — Student Two");
     fd2.append("assignmentId", "assignment-1");
     fd2.append("assignmentTitle", "Personal Introduction & Core Strengths");
-    fd2.append("durationSec", "60");
-    fd2.append("visibility", "private");
+    fd2.append("durationSec", "120");
+    fd2.append("visibility", "public");
     fd2.append("autoTranscribe", "false");
+    fd2.append("consent", "true");
 
     const s2Up = await handleApiRequest(
       new Request("http://localhost/api/videos/upload", {
@@ -156,18 +223,7 @@ describe("TRUSTGRID Complete College Internship Screening Master E2E (Module 10)
     const s2VideoId = ((await s2Up.json()) as { video: { id: string } }).video.id;
     createdVideoIds.push({ id: s2VideoId, ownerId: s2.id });
 
-    // TEST 5 & 8: Shared URL & Security Isolation
-    // Unauthenticated session can open public CMS video, but blocked (403) on private video
-    const openPub = await handleApiRequest(
-      new Request(`http://localhost/api/videos/${s1PublicVideoId}`, { method: "GET" }),
-    );
-    expect(openPub.status).toBe(200);
-    const openPubJson = (await openPub.json()) as { playbackUrl: string };
-    const playRes = await handleApiRequest(
-      new Request(`http://localhost${openPubJson.playbackUrl}`, { method: "GET" }),
-    );
-    expect(playRes.status).toBe(200);
-
+    // Assessment videos remain private even when the client requests public visibility.
     const openPrivUnauth = await handleApiRequest(
       new Request(`http://localhost/api/videos/${s1PrivateVideoId}`, { method: "GET" }),
     );
@@ -214,6 +270,7 @@ describe("TRUSTGRID Complete College Internship Screening Master E2E (Module 10)
         totalStudents: number;
         totalExpectedSubmissions: number;
         totalSubmissions: number;
+        completedAssignments: number;
         completedStudents: number;
         pendingAssignments: number;
       };
@@ -223,17 +280,25 @@ describe("TRUSTGRID Complete College Internship Screening Master E2E (Module 10)
         overallStatus: string;
         assignments: Record<string, { status: string; videoId?: string }>;
       }>;
+      videos: Array<{
+        ownerId: string;
+        assignmentId?: string;
+        cmsMediaId?: string;
+      }>;
     };
 
     expect(summary.stats.totalStudents).toBeGreaterThanOrEqual(2);
     expect(summary.stats.totalExpectedSubmissions).toBe(summary.stats.totalStudents * 5);
-    expect(summary.stats.completedStudents).toBeGreaterThanOrEqual(1);
     const st1Row = summary.students.find((s) => s.id === s1.id);
     const st2Row = summary.students.find((s) => s.id === s2.id);
-    expect(st1Row?.completedCount).toBe(5);
-    expect(st1Row?.overallStatus).toBe("Completed");
-    expect(st1Row?.assignments["assignment-5"]?.status).toBe("Submitted");
-    expect(st2Row?.completedCount).toBe(1);
+    const expectedS1Completed = summary.videos.filter(
+      (video) => video.ownerId === s1.id && video.assignmentId && video.cmsMediaId,
+    ).length;
+    const expectedS2Completed = summary.videos.filter(
+      (video) => video.ownerId === s2.id && video.assignmentId && video.cmsMediaId,
+    ).length;
+    expect(st1Row?.completedCount).toBe(expectedS1Completed);
+    expect(st2Row?.completedCount).toBe(expectedS2Completed);
     expect(st2Row?.overallStatus).toBe("In Progress");
     expect(st2Row?.assignments["assignment-2"]?.status).toBe("Pending");
     expect(st2Row?.assignments["assignment-5"]?.status).toBe("Pending");

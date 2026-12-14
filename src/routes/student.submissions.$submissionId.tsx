@@ -10,7 +10,9 @@ import {
   Upload,
   Video,
 } from "lucide-react";
-import type { StudentSubmission } from "../lib/student-store";
+import { toast } from "sonner";
+import { apiFetch } from "../lib/csrf-fetch";
+import { useStudentStore, type StudentSubmission } from "../lib/student-store";
 import { formatDuration } from "../lib/videos";
 
 export const Route = createFileRoute("/student/submissions/$submissionId")({
@@ -22,8 +24,10 @@ export const Route = createFileRoute("/student/submissions/$submissionId")({
 
 function StudentSubmissionDetailPage() {
   const { submissionId } = Route.useParams();
+  const { refreshSubmissions } = useStudentStore();
   const [submission, setSubmission] = useState<StudentSubmission | null>(null);
   const [loading, setLoading] = useState(true);
+  const [retrying, setRetrying] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
 
@@ -61,6 +65,35 @@ function StudentSubmissionDetailPage() {
     if (!el) return;
     if (typeof el.requestFullscreen === "function") {
       await el.requestFullscreen().catch(() => {});
+    }
+  };
+
+  const handleRetryCmsUpload = async () => {
+    if (!submission) return;
+    setRetrying(true);
+    try {
+      const res = await apiFetch(
+        `/api/student/submissions/${encodeURIComponent(submission.submissionId)}/cms-sync`,
+        { method: "POST" },
+      );
+      const payload = (await res.json().catch(() => ({}))) as {
+        success?: boolean;
+        error?: string;
+        submission?: StudentSubmission;
+      };
+      if (!res.ok || !payload.success) {
+        toast.error(payload.error || "CMS upload retry failed.");
+        return;
+      }
+      if (payload.submission) {
+        setSubmission({ ...submission, ...payload.submission });
+      }
+      await refreshSubmissions();
+      toast.success("Video uploaded to CMS successfully.");
+    } catch {
+      toast.error("Network error while retrying CMS upload.");
+    } finally {
+      setRetrying(false);
     }
   };
 
@@ -204,6 +237,17 @@ function StudentSubmissionDetailPage() {
                 <p className="text-slate-500">
                   CMS entry link will appear once synchronization completes.
                 </p>
+              )}
+              {submission.cmsSyncStatus !== "synced" && (
+                <button
+                  type="button"
+                  disabled={retrying}
+                  onClick={() => void handleRetryCmsUpload()}
+                  className="mt-2 inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-700 disabled:opacity-60"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  {retrying ? "Retrying CMS Upload..." : "Retry Upload"}
+                </button>
               )}
             </div>
 

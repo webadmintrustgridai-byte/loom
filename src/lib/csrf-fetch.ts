@@ -57,3 +57,35 @@ export async function apiFetch(
     credentials: init.credentials ?? "include",
   });
 }
+
+export async function apiUpload(
+  input: string | URL,
+  body: FormData,
+  onProgress: (percentage: number) => void,
+): Promise<Response> {
+  const csrf = await ensureCsrfToken();
+  return new Promise((resolve, reject) => {
+    const request = new XMLHttpRequest();
+    request.open("POST", input.toString());
+    request.withCredentials = true;
+    if (csrf) request.setRequestHeader("x-csrf-token", csrf);
+    request.upload.onprogress = (event) => {
+      if (event.lengthComputable) {
+        onProgress(Math.round((event.loaded / event.total) * 100));
+      }
+    };
+    request.onload = () => {
+      resolve(
+        new Response(request.responseText, {
+          status: request.status,
+          headers: {
+            "Content-Type": request.getResponseHeader("Content-Type") || "application/json",
+          },
+        }),
+      );
+    };
+    request.onerror = () => reject(new TypeError("Network error while uploading video."));
+    request.onabort = () => reject(new DOMException("Video upload was cancelled.", "AbortError"));
+    request.send(body);
+  });
+}

@@ -1,6 +1,8 @@
 import crypto from "node:crypto";
+import { readFile } from "node:fs/promises";
 import { SCREENING_ASSIGNMENTS, getAssignmentById } from "../lib/assignments";
 import {
+  normalizePhoneDigits,
   validateAcademicYear,
   validateApplicationNumber,
   validateEmail,
@@ -54,7 +56,12 @@ import {
   syncVideoToGoogleSheets,
   testSheetsConnection,
 } from "./sheets";
-import { generateSignedPlaybackToken, saveVideoFile } from "./storage";
+import {
+  generateSignedPlaybackToken,
+  getVideoStoragePath,
+  saveVideoFile,
+  videoFileExists,
+} from "./storage";
 import {
   applyReviewAction,
   computeAdminDashboardStats,
@@ -109,6 +116,42 @@ function getAppOrigin(request: Request): string {
   } catch {
     return "";
   }
+}
+
+function hasDuplicateStudentPhone(phone: string, excludeUserId?: string): boolean {
+  const targetKey = normalizePhoneDigits(phone);
+  if (!targetKey) return false;
+  return listRegisteredUsers().some((student) => {
+    if (student.role !== "student" || (excludeUserId && student.id === excludeUserId)) return false;
+    const saved = validatePhone(student.phone);
+    return saved.valid && normalizePhoneDigits(saved.normalized) === targetKey;
+  });
+}
+
+function findStudentByIdentifier(identifier: string) {
+  const trimmed = (identifier || "").trim();
+  if (!trimmed) return null;
+  if (trimmed.includes("@")) {
+    const emailCheck = validateEmail(trimmed);
+    return emailCheck.valid ? findUserByEmail(emailCheck.normalized) : null;
+  }
+  const phoneKey = normalizePhoneDigits(trimmed);
+  if (phoneKey.replace(/\D/g, "").length < 7) return null;
+  const matched =
+    listRegisteredUsers().find((u) => {
+      const portalRole = getEffectivePortalRole(u);
+      return portalRole === "student" && normalizePhoneDigits(u.phone || "") === phoneKey;
+    }) || null;
+  return matched ? findUserByEmail(matched.email) : null;
+}
+
+function sanitizeThumbnailDataUrl(raw: unknown): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 180_000) return undefined;
+  return /^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(trimmed)
+    ? trimmed
+    : undefined;
 }
 
 function toSheetPayload(v: VideoRecord) {
@@ -234,6 +277,18 @@ export async function handlePortalApiRequest(
     const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
     if (!body) return err("Invalid request payload.", 400);
 
+    const credentialEmail = validateEmail(String(body["email"] || ""));
+    const credentialPassword = typeof body["password"] === "string" ? body["password"] : "";
+    const credentialUser = findUserByEmail(credentialEmail.normalized);
+    if (
+      !credentialEmail.valid ||
+      !credentialPassword ||
+      !credentialUser ||
+      !verifyPassword(credentialPassword, credentialUser.passwordHash)
+    ) {
+      return err("A valid student email and password are required to start a session.", 401);
+    }
+
     const nameRes = validateFullName(String(body["name"] || ""));
     const emailRes = validateEmail(String(body["email"] || ""));
     const phoneRes = validatePhone(String(body["phone"] || ""));
@@ -258,7 +313,15 @@ export async function handlePortalApiRequest(
       return json({ success: false, error: firstError, fieldErrors }, 400);
     }
 
-    const existing = findUserByEmail(emailRes.normalized);
+    if (credentialEmail.normalized !== emailRes.normalized) {
+      return err("Sign-in email did not match the requested student profile.", 401);
+    }
+
+    const existing = credentialUser;
+    if (hasDuplicateStudentPhone(phoneRes.normalized, existing.id)) {
+      return err("A student account with this phone number is already registered.", 409);
+    }
+
     if (existing && isAdminOrReviewerRole(existing)) {
       return err(
         "Administrator accounts must sign in through the dedicated Admin Portal at /admin/login.",
@@ -314,7 +377,7 @@ export async function handlePortalApiRequest(
       result: "success",
       entityType: "Users",
       entityId: safeUser.id,
-      details: `Passwordless check-in (${yearRes.normalized}, ${semesterRes.normalized})`,
+      details: `Authenticated student profile check-in (${yearRes.normalized}, ${semesterRes.normalized})`,
     });
 
     const cookie = createSessionCookieHeader(safeUser.id, "student", request);
@@ -349,7 +412,10 @@ export async function handlePortalApiRequest(
     const nameRes = validateFullName(String(body["name"] || ""));
     const emailRes = validateEmail(String(body["email"] || ""));
     const phoneRes = validatePhone(String(body["phone"] || ""));
-    const appRes = validateApplicationNumber(String(body["applicationNumber"] || ""));
+    const applicationNumber =
+      sanitizePlainText(body["applicationNumber"], 32).toUpperCase() ||
+      `STU-${crypto.randomBytes(6).toString("hex").toUpperCase()}`;
+    const appRes = validateApplicationNumber(applicationNumber);
     const password = typeof body["password"] === "string" ? body["password"] : "";
     const confirmPassword =
       typeof body["confirmPassword"] === "string" ? body["confirmPassword"] : "";
@@ -373,6 +439,9 @@ export async function handlePortalApiRequest(
 
     if (findUserByEmail(emailRes.normalized)) {
       return err("An account with this email address is already registered.", 409);
+    }
+    if (hasDuplicateStudentPhone(phoneRes.normalized)) {
+      return err("A student account with this phone number is already registered.", 409);
     }
 
     const organization = sanitizePlainText(body["organization"], 120) || "Student Portal";
@@ -434,28 +503,28 @@ export async function handlePortalApiRequest(
     const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
     if (!body) return err("Invalid request payload.", 400);
 
-    const emailRes = validateEmail(String(body["email"] || ""));
+    const rawIdentifier = String(body["identifier"] || body["email"] || body["phone"] || "").trim();
     const password = typeof body["password"] === "string" ? body["password"] : "";
 
-    if (!emailRes.valid || !password) {
-      return err(emailRes.error || "Email address and password are required.", 400);
+    if (!rawIdentifier || !password) {
+      return err("Email or phone number and password are required.", 400);
     }
 
-    const existing = findUserByEmail(emailRes.normalized);
+    const existing = findStudentByIdentifier(rawIdentifier);
     if (!existing || !verifyPassword(password, existing.passwordHash)) {
       writeAuditLog({
         userId: existing?.id || "anonymous",
         userName: existing?.name || "Unknown",
-        userEmail: emailRes.normalized,
+        userEmail: rawIdentifier.toLowerCase(),
         userRole: "student",
         ipAddress,
         action: "auth.login",
         result: "failure",
         entityType: "Session",
-        entityId: emailRes.normalized,
+        entityId: rawIdentifier.toLowerCase(),
         details: "Student login failed due to invalid credentials.",
       });
-      return err("Invalid email address or password.", 401);
+      return err("Invalid credentials. Please check your phone/email and password.", 401);
     }
 
     if (isAdminOrReviewerRole(existing)) {
@@ -588,6 +657,9 @@ export async function handlePortalApiRequest(
     if (body["phone"] !== undefined) {
       const p = validatePhone(String(body["phone"]));
       if (!p.valid) return err(p.error || "Invalid phone number.", 400);
+      if (hasDuplicateStudentPhone(p.normalized, user.id)) {
+        return err("A student account with this phone number is already registered.", 409);
+      }
       updates.phone = p.normalized;
     }
     if (body["applicationNumber"] !== undefined) {
@@ -641,6 +713,70 @@ export async function handlePortalApiRequest(
   // =========================================================================
   // 3. STUDENT SUBMISSIONS, UPLOAD, RE-UPLOAD & FEEDBACK (/api/student/submissions*)
   // =========================================================================
+  const studentCmsRetryMatch = pathname.match(/^\/api\/student\/submissions\/([^/]+)\/cms-sync$/);
+  if (studentCmsRetryMatch && method === "POST") {
+    const user = requireStudentPortalUser(request);
+    const submission = getSubmissionById(decodeURIComponent(studentCmsRetryMatch[1]!));
+    if (!submission || submission.studentId !== user.id) {
+      return err("Submission not found.", 404);
+    }
+
+    const video = getVideoById(submission.videoId);
+    if (!video) return err("Linked video record not found.", 404);
+    if (!videoFileExists(video.storageKey)) {
+      return err("The stored video file is unavailable for retry.", 404);
+    }
+
+    try {
+      const fileBuffer = await readFile(getVideoStoragePath(video.storageKey));
+      const cmsResult = await syncWordPressSubmission(video, { fileBuffer });
+      if (!cmsResult.synced || !cmsResult.cmsUrl || !cmsResult.cmsMediaId) {
+        const reason =
+          cmsResult.reason ||
+          "CMS metadata synchronized, but no CMS video media was returned. Enable private media uploads in the existing CMS integration.";
+        const failed = updateSubmissionCmsStatus(submission.submissionId, {
+          cmsSyncStatus: "failed",
+          cmsSyncError: reason,
+          ...(cmsResult.cmsUrl ? { cmsUrl: cmsResult.cmsUrl } : {}),
+          ...(cmsResult.cmsEntryId ? { cmsEntryId: cmsResult.cmsEntryId } : {}),
+        });
+        return json({ success: false, error: reason, submission: failed || submission }, 502);
+      }
+
+      const updated = updateSubmissionCmsStatus(submission.submissionId, {
+        cmsSyncStatus: "synced",
+        cmsUrl: cmsResult.cmsUrl,
+        cmsEntryId: cmsResult.cmsEntryId,
+        cmsMediaId: cmsResult.cmsMediaId,
+        cmsMediaUrl: cmsResult.cmsMediaUrl,
+      });
+      if (updated) {
+        await notifyOnCmsLinkGenerated(updated, getAppOrigin(request));
+        writeAuditLog({
+          userId: user.id,
+          userName: updated.studentName,
+          userEmail: updated.studentEmail,
+          userRole: "student",
+          ipAddress,
+          action: "cms.sync_success",
+          result: "success",
+          entityType: "CMS",
+          entityId: updated.submissionId,
+          details: `Retried CMS upload succeeded: ${cmsResult.cmsUrl}`,
+        });
+      }
+      return json({ success: true, submission: updated || submission });
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : "The CMS retry could not be completed.";
+      updateSubmissionCmsStatus(submission.submissionId, {
+        cmsSyncStatus: "failed",
+        cmsSyncError: message,
+      });
+      return err(message, 502);
+    }
+  }
+
   if (pathname === "/api/student/submissions" && method === "GET") {
     const user = requireStudentPortalUser(request);
     const search = url.searchParams.get("search") || undefined;
@@ -649,10 +785,10 @@ export async function handlePortalApiRequest(
       sanitizeSubmissionForStudent,
     );
 
-    const assignments = SCREENING_ASSIGNMENTS.map((a) => {
-      const matched = list.find(
-        (s) => s.assignmentId === a.id || s.title.toLowerCase().includes(a.title.toLowerCase()),
-      );
+    const assignmentSubmissions = SCREENING_ASSIGNMENTS.map((a) => {
+      const matched =
+        list.find((s) => s.assignmentId === a.id) ||
+        list.find((s) => !s.assignmentId && s.title.toLowerCase().includes(a.title.toLowerCase()));
       return {
         assignment: a,
         submission: matched || null,
@@ -661,7 +797,8 @@ export async function handlePortalApiRequest(
 
     return json({
       submissions: list,
-      assignments,
+      assignments: SCREENING_ASSIGNMENTS,
+      assignmentSubmissions,
       reuploadRequests: list.filter((s) => s.reviewStatus === "Reupload Required"),
     });
   }
@@ -713,8 +850,7 @@ export async function handlePortalApiRequest(
         "",
       32,
     ).toUpperCase();
-    const applicationNumber =
-      rawAppInput || (year && semester ? `STU-${Date.now().toString().slice(-6)}` : "");
+    const applicationNumber = rawAppInput || `STU-${Date.now().toString().slice(-6)}`;
 
     const fieldErrors: Record<string, string> = {};
     const nameCheck = validateFullName(studentName);
@@ -730,15 +866,11 @@ export async function handlePortalApiRequest(
       const yearCheck = validateAcademicYear(year);
       if (!yearCheck.valid && yearCheck.error) fieldErrors["year"] = yearCheck.error;
       else normalizedYear = yearCheck.normalized;
-    } else if (!rawAppInput) {
-      fieldErrors["year"] = "Academic year is required.";
     }
     if (semester) {
       const semCheck = validateSemester(semester);
       if (!semCheck.valid && semCheck.error) fieldErrors["semester"] = semCheck.error;
       else normalizedSemester = semCheck.normalized;
-    } else if (!rawAppInput) {
-      fieldErrors["semester"] = "Semester is required.";
     }
 
     const appCheck = validateApplicationNumber(applicationNumber);
@@ -749,13 +881,51 @@ export async function handlePortalApiRequest(
     const durationSec = Number(formData.get("durationSec") || 0);
     const rawAssignmentId = sanitizePlainText(formData.get("assignmentId"), 64) || undefined;
     const matchedAssignment = getAssignmentById(rawAssignmentId);
+    if (!rawAssignmentId) {
+      return err("Choose one of the five assessment topics before submitting a video.", 400);
+    }
+    if (rawAssignmentId && !matchedAssignment) {
+      return err("The selected assessment topic is invalid.", 400);
+    }
+    if (formData.get("consent") !== "true") {
+      return err("Student consent is required before assessment video storage.", 400);
+    }
+
+    if (matchedAssignment) {
+      const existingAssessment = searchAndFilterSubmissions({ studentId: user.id }).find(
+        (submission) => submission.assignmentId === matchedAssignment.id,
+      );
+      if (existingAssessment) {
+        return err(
+          "A submission already exists for this assessment. Use the existing submission's retry or re-upload flow instead of creating a duplicate.",
+          409,
+        );
+      }
+    }
+
     const maxDuration = matchedAssignment?.maxDurationSec ?? 600;
+    const minDuration = matchedAssignment?.minDurationSec ?? 1;
+    const validDuration =
+      Number.isFinite(durationSec) && durationSec >= minDuration && durationSec <= maxDuration;
+    if (matchedAssignment && !validDuration) {
+      return json(
+        {
+          success: false,
+          error: `Assessment videos must be between ${minDuration} and ${maxDuration} seconds.`,
+          fieldErrors: {
+            duration: `Assessment videos must be between ${minDuration} and ${maxDuration} seconds.`,
+          },
+        },
+        400,
+      );
+    }
 
     const videoValidation = validateVideoSubmissionFile({
       filename: fileObj.name || "recording.webm",
       mimeType: fileObj.type || "video/webm",
       fileSize: fileObj.size,
       durationSec: Number.isFinite(durationSec) && durationSec > 0 ? durationSec : undefined,
+      minDurationSec: minDuration,
       maxDurationSec: maxDuration,
       headerBytes: buffer.subarray(0, 16),
     });
@@ -792,10 +962,10 @@ export async function handlePortalApiRequest(
     const assignmentId = matchedAssignment?.id || rawAssignmentId;
     const assignmentTitle =
       sanitizePlainText(formData.get("assignmentTitle"), 160) || matchedAssignment?.title;
-    const visibility =
-      formData.get("visibility") === "public" || formData.get("visibility") === "unlisted"
-        ? (formData.get("visibility") as "public" | "unlisted")
-        : "private";
+    const submissionMethod =
+      formData.get("submissionMethod") === "recorded" ? "recorded" : "uploaded";
+    const thumbnailUrl = sanitizeThumbnailDataUrl(formData.get("thumbnailUrl"));
+    const visibility = "private";
     const requestedLanguage =
       sanitizePlainText(formData.get("language"), 16) || getDefaultTranscriptionLanguage();
     const autoTranscribe = formData.get("autoTranscribe") !== "false";
@@ -827,6 +997,7 @@ export async function handlePortalApiRequest(
       fileSize: fileObj.size,
       mimeType: fileObj.type || "video/webm",
       durationSec: durationSec > 0 ? Math.round(durationSec) : 30,
+      ...(thumbnailUrl ? { thumbnailUrl } : {}),
       hue: Math.floor(Math.random() * 360),
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
@@ -841,6 +1012,7 @@ export async function handlePortalApiRequest(
       category: assignmentTitle || "Student Submission",
       ...(assignmentId ? { assignmentId } : {}),
       ...(assignmentTitle ? { assignmentTitle } : {}),
+      ...(assignmentId ? { submissionMethod } : {}),
       ...(normalizedYear ? { year: normalizedYear } : {}),
       ...(normalizedSemester ? { semester: normalizedSemester } : {}),
       applicationNumber: appCheck.normalized,
@@ -896,7 +1068,7 @@ export async function handlePortalApiRequest(
     // Trigger WordPress CMS Integration & Link Generation
     const cmsResult = await syncWordPressSubmission(videoRecord, { fileBuffer: buffer });
     const appOrigin = getAppOrigin(request);
-    if (cmsResult.synced && cmsResult.cmsUrl) {
+    if (cmsResult.synced && cmsResult.cmsUrl && cmsResult.cmsMediaId) {
       submission =
         updateSubmissionCmsStatus(submissionId, {
           cmsSyncStatus: "synced",
@@ -922,10 +1094,16 @@ export async function handlePortalApiRequest(
       });
     } else {
       const isUnconfigured = (cmsResult.reason || "").includes("not configured");
+      const missingMedia = cmsResult.synced && !cmsResult.cmsMediaId;
+      const cmsFailureReason = missingMedia
+        ? "CMS metadata was created, but the CMS did not return a video media ID. Assessment completion requires a video asset in the CMS."
+        : cmsResult.reason;
       submission =
         updateSubmissionCmsStatus(submissionId, {
-          cmsSyncStatus: isUnconfigured ? "not_configured" : "failed",
-          cmsSyncError: cmsResult.reason,
+          cmsSyncStatus: isUnconfigured && !missingMedia ? "not_configured" : "failed",
+          cmsSyncError: cmsFailureReason,
+          ...(cmsResult.cmsUrl ? { cmsUrl: cmsResult.cmsUrl } : {}),
+          ...(cmsResult.cmsEntryId ? { cmsEntryId: cmsResult.cmsEntryId } : {}),
           transitionToPendingReview: true,
         }) || submission;
       videoRecord = getVideoById(videoId) || videoRecord;
@@ -966,10 +1144,13 @@ export async function handlePortalApiRequest(
         submission: sanitizeSubmissionForStudent({ ...submission, playbackUrl }),
         video: videoRecord,
         playbackUrl,
-        cmsSynced: cmsResult.synced,
+        cmsSynced: Boolean(cmsResult.synced && cmsResult.cmsMediaId),
         cmsUrl: submission.cmsUrl,
         sheetsSynced: sheetsResult.synced,
-        message: "Video submitted successfully and entered the review queue.",
+        message:
+          cmsResult.synced && cmsResult.cmsMediaId
+            ? "Video uploaded to the CMS and submitted successfully."
+            : "Video was saved, but CMS media synchronization failed. Retry the upload before treating this assessment as complete.",
       },
       201,
     );
@@ -1007,12 +1188,30 @@ export async function handlePortalApiRequest(
       const buffer = Buffer.from(arrayBuffer);
       const durationSec = Number(formData.get("durationSec") || 0);
       const matchedAssignment = getAssignmentById(existing.assignmentId);
+      const submissionMethod =
+        formData.get("submissionMethod") === "recorded" ? "recorded" : "uploaded";
+      const thumbnailUrl = sanitizeThumbnailDataUrl(formData.get("thumbnailUrl"));
+      if (matchedAssignment && formData.get("consent") !== "true") {
+        return err("Student consent is required before replacement video storage.", 400);
+      }
+      if (
+        matchedAssignment &&
+        (!Number.isFinite(durationSec) ||
+          durationSec < matchedAssignment.minDurationSec ||
+          durationSec > matchedAssignment.maxDurationSec)
+      ) {
+        return err(
+          `Assessment videos must be between ${matchedAssignment.minDurationSec} and ${matchedAssignment.maxDurationSec} seconds.`,
+          400,
+        );
+      }
 
       const videoValidation = validateVideoSubmissionFile({
         filename: fileObj.name || "reupload.webm",
         mimeType: fileObj.type || "video/webm",
         fileSize: fileObj.size,
         durationSec: Number.isFinite(durationSec) && durationSec > 0 ? durationSec : undefined,
+        minDurationSec: matchedAssignment?.minDurationSec ?? 1,
         maxDurationSec: matchedAssignment?.maxDurationSec ?? 600,
         headerBytes: buffer.subarray(0, 16),
       });
@@ -1043,6 +1242,7 @@ export async function handlePortalApiRequest(
         fileSize: fileObj.size,
         mimeType: fileObj.type || "video/webm",
         durationSec: durationSec > 0 ? Math.round(durationSec) : 30,
+        ...(thumbnailUrl ? { thumbnailUrl } : {}),
         hue: Math.floor(Math.random() * 360),
         createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString(),
@@ -1057,6 +1257,7 @@ export async function handlePortalApiRequest(
         category: existing.assignmentTitle || "Student Re-upload",
         ...(existing.assignmentId ? { assignmentId: existing.assignmentId } : {}),
         ...(existing.assignmentTitle ? { assignmentTitle: existing.assignmentTitle } : {}),
+        ...(existing.assignmentId ? { submissionMethod } : {}),
         applicationNumber: existing.applicationNumber,
         studentPhone: existing.studentPhone,
         cmsUrl: `/videos/${newVideoId}`,
@@ -1074,7 +1275,7 @@ export async function handlePortalApiRequest(
       let updated = resubmitSubmissionVideo(existing.submissionId, newVideo) || existing;
 
       const cmsResult = await syncWordPressSubmission(newVideo, { fileBuffer: buffer });
-      if (cmsResult.synced && cmsResult.cmsUrl) {
+      if (cmsResult.synced && cmsResult.cmsUrl && cmsResult.cmsMediaId) {
         updated =
           updateSubmissionCmsStatus(existing.submissionId, {
             cmsSyncStatus: "synced",
@@ -1084,12 +1285,18 @@ export async function handlePortalApiRequest(
             cmsMediaUrl: cmsResult.cmsMediaUrl,
           }) || updated;
       } else {
+        const missingMedia = cmsResult.synced && !cmsResult.cmsMediaId;
         updated =
           updateSubmissionCmsStatus(existing.submissionId, {
-            cmsSyncStatus: (cmsResult.reason || "").includes("not configured")
-              ? "not_configured"
-              : "failed",
-            cmsSyncError: cmsResult.reason,
+            cmsSyncStatus:
+              (cmsResult.reason || "").includes("not configured") && !missingMedia
+                ? "not_configured"
+                : "failed",
+            cmsSyncError: missingMedia
+              ? "CMS metadata was created, but the CMS did not return a video media ID."
+              : cmsResult.reason,
+            ...(cmsResult.cmsUrl ? { cmsUrl: cmsResult.cmsUrl } : {}),
+            ...(cmsResult.cmsEntryId ? { cmsEntryId: cmsResult.cmsEntryId } : {}),
           }) || updated;
       }
 
@@ -1115,7 +1322,10 @@ export async function handlePortalApiRequest(
       return json({
         success: true,
         submission: sanitizeSubmissionForStudent(updated),
-        message: "Replacement video submitted and moved back into review.",
+        message:
+          cmsResult.synced && cmsResult.cmsMediaId
+            ? "Replacement video uploaded to the CMS and moved back into review."
+            : "Replacement video was saved, but CMS video synchronization failed.",
       });
     }
   }

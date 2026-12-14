@@ -1,12 +1,12 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { StudentCheckIn } from "../components/student-checkin";
+import { StudentPortalAuth } from "../components/student-portal-auth";
 
 export const Route = createFileRoute("/student/login")({
   head: () => ({
     meta: [
-      { title: "Student Check-In — TRUSTGRID Portal" },
-      { name: "description", content: "Enter your basic student details to start recording." },
+      { title: "Student Sign In — TRUSTGRID Portal" },
+      { name: "description", content: "Sign in to your secure student account." },
     ],
   }),
-  component: StudentCheckIn,
+  component: () => <StudentPortalAuth initialMode="login" />,
 });

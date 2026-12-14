@@ -59,6 +59,7 @@ export type StudentSubmission = {
   description: string;
   assignmentId?: string;
   assignmentTitle?: string;
+  submissionMethod?: "recorded" | "uploaded";
   fileName: string;
   mimeType: string;
   uploadTimestamp: string;
@@ -68,6 +69,8 @@ export type StudentSubmission = {
   playbackUrl: string;
   cmsUrl?: string;
   cmsEntryId?: string;
+  cmsMediaId?: string;
+  cmsMediaUrl?: string;
   cmsSyncStatus: "pending" | "synced" | "failed" | "not_configured";
   cmsSyncError?: string;
   reviewStatus: StudentSubmissionStatus;
@@ -101,7 +104,7 @@ type RegisterInput = {
   name: string;
   email: string;
   phone: string;
-  applicationNumber: string;
+  applicationNumber?: string | undefined;
   password: string;
   confirmPassword: string;
   organization?: string | undefined;
@@ -114,14 +117,6 @@ type StudentActionResult = {
   fieldErrors?: Record<string, string> | undefined;
 };
 
-type QuickCheckInInput = {
-  name: string;
-  email: string;
-  phone: string;
-  year: string;
-  semester: string;
-};
-
 type StudentStoreContextValue = {
   user: StudentUser | null;
   authReady: boolean;
@@ -131,7 +126,6 @@ type StudentStoreContextValue = {
   assignments: ScreeningAssignment[];
   notifications: StudentNotification[];
   unreadCount: number;
-  startSession: (input: QuickCheckInInput) => Promise<StudentActionResult>;
   login: (email: string, password: string) => Promise<{ ok: boolean; error?: string | undefined }>;
   demoLogin: () => Promise<{ ok: boolean; error?: string | undefined }>;
   register: (input: RegisterInput) => Promise<StudentActionResult>;
@@ -264,33 +258,6 @@ export function StudentStoreProvider({ children }: { children: ReactNode }) {
       source.close();
     };
   }, [user, refreshSubmissions, refreshNotifications]);
-
-  const startSession = useCallback(async (input: QuickCheckInInput) => {
-    try {
-      const res = await apiFetch("/api/student/session/start", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(input),
-      });
-      const data = (await res.json().catch(() => ({}))) as {
-        success?: boolean;
-        user?: StudentUser;
-        error?: string;
-        fieldErrors?: Record<string, string>;
-      };
-      if (!res.ok || !data.success || !data.user) {
-        return {
-          ok: false,
-          error: data.error || "Could not start recording session.",
-          ...(data.fieldErrors ? { fieldErrors: data.fieldErrors } : {}),
-        };
-      }
-      setUser(data.user);
-      return { ok: true };
-    } catch {
-      return { ok: false, error: "Network error while starting session." };
-    }
-  }, []);
 
   const login = useCallback(async (email: string, password: string) => {
     try {
@@ -439,7 +406,6 @@ export function StudentStoreProvider({ children }: { children: ReactNode }) {
       assignments,
       notifications,
       unreadCount,
-      startSession,
       login,
       demoLogin,
       register,
@@ -459,7 +425,6 @@ export function StudentStoreProvider({ children }: { children: ReactNode }) {
       assignments,
       notifications,
       unreadCount,
-      startSession,
       login,
       demoLogin,
       register,

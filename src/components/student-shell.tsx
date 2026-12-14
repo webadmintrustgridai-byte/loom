@@ -31,12 +31,6 @@ export function StudentShell({ children }: { children: ReactNode }) {
       badge: 0,
     },
     {
-      to: "/student/record" as const,
-      label: "Record Video",
-      icon: Video,
-      badge: 0,
-    },
-    {
       to: "/student/upload" as const,
       label: "Upload Video",
       icon: Upload,
@@ -44,7 +38,7 @@ export function StudentShell({ children }: { children: ReactNode }) {
     },
     {
       to: "/student/submissions" as const,
-      label: "Submissions & Feedback",
+      label: "My Submissions",
       icon: FileVideo2,
       badge: reuploadRequests.length,
     },
@@ -178,11 +172,7 @@ export function StudentShell({ children }: { children: ReactNode }) {
               </div>
               <div className="leading-tight">
                 <p className="text-xs font-semibold text-slate-900">{user?.name || "Student"}</p>
-                <p className="text-[11px] text-slate-500">
-                  {user?.year && user?.semester
-                    ? `${user.year} · ${user.semester}`
-                    : user?.applicationNumber || user?.email || ""}
-                </p>
+                <p className="text-[11px] text-slate-500">{user?.phone || "Phone unavailable"}</p>
               </div>
             </div>
 
@@ -241,17 +231,15 @@ export function StudentShell({ children }: { children: ReactNode }) {
                 Active Student Session
               </p>
               <p className="mt-1.5 text-sm font-semibold text-slate-900">
-                {user?.year && user?.semester
-                  ? `${user.year} · ${user.semester}`
-                  : user?.applicationNumber || "Student Session"}
+                {user?.name || "Student"}
               </p>
-              <p className="mt-0.5 text-xs text-slate-600 truncate">{user?.email}</p>
+              <p className="mt-0.5 text-xs text-slate-600 truncate">{user?.phone || ""}</p>
               <Link
-                to="/student/record"
+                to="/student/dashboard"
                 className="mt-3 inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-indigo-600 px-3 py-2 text-xs font-semibold text-white hover:bg-indigo-700 transition-colors"
               >
                 <Video className="h-3.5 w-3.5" />
-                Start New Recording
+                Assessment Checklist
               </Link>
             </div>
           </div>

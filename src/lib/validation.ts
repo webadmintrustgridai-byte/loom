@@ -169,6 +169,12 @@ export function validateEmail(raw: string): EmailValidationResult {
   return { valid: true, normalized };
 }
 
+export function normalizePhoneDigits(raw: string): string {
+  const trimmed = (raw || "").trim();
+  const digits = trimmed.replace(/\D/g, "");
+  return trimmed.startsWith("+") ? `+${digits}` : digits;
+}
+
 export function validatePhone(raw: string): { valid: boolean; normalized: string; error?: string } {
   const normalized = (raw || "").trim();
   if (!normalized) {
@@ -400,6 +406,7 @@ export type VideoValidationInput = {
   mimeType: string;
   fileSize: number;
   durationSec?: number | undefined;
+  minDurationSec?: number | undefined;
   maxDurationSec?: number | undefined;
   minFileSizeBytes?: number | undefined;
   maxFileSizeBytes?: number | undefined;
@@ -413,6 +420,7 @@ export function validateVideoSubmissionFile(input: VideoValidationInput): {
   const errors: Record<string, string> = {};
   const minBytes = input.minFileSizeBytes ?? MIN_VIDEO_FILE_SIZE_BYTES;
   const maxBytes = input.maxFileSizeBytes ?? MAX_VIDEO_FILE_SIZE_BYTES;
+  const minDur = input.minDurationSec ?? MIN_VIDEO_DURATION_SEC;
   const maxDur = input.maxDurationSec ?? MAX_VIDEO_DURATION_SEC;
 
   if (!input.filename || !input.fileSize) {
@@ -434,8 +442,8 @@ export function validateVideoSubmissionFile(input: VideoValidationInput): {
   }
 
   if (input.durationSec !== undefined) {
-    if (!Number.isFinite(input.durationSec) || input.durationSec < MIN_VIDEO_DURATION_SEC) {
-      errors["duration"] = `Video duration must be at least ${MIN_VIDEO_DURATION_SEC} second.`;
+    if (!Number.isFinite(input.durationSec) || input.durationSec < minDur) {
+      errors["duration"] = `Video duration must be at least ${minDur} seconds.`;
     } else if (input.durationSec > maxDur) {
       errors["duration"] =
         `Video duration (${Math.round(input.durationSec)}s) exceeds the maximum allowed ${maxDur} seconds.`;

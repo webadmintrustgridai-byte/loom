@@ -11,11 +11,13 @@ export interface ScreeningAssignment {
   title: string;
   focus: string;
   prompt: string;
+  minDurationSec: number;
   maxDurationSec: number;
   sections: AssignmentSection[];
 }
 
-export const MAX_ASSIGNMENT_DURATION_SEC = 240; // 4 minutes maximum
+export const MIN_ASSIGNMENT_DURATION_SEC = 120;
+export const MAX_ASSIGNMENT_DURATION_SEC = 180;
 
 export const SCREENING_ASSIGNMENTS: ScreeningAssignment[] = [
   {
@@ -26,22 +28,23 @@ export const SCREENING_ASSIGNMENTS: ScreeningAssignment[] = [
     focus: "First impression, self-awareness and foundational skills.",
     prompt:
       "Introduce your educational background, key skills, a defining college moment, and how your strengths align with an entry-level role.",
+    minDurationSec: MIN_ASSIGNMENT_DURATION_SEC,
     maxDurationSec: MAX_ASSIGNMENT_DURATION_SEC,
     sections: [
       {
         title: "1. Background & Identity",
-        durationLabel: "1.5 minutes",
-        points: ["Education", "Key skills", "What drives you outside academics"],
+        durationLabel: "60 seconds",
+        points: ["Explain your education and key skills.", "What drives you outside academics?"],
       },
       {
         title: "2. Defining Moment",
-        durationLabel: "1.5 minutes",
-        points: ["One decision or experience in college that shaped your work ethic"],
+        durationLabel: "60 seconds",
+        points: ["Describe one decision or experience during college that shaped your work ethic."],
       },
       {
         title: "3. Why This Role",
-        durationLabel: "1 minute",
-        points: ["How your strengths align with an entry-level role in the field"],
+        durationLabel: "60 seconds",
+        points: ["How do your strengths align with an entry-level role in your chosen field?"],
       },
     ],
   },
@@ -53,25 +56,27 @@ export const SCREENING_ASSIGNMENTS: ScreeningAssignment[] = [
     focus: "Analytical thinking, execution and ownership.",
     prompt:
       "Walk through a difficult academic project, technical bug, or resource crunch, your step-by-step action plan, and the final outcome and takeaway.",
+    minDurationSec: MIN_ASSIGNMENT_DURATION_SEC,
     maxDurationSec: MAX_ASSIGNMENT_DURATION_SEC,
     sections: [
       {
         title: "1. The Problem",
-        durationLabel: "1 minute",
-        points: ["A difficult academic project, technical bug or resource crunch"],
+        durationLabel: "45 seconds",
+        points: [
+          "Describe a difficult academic project, technical bug, or resource challenge you faced.",
+        ],
       },
       {
         title: "2. Your Action Plan",
-        durationLabel: "1.5 minutes",
-        points: ["Exact steps, tools or research used to solve the problem"],
+        durationLabel: "75 seconds",
+        points: ["Explain the steps, tools, and research you used to solve the problem."],
       },
       {
         title: "3. The Result & Takeaway",
-        durationLabel: "1.5 minutes",
+        durationLabel: "60 seconds",
         points: [
-          "How the issue was overcome",
-          "Final outcome",
-          "What you would do differently next time",
+          "Explain the outcome and lessons learned.",
+          "What would you do differently next time?",
         ],
       },
     ],
@@ -84,26 +89,25 @@ export const SCREENING_ASSIGNMENTS: ScreeningAssignment[] = [
     focus: "Emotional intelligence, adaptability and handling failure.",
     prompt:
       "Share a setback such as a failure, tight deadline, or team conflict, how you managed stress and recovered, and what it taught you.",
+    minDurationSec: MIN_ASSIGNMENT_DURATION_SEC,
     maxDurationSec: MAX_ASSIGNMENT_DURATION_SEC,
     sections: [
       {
         title: "1. The Setback",
-        durationLabel: "1 minute",
-        points: ["A failure, tight deadline or team conflict"],
+        durationLabel: "45 seconds",
+        points: ["Describe a failure, tight deadline, or team conflict."],
       },
       {
         title: "2. Overcoming the Hurdle",
-        durationLabel: "2 minutes",
+        durationLabel: "90 seconds",
         points: [
-          "Managing stress",
-          "Communicating with peers",
-          "Adjusting the approach to recover",
+          "Explain how you managed stress, communicated with peers, and adjusted your approach.",
         ],
       },
       {
         title: "3. Growth & Mindset",
-        durationLabel: "1 minute",
-        points: ["What the experience taught about working under pressure"],
+        durationLabel: "45 seconds",
+        points: ["What did the experience teach you about working under pressure?"],
       },
     ],
   },
@@ -115,25 +119,29 @@ export const SCREENING_ASSIGNMENTS: ScreeningAssignment[] = [
     focus: "Ambition, realism and long-term alignment.",
     prompt:
       "Outline your 5-year mastery goals, 10-year leadership and impact vision, and 20-year legacy and purpose.",
+    minDurationSec: MIN_ASSIGNMENT_DURATION_SEC,
     maxDurationSec: MAX_ASSIGNMENT_DURATION_SEC,
     sections: [
       {
         title: "1. 5-Year Vision – Mastery",
-        durationLabel: "1.5 minutes",
-        points: ["Core skills to master", "Roles to grow into", "Becoming a reliable specialist"],
+        durationLabel: "60 seconds",
+        points: [
+          "Which skills do you want to master and roles do you want to achieve?",
+          "How will you become a reliable specialist?",
+        ],
       },
       {
         title: "2. 10-Year Vision – Leadership & Impact",
-        durationLabel: "1.5 minutes",
-        points: ["Leading teams", "Owning major projects", "Driving innovation in the industry"],
+        durationLabel: "60 seconds",
+        points: [
+          "Describe how you see yourself leading teams, managing major projects, or driving innovation.",
+        ],
       },
       {
         title: "3. 20-Year Vision – Legacy & Purpose",
-        durationLabel: "1 minute",
+        durationLabel: "60 seconds",
         points: [
-          "Building a business",
-          "Mentoring the next generation",
-          "Shaping industry standards",
+          "Explain your broader aspirations, such as entrepreneurship, mentoring, or contributing to industry development.",
         ],
       },
     ],
@@ -146,29 +154,26 @@ export const SCREENING_ASSIGNMENTS: ScreeningAssignment[] = [
     focus: "Empathy, innovative thinking and practical application of technology.",
     prompt:
       "Identify a real-world societal issue, propose a practical tech solution (AI, mobile, IoT, or data analytics), and explain how to overcome implementation barriers.",
+    minDurationSec: MIN_ASSIGNMENT_DURATION_SEC,
     maxDurationSec: MAX_ASSIGNMENT_DURATION_SEC,
     sections: [
       {
         title: "1. The Social Cause & Why It Matters",
-        durationLabel: "1 minute",
-        points: [
-          "Identify a real-world societal issue (healthcare access, rural education, waste management, or financial inclusion)",
-          "Explain why it matters",
-        ],
+        durationLabel: "45 seconds",
+        points: ["Identify a real-world societal issue and explain why it matters to you."],
       },
       {
         title: "2. Proposed Tech Solution",
-        durationLabel: "2 minutes",
+        durationLabel: "90 seconds",
         points: [
-          "Explain how AI, mobile apps, IoT or data analytics can practically solve or reduce the problem",
+          "Explain how AI, mobile applications, IoT, or data analytics could address the problem.",
         ],
       },
       {
         title: "3. Challenges & Implementation",
-        durationLabel: "1 minute",
+        durationLabel: "45 seconds",
         points: [
-          "Identify a real-world barrier such as cost, digital literacy or infrastructure",
-          "Explain how to overcome it",
+          "Identify a practical implementation challenge and explain how you would overcome it.",
         ],
       },
     ],

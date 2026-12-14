@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { Link } from "@tanstack/react-router";
 import {
   AlertCircle,
+  ArrowLeft,
   Camera,
   CameraOff,
   Maximize2,
@@ -17,9 +19,10 @@ import {
   Trash2,
 } from "lucide-react";
 import { toast } from "sonner";
-import { MAX_ASSIGNMENT_DURATION_SEC } from "../lib/assignments";
+import { MAX_ASSIGNMENT_DURATION_SEC, MIN_ASSIGNMENT_DURATION_SEC } from "../lib/assignments";
 import { useStudentStore } from "../lib/student-store";
 import { useRecorder, type SourceMode } from "../lib/use-recorder";
+import { captureVideoThumbnail } from "../lib/video-thumbnail";
 import { formatDuration } from "../lib/videos";
 import { StudentSubmissionForm, type SubmittableVideoAsset } from "./student-submission-form";
 
@@ -40,16 +43,25 @@ export function StudentRecorderWorkspace({ assignmentId, resubmitSubmissionId }:
   const [micWanted, setMicWanted] = useState(true);
   const [camWanted, setCamWanted] = useState(true);
   const [quality, setQuality] = useState<"720p" | "1080p">("720p");
+  const [preparationCountdown, setPreparationCountdown] = useState<number | null>(null);
+  const [recordingConsent, setRecordingConsent] = useState(false);
+  const [thumbnailUrl, setThumbnailUrl] = useState<string | undefined>(undefined);
+  const [countdownNotice, setCountdownNotice] = useState<string | null>(null);
 
   const previewStageRef = useRef<HTMLDivElement | null>(null);
   const directCameraVideoRef = useRef<HTMLVideoElement | null>(null);
   const playbackVideoRef = useRef<HTMLVideoElement | null>(null);
+  const preparationTimerRef = useRef<number | null>(null);
+  const triggeredThresholdsRef = useRef(new Set<number>());
+
+  const { status: recorderStatus, elapsed: recorderElapsed, stop: stopRecorder } = recorder;
 
   useEffect(() => {
     if (
       mode !== "audio" &&
       mode !== "screen" &&
       camWanted &&
+      recordingConsent &&
       recorder.status === "idle" &&
       recorder.capabilities.getUserMediaSupported &&
       !recorder.cameraStream
@@ -57,7 +69,7 @@ export function StudentRecorderWorkspace({ assignmentId, resubmitSubmissionId }:
       void recorder.enableCameraPreview(undefined);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mode, camWanted, recorder.status]);
+  }, [mode, camWanted, recordingConsent, recorder.status]);
 
   useEffect(() => {
     const vid = directCameraVideoRef.current;
@@ -67,17 +79,109 @@ export function StudentRecorderWorkspace({ assignmentId, resubmitSubmissionId }:
     }
   }, [recorder.cameraStream]);
 
-  // Enforce 4-minute assignment cap automatically
+  useEffect(() => {
+    if (!assignmentId) return;
+    if (recorderStatus === "recording" || recorderStatus === "paused") {
+      window.sessionStorage.setItem("assessment-recording", assignmentId);
+    } else {
+      window.sessionStorage.removeItem("assessment-recording");
+    }
+    return () => {
+      window.sessionStorage.removeItem("assessment-recording");
+    };
+  }, [assignmentId, recorderStatus]);
+
   useEffect(() => {
     if (
       assignmentId &&
-      recorder.status === "recording" &&
-      recorder.elapsed >= MAX_ASSIGNMENT_DURATION_SEC
+      recorderStatus === "recording" &&
+      recorderElapsed >= MAX_ASSIGNMENT_DURATION_SEC
     ) {
-      recorder.stop();
-      toast.info("Maximum 4-minute assignment recording limit reached.");
+      stopRecorder();
+      toast.info(
+        "Maximum 3-minute assessment recording limit reached. Recording stopped automatically.",
+      );
     }
-  }, [assignmentId, recorder]);
+  }, [assignmentId, recorderStatus, recorderElapsed, stopRecorder]);
+
+  useEffect(() => {
+    if (!assignmentId || recorderStatus !== "recording") {
+      setCountdownNotice(null);
+      return;
+    }
+    const remaining = Math.max(0, MAX_ASSIGNMENT_DURATION_SEC - recorderElapsed);
+    if (remaining <= 60 && remaining > 30 && !triggeredThresholdsRef.current.has(60)) {
+      triggeredThresholdsRef.current.add(60);
+      toast.info("60 seconds remaining in this assessment video.");
+      setCountdownNotice("60 seconds remaining — begin summarizing your key points.");
+    } else if (remaining <= 30 && remaining > 10 && !triggeredThresholdsRef.current.has(30)) {
+      triggeredThresholdsRef.current.add(30);
+      toast.warning("Warning: 30 seconds remaining before automatic stop.");
+      setCountdownNotice("Warning: 30 seconds remaining.");
+    } else if (remaining <= 10) {
+      setCountdownNotice(`Final ${remaining}s remaining — wrap up now.`);
+    }
+  }, [assignmentId, recorderStatus, recorderElapsed]);
+
+  useEffect(() => {
+    let active = true;
+    const resultUrl = recorder.result?.url;
+    if (!resultUrl) {
+      setThumbnailUrl(undefined);
+      return;
+    }
+    void captureVideoThumbnail(resultUrl).then((dataUrl) => {
+      if (active) setThumbnailUrl(dataUrl);
+    });
+    return () => {
+      active = false;
+    };
+  }, [recorder.result?.url]);
+
+  useEffect(
+    () => () => {
+      if (preparationTimerRef.current !== null) {
+        window.clearTimeout(preparationTimerRef.current);
+      }
+    },
+    [],
+  );
+
+  const startRecording = () => {
+    if (!recordingConsent) {
+      toast.error("Consent is required before recording.");
+      return;
+    }
+    if (preparationTimerRef.current !== null) return;
+    triggeredThresholdsRef.current.clear();
+    setCountdownNotice(null);
+    let remaining = 3;
+    const tick = () => {
+      if (remaining === 0) {
+        preparationTimerRef.current = null;
+        setPreparationCountdown(null);
+        void recorder.start({
+          mode,
+          micEnabled: micWanted,
+          cameraEnabled: mode !== "audio" && camWanted,
+          quality,
+        });
+        return;
+      }
+      setPreparationCountdown(remaining);
+      remaining -= 1;
+      preparationTimerRef.current = window.setTimeout(tick, 1000);
+    };
+    tick();
+  };
+
+  const handlePreviewPlayback = () => {
+    const el = playbackVideoRef.current;
+    if (!el) return;
+    el.scrollIntoView({ behavior: "smooth", block: "center" });
+    el.currentTime = 0;
+    void el.play().catch(() => {});
+  };
 
   const handleFullscreenPreview = async () => {
     const target = recorder.result ? playbackVideoRef.current : previewStageRef.current;
@@ -117,8 +221,10 @@ export function StudentRecorderWorkspace({ assignmentId, resubmitSubmissionId }:
       mimeType: recorder.result.mimeType || `video/${ext}`,
       durationSec: recorder.result.durationSec,
       sizeBytes: recorder.result.sizeBytes,
+      submissionMethod: "recorded",
+      ...(thumbnailUrl ? { thumbnailUrl } : {}),
     };
-  }, [recorder.result]);
+  }, [recorder.result, thumbnailUrl]);
 
   const statusBadge = (() => {
     if (recorder.status === "recording") {
@@ -172,29 +278,92 @@ export function StudentRecorderWorkspace({ assignmentId, resubmitSubmissionId }:
     },
   ];
 
+  const micActive =
+    recorder.status === "recording" || recorder.status === "paused"
+      ? recorder.micEnabled
+      : micWanted;
+
   return (
     <div className="space-y-6">
-      <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
+          <Link
+            to="/student/dashboard"
+            className="mb-2 inline-flex items-center gap-1.5 text-xs font-semibold text-indigo-700 hover:underline"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" />
+            Back to Assessment Dashboard
+          </Link>
           <h1 className="text-2xl font-bold tracking-tight text-slate-900">
             {assignment
-              ? `Assignment ${assignment.number}: ${assignment.title}`
+              ? `Video ${assignment.number}: ${assignment.title}`
               : resubmitSubmissionId
-                ? "Re-record Submission Video"
+                ? "Re-record Assessment Video"
                 : "Video Recording Studio"}
           </h1>
           <p className="mt-1 text-sm text-slate-600">
+            Student: <strong>{user?.name || "Student"}</strong> ·{" "}
             {assignment
               ? assignment.prompt
-              : "Works across Desktop, Laptop, Android, iPhone, and Tablet browsers. Preview and verify before submitting."}
+              : "Record a 2–3 minute video using your camera and microphone."}
           </p>
         </div>
-        {assignment && (
-          <span className="self-start rounded-full bg-indigo-50 px-3 py-1 text-xs font-semibold text-indigo-700">
-            Max {Math.round(MAX_ASSIGNMENT_DURATION_SEC / 60)} min · {assignment.shortTitle}
+        <div className="flex flex-wrap items-center gap-2 self-start">
+          <span
+            className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold ${
+              micActive ? "bg-emerald-50 text-emerald-700" : "bg-rose-50 text-rose-700"
+            }`}
+          >
+            {micActive ? <Mic className="h-3.5 w-3.5" /> : <MicOff className="h-3.5 w-3.5" />}
+            {micActive ? "Microphone Active" : "Microphone Muted"}
           </span>
-        )}
+          {assignment && (
+            <span className="rounded-full bg-indigo-50 px-3 py-1 text-xs font-semibold text-indigo-700">
+              Duration: 2–3 min · Video {assignment.number}
+            </span>
+          )}
+        </div>
       </div>
+
+      {assignment && (
+        <details open className="rounded-2xl border border-slate-200 bg-white p-4">
+          <summary className="cursor-pointer text-sm font-bold text-slate-900">
+            Guiding questions and recommended speaking times
+          </summary>
+          <p className="mt-2 text-xs text-slate-600">{assignment.focus}</p>
+          <div className="mt-3 grid gap-3 md:grid-cols-3">
+            {assignment.sections.map((section) => (
+              <div key={section.title} className="rounded-xl bg-slate-50 p-3">
+                <p className="text-xs font-bold text-slate-900">{section.title}</p>
+                <p className="mt-1 text-[11px] font-semibold text-indigo-700">
+                  {section.durationLabel}
+                </p>
+                <ul className="mt-2 list-disc space-y-1 pl-4 text-xs leading-relaxed text-slate-600">
+                  {section.points.map((point) => (
+                    <li key={point}>{point}</li>
+                  ))}
+                </ul>
+              </div>
+            ))}
+          </div>
+        </details>
+      )}
+
+      {assignment && (
+        <label className="flex cursor-pointer items-start gap-3 rounded-2xl border border-sky-200 bg-sky-50 px-4 py-3 text-xs leading-relaxed text-sky-900">
+          <input
+            type="checkbox"
+            checked={recordingConsent}
+            onChange={(event) => setRecordingConsent(event.target.checked)}
+            className="mt-0.5 h-4 w-4 shrink-0 rounded border-sky-300 text-indigo-600 focus:ring-indigo-500"
+          />
+          <span>
+            <strong>Recording and storage consent:</strong> I agree to capture and store this
+            assessment video for evaluation. Access is limited to authorized reviewers. Camera and
+            microphone permissions are requested only after I agree.
+          </span>
+        </label>
+      )}
 
       {/* Mode Selector + Compatibility Alert */}
       {!recorder.capabilities.isSecureContext && (
@@ -262,9 +431,26 @@ export function StudentRecorderWorkspace({ assignmentId, resubmitSubmissionId }:
             <div className="absolute inset-x-0 top-0 z-20 flex items-center justify-between bg-gradient-to-b from-black/70 to-transparent px-4 py-3">
               {statusBadge}
               <div className="flex items-center gap-2">
-                <span className="rounded-full bg-black/60 px-3 py-1 font-mono text-xs font-semibold text-white backdrop-blur">
-                  {formatDuration(recorder.result ? recorder.result.durationSec : recorder.elapsed)}
-                  {assignmentId ? ` / ${formatDuration(MAX_ASSIGNMENT_DURATION_SEC)}` : ""}
+                <span
+                  className={`rounded-full px-3 py-1 font-mono text-xs font-semibold backdrop-blur ${
+                    assignmentId &&
+                    !recorder.result &&
+                    recorder.status === "recording" &&
+                    MAX_ASSIGNMENT_DURATION_SEC - recorder.elapsed <= 10
+                      ? "bg-rose-600/90 text-white animate-pulse"
+                      : "bg-black/60 text-white"
+                  }`}
+                >
+                  {formatDuration(
+                    recorder.result
+                      ? recorder.result.durationSec
+                      : assignmentId
+                        ? Math.max(0, MAX_ASSIGNMENT_DURATION_SEC - recorder.elapsed)
+                        : recorder.elapsed,
+                  )}
+                  {assignmentId && !recorder.result
+                    ? ` / ${formatDuration(MAX_ASSIGNMENT_DURATION_SEC)}`
+                    : ""}
                 </span>
                 <button
                   type="button"
@@ -276,6 +462,30 @@ export function StudentRecorderWorkspace({ assignmentId, resubmitSubmissionId }:
                 </button>
               </div>
             </div>
+
+            {preparationCountdown !== null && (
+              <div className="absolute inset-0 z-30 flex flex-col items-center justify-center bg-slate-950/75 text-white backdrop-blur-xs">
+                <span className="text-xs font-bold uppercase tracking-widest text-indigo-300">
+                  Starting Assessment Recording
+                </span>
+                <span className="mt-2 text-6xl font-black tabular-nums">
+                  {preparationCountdown}
+                </span>
+                <span className="mt-2 text-xs text-slate-300">Prepare to speak clearly</span>
+              </div>
+            )}
+
+            {countdownNotice && recorder.status === "recording" && (
+              <div
+                className={`absolute inset-x-4 bottom-3 z-20 rounded-xl px-3.5 py-2 text-center text-xs font-bold shadow-md ${
+                  MAX_ASSIGNMENT_DURATION_SEC - recorder.elapsed <= 10
+                    ? "bg-rose-600/95 text-white"
+                    : "bg-amber-500/95 text-slate-950"
+                }`}
+              >
+                {countdownNotice}
+              </div>
+            )}
 
             {recorder.result ? (
               <video
@@ -331,15 +541,19 @@ export function StudentRecorderWorkspace({ assignmentId, resubmitSubmissionId }:
               <div className="flex h-full flex-col items-center justify-center text-slate-300 px-6 text-center">
                 <Camera className="h-10 w-10 text-slate-500" />
                 <p className="mt-3 text-sm font-medium">
-                  Live camera preview will appear once permission is granted.
+                  {recordingConsent
+                    ? "Live camera preview will appear once permission is granted."
+                    : "Agree to the recording and storage notice before enabling the camera."}
                 </p>
-                <button
-                  type="button"
-                  onClick={() => recorder.enableCameraPreview(undefined)}
-                  className="mt-3 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700"
-                >
-                  Enable Camera Preview
-                </button>
+                {recordingConsent && (
+                  <button
+                    type="button"
+                    onClick={() => recorder.enableCameraPreview(undefined)}
+                    className="mt-3 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700"
+                  >
+                    Enable Camera Preview
+                  </button>
+                )}
               </div>
             )}
           </div>
@@ -350,18 +564,16 @@ export function StudentRecorderWorkspace({ assignmentId, resubmitSubmissionId }:
               {recorder.status === "idle" && (
                 <button
                   type="button"
-                  onClick={() =>
-                    recorder.start({
-                      mode,
-                      micEnabled: micWanted,
-                      cameraEnabled: mode !== "audio" && camWanted,
-                      quality,
-                    })
-                  }
+                  onClick={startRecording}
+                  disabled={!recordingConsent || preparationCountdown !== null}
                   className="inline-flex items-center gap-2 rounded-xl bg-rose-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-rose-700 transition-colors"
                 >
                   <span className="h-2.5 w-2.5 rounded-full bg-white" />
-                  Start Recording
+                  {!recordingConsent
+                    ? "Consent Required"
+                    : preparationCountdown !== null
+                      ? `Get ready: ${preparationCountdown}`
+                      : "Start Recording"}
                 </button>
               )}
 
@@ -413,11 +625,19 @@ export function StudentRecorderWorkspace({ assignmentId, resubmitSubmissionId }:
                 <>
                   <button
                     type="button"
+                    onClick={handlePreviewPlayback}
+                    className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-indigo-700"
+                  >
+                    <Play className="h-4 w-4 fill-current" />
+                    Preview Video
+                  </button>
+                  <button
+                    type="button"
                     onClick={handleReRecord}
                     className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold text-slate-800 hover:bg-slate-50"
                   >
                     <RotateCcw className="h-4 w-4" />
-                    Re-record
+                    Retake Video
                   </button>
                   <button
                     type="button"
@@ -425,7 +645,7 @@ export function StudentRecorderWorkspace({ assignmentId, resubmitSubmissionId }:
                     className="inline-flex items-center gap-2 rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-sm font-semibold text-rose-700 hover:bg-rose-100"
                   >
                     <Trash2 className="h-4 w-4" />
-                    Delete Recording
+                    Delete
                   </button>
                   <button
                     type="button"
@@ -541,19 +761,28 @@ export function StudentRecorderWorkspace({ assignmentId, resubmitSubmissionId }:
           </div>
 
           {recorder.result && (
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs text-emerald-900">
+            <div
+              className={`flex flex-wrap items-center justify-between gap-2 rounded-2xl border px-4 py-3 text-xs ${
+                assignmentId && recorder.result.durationSec < MIN_ASSIGNMENT_DURATION_SEC
+                  ? "border-rose-200 bg-rose-50 text-rose-900"
+                  : "border-emerald-200 bg-emerald-50 text-emerald-900"
+              }`}
+            >
               <span>
                 Captured {formatDuration(recorder.result.durationSec)} ·{" "}
                 {(recorder.result.sizeBytes / (1024 * 1024)).toFixed(2)} MB ·{" "}
                 {recorder.result.mimeType}
+                {assignmentId && recorder.result.durationSec < MIN_ASSIGNMENT_DURATION_SEC
+                  ? " — Below minimum 2:00 (120 seconds) requirement. Retake before submitting."
+                  : ""}
               </span>
               <button
                 type="button"
                 onClick={handleReRecord}
-                className="inline-flex items-center gap-1 font-bold text-emerald-800 hover:underline"
+                className="inline-flex items-center gap-1 font-bold hover:underline"
               >
                 <RefreshCw className="h-3.5 w-3.5" />
-                Start Fresh
+                Retake Video
               </button>
             </div>
           )}

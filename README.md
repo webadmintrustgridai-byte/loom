@@ -56,6 +56,18 @@ link to the authenticated app; it deliberately does not upload student video byt
 to the public WordPress Media Library. CMS posts use WordPress `private` visibility,
 so reviewers also need an authorized WordPress account to open those post links.
 
+The student assessment dashboard contains five required topics. Each assessment is
+limited to 120–180 seconds, remains private in application storage, and is complete
+only when the CMS returns a video media ID that is persisted with the submission.
+`CMS_WORDPRESS_UPLOAD_MEDIA=true` enables the existing WordPress media upload path;
+WordPress media URLs may be publicly accessible unless the CMS separately protects
+attachments. Keep this option disabled until private media delivery and authorized
+reviewer access have been verified on the CMS. With media upload disabled or
+unsuccessful, the assessment is deliberately shown as failed/incomplete and can be
+retried; a metadata-only private post does not count as a completed video assessment.
+Student registration now uses a password-protected account instead of an unverified
+name-and-contact check-in.
+
 - CMS site: https://cms.govenics.com/
 - WordPress posts API: https://cms.govenics.com/wp-json/wp/v2/posts
 - Apps Script source: [google-apps-script/Code.gs](./google-apps-script/Code.gs)

@@ -96,6 +96,7 @@ export type VideoRecord = {
   category: string;
   assignmentId?: string | undefined;
   assignmentTitle?: string | undefined;
+  submissionMethod?: "recorded" | "uploaded" | undefined;
   applicationNumber?: string | undefined;
   studentPhone?: string | undefined;
   year?: string | undefined;
@@ -176,6 +177,7 @@ export type SubmissionRecord = {
   applicationNumber: string;
   assignmentId?: string | undefined;
   assignmentTitle?: string | undefined;
+  submissionMethod?: "recorded" | "uploaded" | undefined;
   title: string;
   description: string;
   fileName: string;

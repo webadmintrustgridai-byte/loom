@@ -31,6 +31,7 @@ process.env["DEMO_STUDENT_APP_NUMBER"] = "APP-2026-001";
 process.env["CMS_WORDPRESS_URL"] = "https://cms.govenics.com";
 process.env["CMS_WORDPRESS_USERNAME"] = "cms_service_user";
 process.env["CMS_WORDPRESS_APP_PASSWORD"] = "cms_secret_token_never_leaked";
+process.env["CMS_WORDPRESS_UPLOAD_MEDIA"] = "true";
 process.env["GOOGLE_SHEETS_WEBHOOK_URL"] = "https://script.google.com/macros/s/mock/exec";
 process.env["GOOGLE_SHEETS_WEBHOOK_SECRET"] = "mock-sheets-secret";
 
@@ -119,6 +120,7 @@ describe("Production Platform Complete Verification Suite", () => {
   const originalFetch = globalThis.fetch;
   const wpCalls: Array<{ url: string; method: string; body: string }> = [];
   const sheetsCalls: Array<{ action: string; entity?: string; emailTo?: string }> = [];
+  let simulateMediaFailure = false;
 
   beforeAll(async () => {
     const apiMod = await import("../server/api");
@@ -139,6 +141,21 @@ describe("Production Platform Complete Verification Suite", () => {
             status: 200,
             headers: { "Content-Type": "application/json" },
           });
+        }
+        if (url.includes("/media")) {
+          if (simulateMediaFailure) {
+            return new Response(JSON.stringify({ message: "Simulated media timeout" }), {
+              status: 502,
+              headers: { "Content-Type": "application/json" },
+            });
+          }
+          return new Response(
+            JSON.stringify({
+              id: 7001,
+              source_url: "https://cms.govenics.com/wp-content/uploads/assessment.webm",
+            }),
+            { status: 201, headers: { "Content-Type": "application/json" } },
+          );
         }
         return new Response(
           JSON.stringify({
@@ -360,6 +377,41 @@ describe("Production Platform Complete Verification Suite", () => {
     );
     expect(regRes.status).toBe(201);
 
+    // Duplicate phone number with altered formatting is rejected (409)
+    const dupPhoneRegRes = await api(
+      "/api/student/auth/register",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: "Another Student",
+          email: "other.student@university.edu",
+          phone: "+919876512345",
+          password: "StudentPass123!",
+          confirmPassword: "StudentPass123!",
+        }),
+      },
+      studentJar,
+    );
+    expect(dupPhoneRegRes.status).toBe(409);
+
+    // Student can sign in with phone number + password
+    const phoneLoginJar: Record<string, string> = {};
+    await api("/api/csrf", { method: "GET" }, phoneLoginJar);
+    const phoneLoginRes = await api(
+      "/api/student/auth/login",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          identifier: "+91 98765 12345",
+          password: "StudentPass123!",
+        }),
+      },
+      phoneLoginJar,
+    );
+    expect(phoneLoginRes.status).toBe(200);
+
     // Student blocked from Admin portal APIs and Admin login
     const studentOnAdminDash = await api("/api/admin/dashboard", { method: "GET" }, studentJar);
     expect(studentOnAdminDash.status).toBe(403);
@@ -409,13 +461,10 @@ describe("Production Platform Complete Verification Suite", () => {
     );
     validForm.append("title", "Assignment 1 <script>alert(1)</script> Intro");
     validForm.append("description", "Structured walkthrough of AI agents");
-    validForm.append("studentName", "Rohan Verma");
-    validForm.append("studentEmail", "rohan.verma@university.edu");
-    validForm.append("studentPhone", "+91 98765 12345");
-    validForm.append("applicationNumber", "APP-2026-901");
     validForm.append("assignmentId", "assignment-1");
     validForm.append("assignmentTitle", "Personal Introduction & Core Strengths");
-    validForm.append("durationSec", "90");
+    validForm.append("durationSec", "120");
+    validForm.append("consent", "true");
 
     const submitRes = await api(
       "/api/student/submissions",
@@ -425,12 +474,18 @@ describe("Production Platform Complete Verification Suite", () => {
     const submitText = await submitRes.clone().text();
     expect(submitRes.status, submitText).toBe(201);
     const submitJson = (await submitRes.json()) as {
-      submission: { submissionId: string; title: string; cmsUrl?: string };
+      submission: {
+        submissionId: string;
+        title: string;
+        cmsUrl?: string;
+        cmsMediaId?: string;
+      };
       cmsSynced: boolean;
       cmsUrl: string;
     };
     expect(submitJson.cmsSynced).toBe(true);
     expect(submitJson.cmsUrl).toContain("https://cms.govenics.com/");
+    expect(submitJson.submission.cmsMediaId).toBe("7001");
     expect(submitJson.submission.title).not.toContain("<script>");
 
     // Never leak WordPress or Google Secrets in JSON response
@@ -439,6 +494,128 @@ describe("Production Platform Complete Verification Suite", () => {
     expect(serializedSubmit).not.toContain("mock-sheets-secret");
 
     const submissionId = submitJson.submission.submissionId;
+
+    const shortAssessment = new FormData();
+    shortAssessment.append(
+      "file",
+      new File([buildValidMp4Bytes().buffer as ArrayBuffer], "short-assessment.mp4", {
+        type: "video/mp4",
+      }),
+    );
+    shortAssessment.append("studentName", "Rohan Verma");
+    shortAssessment.append("studentEmail", "rohan.verma@university.edu");
+    shortAssessment.append("studentPhone", "+91 98765 12345");
+    shortAssessment.append("year", "1st Year");
+    shortAssessment.append("semester", "Semester 1");
+    shortAssessment.append("applicationNumber", "APP-2026-901");
+    shortAssessment.append("assignmentId", "assignment-2");
+    shortAssessment.append("durationSec", "119");
+    shortAssessment.append("consent", "true");
+    const shortAssessmentResponse = await api(
+      "/api/student/submissions",
+      { method: "POST", body: shortAssessment },
+      studentJar,
+    );
+    expect(shortAssessmentResponse.status).toBe(400);
+
+    const duplicateAssessment = new FormData();
+    duplicateAssessment.append(
+      "file",
+      new File([buildValidMp4Bytes().buffer as ArrayBuffer], "duplicate.mp4", {
+        type: "video/mp4",
+      }),
+    );
+    duplicateAssessment.append("studentName", "Rohan Verma");
+    duplicateAssessment.append("studentEmail", "rohan.verma@university.edu");
+    duplicateAssessment.append("studentPhone", "+91 98765 12345");
+    duplicateAssessment.append("year", "1st Year");
+    duplicateAssessment.append("semester", "Semester 1");
+    duplicateAssessment.append("applicationNumber", "APP-2026-901");
+    duplicateAssessment.append("assignmentId", "assignment-1");
+    duplicateAssessment.append("durationSec", "120");
+    duplicateAssessment.append("consent", "true");
+    const duplicateResponse = await api(
+      "/api/student/submissions",
+      { method: "POST", body: duplicateAssessment },
+      studentJar,
+    );
+    expect(duplicateResponse.status).toBe(409);
+
+    // Reject > 180s video for assessment topics
+    const longAssessment = new FormData();
+    longAssessment.append(
+      "file",
+      new File([buildValidMp4Bytes().buffer as ArrayBuffer], "too-long.mp4", {
+        type: "video/mp4",
+      }),
+    );
+    longAssessment.append("assignmentId", "assignment-2");
+    longAssessment.append("durationSec", "181");
+    longAssessment.append("consent", "true");
+    const longAssessmentRes = await api(
+      "/api/student/submissions",
+      { method: "POST", body: longAssessment },
+      studentJar,
+    );
+    expect(longAssessmentRes.status).toBe(400);
+
+    // Failed CMS media upload leaves cmsSyncStatus="failed", then retry recovers cleanly
+    simulateMediaFailure = true;
+    const failedCmsForm = new FormData();
+    failedCmsForm.append(
+      "file",
+      new File([buildValidMp4Bytes().buffer as ArrayBuffer], "topic3.mp4", {
+        type: "video/mp4",
+      }),
+    );
+    failedCmsForm.append("assignmentId", "assignment-3");
+    failedCmsForm.append("durationSec", "150");
+    failedCmsForm.append("submissionMethod", "recorded");
+    failedCmsForm.append("consent", "true");
+    const failedCmsRes = await api(
+      "/api/student/submissions",
+      { method: "POST", body: failedCmsForm },
+      studentJar,
+    );
+    expect(failedCmsRes.status).toBe(201);
+    const failedCmsJson = (await failedCmsRes.json()) as {
+      cmsSynced: boolean;
+      submission: { submissionId: string; cmsSyncStatus: string };
+    };
+    expect(failedCmsJson.cmsSynced).toBe(false);
+    expect(failedCmsJson.submission.cmsSyncStatus).toBe("failed");
+
+    simulateMediaFailure = false;
+    const retryCmsRes = await api(
+      `/api/student/submissions/${failedCmsJson.submission.submissionId}/cms-sync`,
+      { method: "POST" },
+      studentJar,
+    );
+    expect(retryCmsRes.status).toBe(200);
+    const retryCmsJson = (await retryCmsRes.json()) as {
+      success: boolean;
+      submission: { cmsSyncStatus: string; cmsMediaId?: string };
+    };
+    expect(retryCmsJson.success).toBe(true);
+    expect(retryCmsJson.submission.cmsSyncStatus).toBe("synced");
+    expect(retryCmsJson.submission.cmsMediaId).toBe("7001");
+
+    // Controlled 5-minute (300s) sample video capacity check on general upload endpoint
+    const fiveMinForm = new FormData();
+    fiveMinForm.append(
+      "file",
+      new File([buildValidMp4Bytes(4096).buffer as ArrayBuffer], "five-min-capacity.mp4", {
+        type: "video/mp4",
+      }),
+    );
+    fiveMinForm.append("title", "Five-Minute Capacity Benchmark");
+    fiveMinForm.append("durationSec", "300");
+    const fiveMinRes = await api(
+      "/api/videos/upload",
+      { method: "POST", body: fiveMinForm },
+      studentJar,
+    );
+    expect(fiveMinRes.status).toBe(201);
 
     // Verify Super Admin & Reviewer received automatic notifications
     const revNotifsRes = await api("/api/admin/notifications", { method: "GET" }, reviewerJar);
@@ -517,7 +694,8 @@ describe("Production Platform Complete Verification Suite", () => {
         type: "video/webm",
       }),
     );
-    resubmitForm.append("durationSec", "105");
+    resubmitForm.append("durationSec", "120");
+    resubmitForm.append("consent", "true");
     const resubmitRes = await api(
       `/api/student/submissions/${submissionId}/reupload`,
       { method: "POST", body: resubmitForm },
@@ -607,7 +785,7 @@ describe("Production Platform Complete Verification Suite", () => {
     expect(logsJson.logs.some((l) => l.action === "review.reupload_requested")).toBe(true);
     expect(logsJson.logs.every((l) => Boolean(l.ipAddress))).toBe(true);
 
-    // 8. Passwordless Student Check-In (Name + Email + Mobile + Year + Semester, No Password Required)
+    // 8. Student identity fields alone cannot create a session.
     const guestJar: Record<string, string> = {};
     await api("/api/csrf", { method: "GET" }, guestJar);
     const checkinRes = await api(
@@ -625,68 +803,13 @@ describe("Production Platform Complete Verification Suite", () => {
       },
       guestJar,
     );
-    expect(checkinRes.status).toBe(200);
-    const checkinJson = (await checkinRes.json()) as {
-      user: { name: string; year: string; semester: string };
-    };
-    expect(checkinJson.user.year).toBe("2nd Year");
-    expect(checkinJson.user.semester).toBe("Semester 4");
+    expect(checkinRes.status).toBe(401);
 
-    // Passwordless checked-in student is still strictly blocked (403) from Admin endpoints
+    // Unauthenticated visitors remain blocked from Admin endpoints.
     const guestOnAdmin = await api("/api/admin/dashboard", { method: "GET" }, guestJar);
-    expect(guestOnAdmin.status).toBe(403);
+    expect(guestOnAdmin.status).toBe(401);
 
-    // Checked-in student can submit video directly with Year & Semester without Application Number
-    const quickForm = new FormData();
-    quickForm.append(
-      "file",
-      new File([buildValidMp4Bytes().buffer as ArrayBuffer], "quick.mp4", { type: "video/mp4" }),
-    );
-    quickForm.append("title", "Quick Check-In Intro");
-    quickForm.append("durationSec", "45");
-    const quickSubmit = await api(
-      "/api/student/submissions",
-      { method: "POST", body: quickForm },
-      guestJar,
-    );
-    expect(quickSubmit.status).toBe(201);
-    const quickSubmitJson = (await quickSubmit.json()) as {
-      submission: { submissionId: string; year?: string; semester?: string };
-    };
-    expect(quickSubmitJson.submission.year).toBe("2nd Year");
-    expect(quickSubmitJson.submission.semester).toBe("Semester 4");
-
-    // 8b. Super Admin search by Year & Semester + Daily Status Report verification
-    const searchByYear = await api(
-      "/api/admin/submissions?search=2nd+Year",
-      { method: "GET" },
-      superJar,
-    );
-    expect(searchByYear.status).toBe(200);
-    const searchByYearJson = (await searchByYear.json()) as {
-      submissions: Array<{ submissionId: string; year?: string; semester?: string }>;
-    };
-    expect(
-      searchByYearJson.submissions.some(
-        (s) => s.submissionId === quickSubmitJson.submission.submissionId,
-      ),
-    ).toBe(true);
-
-    const searchBySemester = await api(
-      "/api/admin/submissions?search=Semester+4",
-      { method: "GET" },
-      superJar,
-    );
-    expect(searchBySemester.status).toBe(200);
-    const searchBySemesterJson = (await searchBySemester.json()) as {
-      submissions: Array<{ submissionId: string }>;
-    };
-    expect(
-      searchBySemesterJson.submissions.some(
-        (s) => s.submissionId === quickSubmitJson.submission.submissionId,
-      ),
-    ).toBe(true);
-
+    // 8b. Daily Status Report verification.
     const dailyReportGet = await api("/api/admin/reports/daily", { method: "GET" }, superJar);
     expect(dailyReportGet.status).toBe(200);
     const dailyReportGetJson = (await dailyReportGet.json()) as {
