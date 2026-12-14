@@ -135,4 +135,43 @@ describe("private WordPress submission synchronization", () => {
     expect(result.reason).not.toContain("wrong-password");
     expect(result.reason).not.toContain("HTTP 400");
   });
+
+  it("preserves existing cmsMediaId and cmsMediaUrl when re-syncing a submission", async () => {
+    process.env["CMS_WORDPRESS_URL"] = "https://cms.govenics.com";
+    process.env["CMS_WORDPRESS_USERNAME"] = "reviewer";
+    process.env["CMS_WORDPRESS_APP_PASSWORD"] = "app pass";
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          id: 372,
+          link: "https://cms.govenics.com/2026/12/14/video-submission-vid-test-123/",
+        }),
+        { status: 200 },
+      ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const result = await syncWordPressSubmission(
+      {
+        ...video,
+        cmsEntryId: "372",
+        cmsMediaId: "371",
+        cmsMediaUrl: "https://cms.govenics.com/wp-content/uploads/2026/12/sample.mp4",
+      },
+      { fileBuffer: Buffer.from("fake-mp4") },
+    );
+
+    expect(result).toEqual({
+      synced: true,
+      cmsEntryId: "372",
+      cmsUrl: "https://cms.govenics.com/2026/12/14/video-submission-vid-test-123/",
+      cmsMediaId: "371",
+      cmsMediaUrl: "https://cms.govenics.com/wp-content/uploads/2026/12/sample.mp4",
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const body = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body)) as { content: string };
+    expect(body.content).toContain(
+      "https://cms.govenics.com/wp-content/uploads/2026/12/sample.mp4",
+    );
+  });
 });

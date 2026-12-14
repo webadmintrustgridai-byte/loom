@@ -1774,7 +1774,11 @@ export async function handlePortalApiRequest(
       const video = getVideoById(sub.videoId);
       if (!video) return err("Linked video record not found.", 404);
 
-      const cmsRes = await syncWordPressSubmission(video);
+      const fileBuffer =
+        !video.cmsMediaId && videoFileExists(video.storageKey)
+          ? await readFile(getVideoStoragePath(video.storageKey))
+          : undefined;
+      const cmsRes = await syncWordPressSubmission(video, fileBuffer ? { fileBuffer } : undefined);
       if (cmsRes.synced && cmsRes.cmsUrl) {
         const updated = updateSubmissionCmsStatus(sub.submissionId, {
           cmsSyncStatus: "synced",

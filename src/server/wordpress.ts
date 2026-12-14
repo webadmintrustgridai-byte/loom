@@ -341,19 +341,25 @@ export async function syncWordPressSubmission(
   }
 
   const slug = `video-submission-${video.id}`.toLowerCase().replace(/[^a-z0-9-]/g, "-");
-  const buildPayload = (uploadedMedia: WordPressMedia | null) => ({
-    title: `Video submission ${video.id}`,
-    slug,
-    status: "private",
-    content: postContent(
-      video,
-      config.appUrl,
-      uploadedMedia ? { id: uploadedMedia.id, sourceUrl: uploadedMedia.source_url } : undefined,
-    ),
-    comment_status: "closed",
-    ping_status: "closed",
-    ...(uploadedMedia ? { featured_media: uploadedMedia.id } : {}),
-  });
+  const buildPayload = (uploadedMedia: WordPressMedia | null) => {
+    const resolvedMediaUrl = uploadedMedia?.source_url || video.cmsMediaUrl;
+    const mediaArg =
+      uploadedMedia || resolvedMediaUrl
+        ? {
+            ...(uploadedMedia ? { id: uploadedMedia.id } : {}),
+            ...(resolvedMediaUrl ? { sourceUrl: resolvedMediaUrl } : {}),
+          }
+        : undefined;
+    return {
+      title: `Video submission ${video.id}`,
+      slug,
+      status: "private",
+      content: postContent(video, config.appUrl, mediaArg),
+      comment_status: "closed",
+      ping_status: "closed",
+      ...(uploadedMedia ? { featured_media: uploadedMedia.id } : {}),
+    };
+  };
 
   try {
     let mediaInfo: WordPressMedia | null = null;
@@ -448,12 +454,16 @@ export async function syncWordPressSubmission(
       return { synced: false, reason: "WordPress returned an invalid submission record." };
     }
 
+    const resolvedMediaId = mediaInfo ? String(mediaInfo.id) : video.cmsMediaId;
+    const resolvedMediaUrl = mediaInfo ? mediaInfo.source_url : video.cmsMediaUrl;
+
     await notifyCmsWebhook(config.webhookUrl, config.webhookSecret, {
       event: "cms.submission_synced",
       submissionId: video.id,
       cmsEntryId: String(post.id),
       cmsUrl: post.link,
-      ...(mediaInfo ? { cmsMediaId: String(mediaInfo.id), cmsMediaUrl: mediaInfo.source_url } : {}),
+      ...(resolvedMediaId ? { cmsMediaId: resolvedMediaId } : {}),
+      ...(resolvedMediaUrl ? { cmsMediaUrl: resolvedMediaUrl } : {}),
       studentEmail: video.author.email,
       status: video.submissionStatus || video.moderationStatus,
     });
@@ -462,7 +472,8 @@ export async function syncWordPressSubmission(
       synced: true,
       cmsEntryId: String(post.id),
       cmsUrl: post.link,
-      ...(mediaInfo ? { cmsMediaId: String(mediaInfo.id), cmsMediaUrl: mediaInfo.source_url } : {}),
+      ...(resolvedMediaId ? { cmsMediaId: resolvedMediaId } : {}),
+      ...(resolvedMediaUrl ? { cmsMediaUrl: resolvedMediaUrl } : {}),
     };
   } catch (error) {
     return {
