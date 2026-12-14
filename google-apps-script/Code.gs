@@ -1,12 +1,12 @@
 /**
- * TRUSTGRID 5-Video Student Assessment & CMS Integration Engine (Google Apps Script v4)
+ * TRUSTGRID 5-Video Student Assessment & CMS Integration Engine (Google Apps Script v5)
  *
  * SETUP:
  * 1. Open your Google Sheet -> Extensions -> Apps Script -> paste this entire file.
  * 2. Project Settings -> Script Properties:
  *    - SPREADSHEET_ID: 1nDA8i1eymSQcFS2ewXINIHNjB-8DM7KBUmGu2AXKbQk
  *    - API_SHARED_SECRET: Strong random secret matching GOOGLE_SHEETS_WEBHOOK_SECRET in server `.env`
- *    - REVIEWER_EMAILS: Comma-separated reviewer & super admin emails (e.g. poojasri@trustgrid.ai)
+ *    - REVIEWER_EMAILS: Optional comma-separated extra emails (daily reports always include poojasri.trustgrid@gmail.com and bv@trustflow.in)
  *    - APPLICATION_BASE_URL: Your deployed web app origin (e.g. https://app.example.com)
  * 3. CLEAN EXISTING / REGISTERED USERS (one-click):
  *    - Select `removeRegisteredAndExistingUsers` from the toolbar dropdown and click Run
@@ -15,15 +15,18 @@
  *    - Or select `removeAllUsersCompletely` to clear every user row (row 2+) in `Users`.
  *    - Or select `resetPortalForCleanTesting` to also clear test rows in Videos/Submissions/Logs.
  * 4. Run `authorizeRequiredServices()` once to create/update all 15 tabs, seed the 5 assessment topics, and authorize MailApp.
- * 5. Optional: Run `installDailyReportTrigger()` once to schedule the 6:00 PM daily status report email.
- * 6. Deploy -> Manage deployments (or New deployment) -> Web app (Execute as: Me, Who has access: Anyone).
- * 7. Put the deployed `/exec` URL into server `.env` as GOOGLE_SHEETS_WEBHOOK_URL.
+ * 5. Run `installDailyReportTrigger()` once to schedule the automated daily 6:00 PM status report email to poojasri.trustgrid@gmail.com and bv@trustflow.in.
+ * 6. Run `sendDailyStatusReport()` manually anytime to send an immediate test daily report email.
+ * 7. Deploy -> Manage deployments (or New deployment) -> Web app (Execute as: Me, Who has access: Anyone).
+ * 8. Put the deployed `/exec` URL into server `.env` as GOOGLE_SHEETS_WEBHOOK_URL.
  *
  * SECURITY:
  * - Never stores password hashes in Google Sheets.
  * - Requires `apiSecret` in every POST JSON body (verified in constant time).
  * - Sanitizes cells against spreadsheet formula injection (=, +, -, @).
  */
+
+const DEFAULT_DAILY_REPORT_RECIPIENTS = ["poojasri.trustgrid@gmail.com", "bv@trustflow.in"];
 
 const SCHEMA = {
   Users: [
@@ -520,7 +523,7 @@ function escapeHtml(value) {
 
 function getReviewerEmails() {
   const properties = PropertiesService.getScriptProperties();
-  return (properties.getProperty("REVIEWER_EMAILS") || "")
+  const configured = (properties.getProperty("REVIEWER_EMAILS") || "")
     .split(",")
     .map(function (email) {
       return email.trim().toLowerCase();
@@ -528,6 +531,27 @@ function getReviewerEmails() {
     .filter(function (email) {
       return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
     });
+  return configured.length > 0 ? configured : DEFAULT_DAILY_REPORT_RECIPIENTS.slice();
+}
+
+function getDailyReportRecipients() {
+  const properties = PropertiesService.getScriptProperties();
+  const merged = DEFAULT_DAILY_REPORT_RECIPIENTS.concat(
+    (properties.getProperty("REVIEWER_EMAILS") || "")
+      .split(",")
+      .map(function (email) {
+        return email.trim().toLowerCase();
+      }),
+  ).filter(function (email) {
+    return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
+  });
+
+  const seen = {};
+  return merged.filter(function (email) {
+    if (seen[email]) return false;
+    seen[email] = true;
+    return true;
+  });
 }
 
 function saveNotification(notification) {
@@ -645,11 +669,17 @@ function notifyStudent(video) {
 
 /**
  * Automated Daily Status Report generator & email dispatcher (callable manually or via time trigger).
+ * Always delivers daily status reports to poojasri.trustgrid@gmail.com and bv@trustflow.in
+ * (plus any additional REVIEWER_EMAILS configured in Script Properties).
  */
 function sendDailyStatusReport() {
   const ss = getSpreadsheet();
   const subSheet = getOrCreateSheet(ss, "Submissions");
+  const userSheet = getOrCreateSheet(ss, "Users");
   const rows = readAllRecords(subSheet, "Submissions");
+  const users = readAllRecords(userSheet, "Users").filter(function (u) {
+    return String(u.role || "").toLowerCase() !== "super_admin";
+  });
   const todayStr = new Date().toISOString().slice(0, 10);
 
   let todayCount = 0;
@@ -691,27 +721,72 @@ function sendDailyStatusReport() {
     cms_links_generated: cmsLinks,
   };
 
-  const recipients = getReviewerEmails();
+  const recipients = getDailyReportRecipients();
   const summaryBody = [
     "TRUSTGRID Daily Status Report (" + todayStr + ")",
-    "Total Submitted: " + report.total_submitted + " (Today: " + report.today_submitted + ")",
+    "Registered Students: " + users.length,
+    "Total Submitted Videos: " + report.total_submitted + " (Today: " + report.today_submitted + ")",
     "Approved: " + report.approved,
     "Rejected: " + report.rejected,
     "Pending Review: " + report.pending,
     "In Review: " + report.in_progress,
     "Re-upload Requests: " + report.resubmission_requests,
-    "CMS Links Generated: " + report.cms_links_generated,
+    "Completed Reviews: " + report.completed_reviews,
+    "CMS Videos Synced: " + report.cms_upload_success + " / Failed: " + report.cms_upload_failure,
   ].join("\n");
+
+  const dashboardUrl =
+    PropertiesService.getScriptProperties().getProperty("APPLICATION_BASE_URL") || "";
+  const htmlBody = [
+    "<div style='font-family:Segoe UI,Arial,sans-serif;max-width:640px;color:#0f172a'>",
+    "<h2 style='margin-bottom:4px'>TRUSTGRID Daily Status Report (" + escapeHtml(todayStr) + ")</h2>",
+    "<p style='color:#475569;margin-top:0'>Automated video assessment and CMS sync summary</p>",
+    "<table style='width:100%;border-collapse:collapse;font-size:14px'>",
+    "<tr><td style='padding:8px;border-bottom:1px solid #e2e8f0'><strong>Registered Students</strong></td><td style='padding:8px;border-bottom:1px solid #e2e8f0'>" +
+      users.length +
+      "</td></tr>",
+    "<tr><td style='padding:8px;border-bottom:1px solid #e2e8f0'><strong>Total Submitted Videos</strong></td><td style='padding:8px;border-bottom:1px solid #e2e8f0'>" +
+      report.total_submitted +
+      " (Today: " +
+      report.today_submitted +
+      ")</td></tr>",
+    "<tr><td style='padding:8px;border-bottom:1px solid #e2e8f0'><strong>Pending Review</strong></td><td style='padding:8px;border-bottom:1px solid #e2e8f0'>" +
+      report.pending +
+      "</td></tr>",
+    "<tr><td style='padding:8px;border-bottom:1px solid #e2e8f0'><strong>In Review</strong></td><td style='padding:8px;border-bottom:1px solid #e2e8f0'>" +
+      report.in_progress +
+      "</td></tr>",
+    "<tr><td style='padding:8px;border-bottom:1px solid #e2e8f0'><strong>Approved</strong></td><td style='padding:8px;border-bottom:1px solid #e2e8f0'>" +
+      report.approved +
+      "</td></tr>",
+    "<tr><td style='padding:8px;border-bottom:1px solid #e2e8f0'><strong>Rejected</strong></td><td style='padding:8px;border-bottom:1px solid #e2e8f0'>" +
+      report.rejected +
+      "</td></tr>",
+    "<tr><td style='padding:8px;border-bottom:1px solid #e2e8f0'><strong>Re-upload Requests</strong></td><td style='padding:8px;border-bottom:1px solid #e2e8f0'>" +
+      report.resubmission_requests +
+      "</td></tr>",
+    "<tr><td style='padding:8px;border-bottom:1px solid #e2e8f0'><strong>CMS Videos Synced</strong></td><td style='padding:8px;border-bottom:1px solid #e2e8f0'>" +
+      report.cms_upload_success +
+      "</td></tr>",
+    "</table>",
+    dashboardUrl
+      ? "<p style='margin-top:16px'><a href='" +
+        escapeHtml(dashboardUrl.replace(/\/$/, "") + "/admin/reports") +
+        "'>Open Super Admin Daily Reports</a></p>"
+      : "",
+    "</div>",
+  ].join("");
 
   let sentAny = false;
   recipients.forEach(function (email) {
     const res = sendNotificationEmail(
       email,
       "daily_report",
-      "TRUSTGRID Daily Status Report — " + todayStr,
+      "TRUSTGRID Daily Status Report - " + todayStr,
       summaryBody,
       "",
       "",
+      htmlBody,
     );
     if (res.sent) sentAny = true;
   });
@@ -719,6 +794,7 @@ function sendDailyStatusReport() {
   report.email_status = recipients.length === 0 ? "not_configured" : sentAny ? "sent" : "failed";
   const reportSheet = getOrCreateSheet(ss, "DailyReports");
   upsertRow(reportSheet, "DailyReports", "report_id", report);
+  Logger.log("Daily report dispatched to " + recipients.join(", ") + " | status=" + report.email_status);
   return report;
 }
 
@@ -743,7 +819,8 @@ function doGet() {
   return jsonResponse({
     ok: true,
     service: "trustgrid-sheets-db",
-    version: 4,
+    version: 5,
+    dailyReportRecipients: getDailyReportRecipients(),
     tabs: Object.keys(SCHEMA),
   });
 }

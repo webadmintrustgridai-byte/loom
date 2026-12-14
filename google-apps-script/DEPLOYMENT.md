@@ -13,12 +13,12 @@ This application uses **Google Sheets + Google Apps Script** as its synchronized
 
 In Apps Script, open **Project Settings (gear icon) → Script Properties** and add:
 
-| Property               | Value                                                                                                |
-| ---------------------- | ---------------------------------------------------------------------------------------------------- |
-| `SPREADSHEET_ID`       | Your Google Spreadsheet ID                                                                           |
-| `API_SHARED_SECRET`    | A long random secret (e.g., 48+ chars) matching `GOOGLE_SHEETS_WEBHOOK_SECRET` in your server `.env` |
-| `REVIEWER_EMAILS`      | Comma-separated email addresses of Reviewers and Super Admins                                        |
-| `APPLICATION_BASE_URL` | Public HTTPS URL of your deployed web app (e.g., `https://portal.govenics.com`)                      |
+| Property               | Value                                                                                                                                                                                                                        |
+| ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `SPREADSHEET_ID`       | Your Google Spreadsheet ID                                                                                                                                                                                                   |
+| `API_SHARED_SECRET`    | A long random secret (e.g., 48+ chars) matching `GOOGLE_SHEETS_WEBHOOK_SECRET` in your server `.env`                                                                                                                         |
+| `REVIEWER_EMAILS`      | Optional extra comma-separated Reviewer/Admin email addresses. Automated daily status reports always include `poojasri.trustgrid@gmail.com` and `bv@trustflow.in` (merged & deduplicated with any valid addresses set here). |
+| `APPLICATION_BASE_URL` | Public HTTPS URL of your deployed web app (e.g., `https://portal.govenics.com`)                                                                                                                                              |
 
 ## 3. Clean Existing / Registered Users & Initialize Tabs
 
@@ -26,7 +26,7 @@ In Apps Script, open **Project Settings (gear icon) → Script Properties** and 
 2. In the Apps Script editor toolbar, select **`authorizeRequiredServices`** and click **Run**.
 3. Grant Spreadsheet and Mail permissions when prompted. This automatically creates/updates all **15 database tabs** (including `AssessmentTopics` seeded with the 5 assessment topics):
    `Users`, `Videos`, `Submissions`, `AssessmentTopics`, `Reviews`, `Notifications`, `Categories`, `Tags`, `VideoTags`, `Channels`, `Groups`, `Folders`, `VideoTranscripts`, `ActivityLogs`, `DailyReports`.
-4. Select **`installDailyReportTrigger`** and click **Run** to schedule the automated daily status report email at 6:00 PM every day.
+4. Select **`installDailyReportTrigger`** and click **Run** to schedule the automated daily status report email at 6:00 PM every day to `poojasri.trustgrid@gmail.com` and `bv@trustflow.in` (you can also run **`sendDailyStatusReport`** once directly to test immediate email delivery).
 
 ## 4. Deploy as Web App
 
