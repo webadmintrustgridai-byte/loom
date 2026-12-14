@@ -16,6 +16,8 @@ type AdminSubmissionRow = {
   studentName: string;
   studentEmail: string;
   studentPhone: string;
+  year?: string;
+  semester?: string;
   applicationNumber: string;
   title: string;
   uploadTimestamp: string;
@@ -154,7 +156,7 @@ function AdminReviewsQueuePage() {
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search Student Name, Email, Application Number, Submission ID, or CMS Link..."
+              placeholder="Search Student Name, Email, Year/Semester, Ref #, Submission ID, or CMS Link..."
               className="w-full rounded-xl border border-slate-200 bg-slate-50 py-2.5 pl-10 pr-4 text-sm outline-none focus:border-indigo-500 focus:bg-white"
             />
           </div>
@@ -286,9 +288,9 @@ function AdminReviewsQueuePage() {
           <table className="w-full text-left text-xs">
             <thead className="bg-slate-50 text-slate-500 uppercase tracking-wider">
               <tr>
-                <th className="px-5 py-3 font-semibold">Candidate</th>
-                <th className="px-5 py-3 font-semibold">App # / ID</th>
-                <th className="px-5 py-3 font-semibold">Video & Duration</th>
+                <th className="px-5 py-3 font-semibold">Student</th>
+                <th className="px-5 py-3 font-semibold">Class / Ref #</th>
+                <th className="px-5 py-3 font-semibold">Video &amp; Duration</th>
                 <th className="px-5 py-3 font-semibold">Reviewer</th>
                 <th className="px-5 py-3 font-semibold">Status</th>
                 <th className="px-5 py-3 font-semibold">CMS</th>
@@ -316,10 +318,12 @@ function AdminReviewsQueuePage() {
                       <p className="text-[11px] text-slate-500">{item.studentEmail}</p>
                     </td>
                     <td className="px-5 py-3.5">
-                      <p className="font-mono font-semibold text-slate-800">
-                        {item.applicationNumber}
+                      <p className="font-semibold text-slate-800">
+                        {item.year || "—"} · {item.semester || "—"}
                       </p>
-                      <p className="font-mono text-[11px] text-slate-400">{item.submissionId}</p>
+                      <p className="font-mono text-[11px] text-slate-500">
+                        {item.applicationNumber} · {item.submissionId}
+                      </p>
                     </td>
                     <td className="px-5 py-3.5">
                       <p className="font-semibold text-slate-900 max-w-[220px] truncate">

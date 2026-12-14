@@ -651,10 +651,68 @@ describe("Production Platform Complete Verification Suite", () => {
     );
     expect(quickSubmit.status).toBe(201);
     const quickSubmitJson = (await quickSubmit.json()) as {
-      submission: { year?: string; semester?: string };
+      submission: { submissionId: string; year?: string; semester?: string };
     };
     expect(quickSubmitJson.submission.year).toBe("2nd Year");
     expect(quickSubmitJson.submission.semester).toBe("Semester 4");
+
+    // 8b. Super Admin search by Year & Semester + Daily Status Report verification
+    const searchByYear = await api(
+      "/api/admin/submissions?search=2nd+Year",
+      { method: "GET" },
+      superJar,
+    );
+    expect(searchByYear.status).toBe(200);
+    const searchByYearJson = (await searchByYear.json()) as {
+      submissions: Array<{ submissionId: string; year?: string; semester?: string }>;
+    };
+    expect(
+      searchByYearJson.submissions.some(
+        (s) => s.submissionId === quickSubmitJson.submission.submissionId,
+      ),
+    ).toBe(true);
+
+    const searchBySemester = await api(
+      "/api/admin/submissions?search=Semester+4",
+      { method: "GET" },
+      superJar,
+    );
+    expect(searchBySemester.status).toBe(200);
+    const searchBySemesterJson = (await searchBySemester.json()) as {
+      submissions: Array<{ submissionId: string }>;
+    };
+    expect(
+      searchBySemesterJson.submissions.some(
+        (s) => s.submissionId === quickSubmitJson.submission.submissionId,
+      ),
+    ).toBe(true);
+
+    const dailyReportGet = await api("/api/admin/reports/daily", { method: "GET" }, superJar);
+    expect(dailyReportGet.status).toBe(200);
+    const dailyReportGetJson = (await dailyReportGet.json()) as {
+      liveSnapshot: {
+        submissionMetrics: {
+          totalSubmitted: number;
+          inProgress: number;
+          pending: number;
+          rejected: number;
+          resubmissionRequests: number;
+        };
+        reviewMetrics: {
+          completedReviews: number;
+        };
+      };
+    };
+    expect(dailyReportGetJson.liveSnapshot.submissionMetrics.totalSubmitted).toBeGreaterThanOrEqual(
+      1,
+    );
+    expect(typeof dailyReportGetJson.liveSnapshot.reviewMetrics.completedReviews).toBe("number");
+    expect(typeof dailyReportGetJson.liveSnapshot.submissionMetrics.inProgress).toBe("number");
+    expect(typeof dailyReportGetJson.liveSnapshot.submissionMetrics.pending).toBe("number");
+    expect(typeof dailyReportGetJson.liveSnapshot.submissionMetrics.rejected).toBe("number");
+    expect(typeof dailyReportGetJson.liveSnapshot.submissionMetrics.resubmissionRequests).toBe(
+      "number",
+    );
 
     // 9. Demo Student & Removed Supabase Verification
     const demoStudentLogin = await api(
@@ -699,5 +757,5 @@ describe("Production Platform Complete Verification Suite", () => {
       }
     }
     expect(hit429).toBe(true);
-  });
+  }, 20_000);
 });

@@ -536,6 +536,9 @@ export function searchAndFilterSubmissions(
       (s) =>
         s.studentName.toLowerCase().includes(q) ||
         s.studentEmail.toLowerCase().includes(q) ||
+        (s.studentPhone || "").toLowerCase().includes(q) ||
+        (s.year || "").toLowerCase().includes(q) ||
+        (s.semester || "").toLowerCase().includes(q) ||
         s.applicationNumber.toLowerCase().includes(q) ||
         s.submissionId.toLowerCase().includes(q) ||
         s.videoId.toLowerCase().includes(q) ||
