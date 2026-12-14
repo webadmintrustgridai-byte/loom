@@ -41,7 +41,7 @@ export const KNOWN_USERS: Record<string, VideoAuthor> = {
   "u-1": {
     id: "u-1",
     name: "Ruba",
-    email: "alex@example.com",
+    email: "studio@trustgrid.ai",
     role: "admin",
     userCategory: "super_admin",
     avatar: "RU",

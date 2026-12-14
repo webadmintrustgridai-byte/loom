@@ -191,7 +191,7 @@ describe("User Registration, Authentication & Profile Management", () => {
     expect(meData.authenticated).toBe(true);
     expect(meData.user.id).toBe("u-1");
     expect(meData.user.name).toBe("Ruba");
-    expect(meData.user.email).toBe("alex@example.com");
+    expect(meData.user.email).toBe("studio@trustgrid.ai");
 
     const logoutRes = await handleApiRequest(
       new Request("http://localhost/api/auth/logout", {

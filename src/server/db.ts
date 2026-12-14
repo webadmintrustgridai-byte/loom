@@ -58,7 +58,7 @@ function seedFromSampleVideos(): VideoRecord[] {
       author: {
         id: v.author?.id || "u-1",
         name: v.author?.name || "Ruba",
-        email: v.author?.email || "alex@example.com",
+        email: v.author?.email || "studio@trustgrid.ai",
         avatar: v.author?.avatar || "RU",
         role: v.author?.role || "creator",
       },

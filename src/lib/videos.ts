@@ -207,7 +207,12 @@ export const SAMPLE_VIDEOS: Video[] = [
     visibility: "public",
     category: "Product Walkthroughs",
     tags: ["Product", "Roadmap", "Q3", "Planning"],
-    author: { id: "u-1", name: "Alex Morgan", email: "alex@example.com", role: "Product Lead" },
+    author: {
+      id: "u-1",
+      name: "TRUSTGRID Studio",
+      email: "studio@trustgrid.ai",
+      role: "Product Lead",
+    },
     status: "ready",
     chapters: [
       { time: 0, title: "Overview & Objectives" },
@@ -359,7 +364,12 @@ export const SAMPLE_VIDEOS: Video[] = [
     visibility: "private",
     category: "Design Reviews",
     tags: ["Settings", "RBAC", "Design"],
-    author: { id: "u-1", name: "Alex Morgan", email: "alex@example.com", role: "Product Lead" },
+    author: {
+      id: "u-1",
+      name: "TRUSTGRID Studio",
+      email: "studio@trustgrid.ai",
+      role: "Product Lead",
+    },
     status: "ready",
     chapters: [
       { time: 0, title: "Settings Architecture" },
@@ -417,8 +427,8 @@ export const SAMPLE_VIDEOS: Video[] = [
     comments: [
       {
         id: "c-4",
-        author: "Alex Morgan",
-        avatar: "AM",
+        author: "TRUSTGRID Studio",
+        avatar: "TG",
         text: "Awesome metrics! Kudos to the team.",
         createdAt: "2 days ago",
         timestamp: 120,
@@ -498,7 +508,7 @@ export const SAMPLE_MODERATION_REPORTS: ModerationReport[] = [
     id: "mod-102",
     videoId: "sample-1",
     videoTitle: "Q3 product roadmap walkthrough",
-    creatorName: "Alex Morgan",
+    creatorName: "TRUSTGRID Studio",
     reporter: "user-feedback@external.io",
     reason: "copyright",
     severity: "medium",
@@ -546,7 +556,7 @@ export const SAMPLE_USERS: UserManagementItem[] = [
   {
     id: "u-1",
     name: "Ruba",
-    email: "alex@example.com",
+    email: "studio@trustgrid.ai",
     role: "admin",
     status: "active",
     joinedAt: "Jan 12, 2026",
@@ -673,8 +683,8 @@ export const SAMPLE_PROCESSING_JOBS: ProcessingJob[] = [
 export const SAMPLE_AUDIT_LOGS: AuditLogItem[] = [
   {
     id: "log-501",
-    actor: "Alex Morgan",
-    actorEmail: "alex@example.com",
+    actor: "TRUSTGRID Studio",
+    actorEmail: "studio@trustgrid.ai",
     action: "user.login",
     target: "Session Auth (Web)",
     ip: "192.168.1.104 (San Francisco, US)",
@@ -695,8 +705,8 @@ export const SAMPLE_AUDIT_LOGS: AuditLogItem[] = [
   },
   {
     id: "log-503",
-    actor: "Alex Morgan",
-    actorEmail: "alex@example.com",
+    actor: "TRUSTGRID Studio",
+    actorEmail: "studio@trustgrid.ai",
     action: "user.role_changed",
     target: "User: Sarah Connor (Viewer -> Creator)",
     ip: "192.168.1.104 (San Francisco, US)",

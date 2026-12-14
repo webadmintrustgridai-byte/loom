@@ -1,85 +1,14 @@
 [
   {
-    "id": "vid-1793285864568-lhtuk",
-    "title": "sample vedio",
-    "description": "Uploaded to Loom Studio CMS",
-    "ownerId": "u-1",
-    "author": {
-      "id": "u-1",
-      "name": "Alex Morgan",
-      "email": "alex@example.com",
-      "role": "admin",
-      "avatar": "AM"
-    },
-    "originalFilename": "sample vedio.mp4",
-    "storageKey": "vid-1793285864568-lhtuk.mp4",
-    "fileSize": 2305487,
-    "mimeType": "video/mp4",
-    "durationSec": 30,
-    "hue": 162,
-    "createdAt": "2026-10-29T14:57:44.632Z",
-    "updatedAt": "2026-10-29T15:28:25.162Z",
-    "status": "Published",
-    "moderationStatus": "Approved",
-    "visibility": "public",
-    "views": 7,
-    "favorite": false,
-    "shared": true,
-    "isSample": false,
-    "category": "Product Walkthroughs",
-    "tags": [
-      "Upload",
-      "Product Walkthroughs"
-    ],
-    "chapters": [],
-    "transcript": [],
-    "comments": []
-  },
-  {
-    "id": "rec-1792995457082-ahso4",
-    "title": "Test Video",
-    "description": "Testing POST",
-    "ownerId": "u-1",
-    "author": {
-      "id": "u-1",
-      "name": "Alex Morgan",
-      "email": "alex@example.com",
-      "role": "admin",
-      "avatar": "AM"
-    },
-    "originalFilename": "rec-1792995457082-ahso4.webm",
-    "storageKey": "rec-1792995457082-ahso4.webm",
-    "fileSize": 0,
-    "mimeType": "video/webm",
-    "durationSec": 0,
-    "hue": 167,
-    "createdAt": "2026-10-26T06:17:37.082Z",
-    "updatedAt": "2026-10-29T15:28:25.172Z",
-    "status": "Published",
-    "moderationStatus": "Approved",
-    "visibility": "public",
-    "views": 26,
-    "favorite": false,
-    "shared": true,
-    "isSample": false,
-    "category": "General",
-    "tags": [
-      "Recording"
-    ],
-    "chapters": [],
-    "transcript": [],
-    "comments": []
-  },
-  {
     "id": "sample-1",
     "title": "Q3 product roadmap walkthrough",
     "description": "A deep dive into our core product initiatives for Q3, including workspace analytics and improved team sharing.",
     "ownerId": "u-1",
     "author": {
       "id": "u-1",
-      "name": "Alex Morgan",
-      "email": "alex@example.com",
-      "avatar": "AM",
+      "name": "TRUSTGRID Studio",
+      "email": "studio@trustgrid.ai",
+      "avatar": "TG",
       "role": "Product Lead"
     },
     "originalFilename": "recording-1.webm",
@@ -311,9 +240,9 @@
     "ownerId": "u-1",
     "author": {
       "id": "u-1",
-      "name": "Alex Morgan",
-      "email": "alex@example.com",
-      "avatar": "AM",
+      "name": "TRUSTGRID Studio",
+      "email": "studio@trustgrid.ai",
+      "avatar": "TG",
       "role": "Product Lead"
     },
     "originalFilename": "recording-4.webm",
@@ -428,8 +357,8 @@
     "comments": [
       {
         "id": "c-4",
-        "author": "Alex Morgan",
-        "avatar": "AM",
+        "author": "TRUSTGRID Studio",
+        "avatar": "TG",
         "text": "Awesome metrics! Kudos to the team.",
         "createdAt": "2 days ago",
         "timestamp": 120

@@ -356,7 +356,7 @@ function authorizeRequiredServices() {
 
 /**
  * Removes ALL registered & existing non-super-admin users from the `Users` tab
- * (deletes Student, Reviewer, legacy Alex Morgan / Aarav Sharma / pooja rows while keeping `super_admin`).
+ * (deletes Student, Reviewer, and legacy user rows while keeping `super_admin`).
  * Select and Run directly in Apps Script or invoke via webhook `action: "clear_non_admin_users"`.
  */
 function removeRegisteredAndExistingUsers() {
