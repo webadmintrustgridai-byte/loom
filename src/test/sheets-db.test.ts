@@ -3,10 +3,12 @@ import os from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import {
+  buildSheetVideoPayload,
   clearUsersInGoogleSheets,
   generateUniqueId,
   SHEET_SCHEMA,
   syncUserToGoogleSheets,
+  syncVideoToGoogleSheets,
   testSheetsConnection,
   type SheetUserPayload,
 } from "@/server/sheets";
@@ -19,6 +21,7 @@ describe("Google Sheets Metadata Database & Modular Adapter", () => {
       "Users",
       "Videos",
       "Submissions",
+      "VideoLinks",
       "Reviews",
       "Notifications",
       "Categories",
@@ -31,10 +34,19 @@ describe("Google Sheets Metadata Database & Modular Adapter", () => {
       "ActivityLogs",
     ]);
     expect(SHEET_SCHEMA.Users).not.toContain("password_hash");
+    expect(SHEET_SCHEMA.Users).toContain("video_1_link");
+    expect(SHEET_SCHEMA.Users).toContain("all_video_links");
     expect(SHEET_SCHEMA.Videos).toContain("storage_key");
     expect(SHEET_SCHEMA.Videos).toContain("author_email");
+    expect(SHEET_SCHEMA.Videos).toContain("video_link");
+    expect(SHEET_SCHEMA.Videos).toContain("portal_video_url");
     expect(SHEET_SCHEMA.Videos).toContain("cms_url");
     expect(SHEET_SCHEMA.Submissions).toContain("application_number");
+    expect(SHEET_SCHEMA.Submissions).toContain("video_link");
+    expect(SHEET_SCHEMA.VideoLinks).toContain("video_link");
+    expect(SHEET_SCHEMA.VideoLinks).toContain("cms_media_url");
+    expect(SHEET_SCHEMA.VideoLinks).toContain("cms_post_url");
+    expect(SHEET_SCHEMA.VideoLinks).toContain("portal_video_url");
     expect(SHEET_SCHEMA.Reviews).toContain("rejection_reason");
     expect(SHEET_SCHEMA.ActivityLogs).toContain("log_id");
   });
@@ -242,6 +254,91 @@ describe("Google Sheets Metadata Database & Modular Adapter", () => {
       expect(fetchMock).toHaveBeenCalledTimes(1);
       const bodyStr = String(fetchMock.mock.calls[0]?.[1]?.body || "");
       expect(bodyStr).toContain('"action":"clear_non_admin_users"');
+    } finally {
+      vi.unstubAllGlobals();
+      if (previousUrl === undefined) delete process.env["GOOGLE_SHEETS_WEBHOOK_URL"];
+      else process.env["GOOGLE_SHEETS_WEBHOOK_URL"] = previousUrl;
+      if (previousSecret === undefined) delete process.env["GOOGLE_SHEETS_WEBHOOK_SECRET"];
+      else process.env["GOOGLE_SHEETS_WEBHOOK_SECRET"] = previousSecret;
+    }
+  });
+
+  it("includes resolved videoLink and portalVideoUrl when syncing videos to Google Sheets", async () => {
+    const previousUrl = process.env["GOOGLE_SHEETS_WEBHOOK_URL"];
+    const previousSecret = process.env["GOOGLE_SHEETS_WEBHOOK_SECRET"];
+    const fetchMock = vi.fn<typeof fetch>(
+      async () =>
+        new Response(JSON.stringify({ synced: true }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+    );
+    process.env["GOOGLE_SHEETS_WEBHOOK_URL"] = "https://script.google.com/macros/s/test/exec";
+    process.env["GOOGLE_SHEETS_WEBHOOK_SECRET"] = "test-shared-secret";
+    vi.stubGlobal("fetch", fetchMock);
+
+    try {
+      const payload = buildSheetVideoPayload(
+        {
+          id: "vid-link-test-1",
+          title: "Personal Introduction & Core Strengths",
+          description: "Test upload",
+          ownerId: "usr-1",
+          author: {
+            id: "usr-1",
+            name: "Pooja",
+            email: "pooja@example.test",
+            phone: "7530044868",
+          },
+          originalFilename: "intro.mp4",
+          storageKey: "vid-link-test-1.mp4",
+          fileSize: 524288,
+          mimeType: "video/mp4",
+          durationSec: 135,
+          hue: 200,
+          createdAt: "2026-12-14T10:00:00.000Z",
+          updatedAt: "2026-12-14T10:00:00.000Z",
+          status: "Needs Review",
+          moderationStatus: "Pending",
+          submissionStatus: "Pending Review",
+          visibility: "private",
+          views: 0,
+          favorite: false,
+          shared: false,
+          isSample: false,
+          category: "Personal Introduction & Core Strengths",
+          assignmentId: "assignment-1",
+          assignmentTitle: "Personal Introduction & Core Strengths",
+          submissionMethod: "recorded",
+          cmsUrl: "https://cms.govenics.com/2026/12/14/vid-link-test-1/",
+          cmsEntryId: "401",
+          cmsMediaId: "400",
+          cmsMediaUrl: "https://cms.govenics.com/wp-content/uploads/2026/12/intro.mp4",
+          cmsSyncStatus: "synced",
+          tags: [],
+        },
+        "https://portal.example.test",
+      );
+
+      expect(payload.videoLink).toBe(
+        "https://cms.govenics.com/wp-content/uploads/2026/12/intro.mp4",
+      );
+      expect(payload.portalVideoUrl).toBe("https://portal.example.test/videos/vid-link-test-1");
+      expect(payload.adminReviewUrl).toBe(
+        "https://portal.example.test/admin/reviews/vid-link-test-1",
+      );
+
+      const syncRes = await syncVideoToGoogleSheets("upload", payload);
+      expect(syncRes.synced).toBe(true);
+      const body = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body || "{}")) as {
+        video?: Record<string, unknown>;
+      };
+      expect(body.video?.["videoLink"]).toBe(
+        "https://cms.govenics.com/wp-content/uploads/2026/12/intro.mp4",
+      );
+      expect(body.video?.["portalVideoUrl"]).toBe(
+        "https://portal.example.test/videos/vid-link-test-1",
+      );
     } finally {
       vi.unstubAllGlobals();
       if (previousUrl === undefined) delete process.env["GOOGLE_SHEETS_WEBHOOK_URL"];

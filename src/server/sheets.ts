@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import type { VideoRecord } from "./types";
 
 export const SHEET_SCHEMA = {
   Users: [
@@ -13,6 +14,13 @@ export const SHEET_SCHEMA = {
     "designation",
     "role",
     "account_status",
+    "completed_videos",
+    "video_1_link",
+    "video_2_link",
+    "video_3_link",
+    "video_4_link",
+    "video_5_link",
+    "all_video_links",
     "created_at",
     "updated_at",
   ],
@@ -37,6 +45,8 @@ export const SHEET_SCHEMA = {
     "assignment_id",
     "assignment_title",
     "submission_method",
+    "video_link",
+    "portal_video_url",
     "cms_url",
     "cms_entry_id",
     "cms_media_id",
@@ -68,6 +78,8 @@ export const SHEET_SCHEMA = {
     "duration_seconds",
     "file_size_bytes",
     "storage_path",
+    "video_link",
+    "portal_video_url",
     "cms_url",
     "cms_entry_id",
     "cms_media_id",
@@ -79,6 +91,30 @@ export const SHEET_SCHEMA = {
     "comments",
     "rejection_reason",
     "resubmission_count",
+  ],
+  VideoLinks: [
+    "video_id",
+    "submission_id",
+    "student_id",
+    "student_name",
+    "student_email",
+    "student_phone",
+    "topic_id",
+    "video_number",
+    "topic_title",
+    "video_link",
+    "cms_media_url",
+    "cms_post_url",
+    "portal_video_url",
+    "admin_review_url",
+    "cms_media_id",
+    "cms_entry_id",
+    "cms_sync_status",
+    "submission_method",
+    "duration_seconds",
+    "review_status",
+    "submitted_at",
+    "updated_at",
   ],
   Reviews: [
     "review_id",
@@ -178,6 +214,9 @@ export type SheetVideoPayload = {
   tags: string[];
   assignmentId?: string | undefined;
   assignmentTitle?: string | undefined;
+  videoLink?: string | undefined;
+  portalVideoUrl?: string | undefined;
+  adminReviewUrl?: string | undefined;
   cmsUrl?: string | undefined;
   reviewStatus?: string | undefined;
   reviewerId?: string | undefined;
@@ -188,6 +227,116 @@ export type SheetVideoPayload = {
   createdAt: string;
   updatedAt: string;
 };
+
+export function resolvePublicBaseUrl(appOrigin?: string): string {
+  const candidate = (
+    appOrigin ||
+    process.env["APPLICATION_BASE_URL"] ||
+    process.env["APP_BASE_URL"] ||
+    ""
+  ).trim();
+  if (!candidate || !/^https?:\/\//i.test(candidate)) return "";
+  return candidate.replace(/\/$/, "");
+}
+
+export function extractTopicNumber(topicId?: string, title?: string): string {
+  const combined = `${topicId || ""} ${title || ""}`.trim();
+  const explicit = combined.match(/(?:assignment|video)[-_ ]?(\d+)/i);
+  if (explicit?.[1]) return explicit[1];
+
+  const normalized = combined.toLowerCase();
+  if (normalized.includes("personal introduction")) return "1";
+  if (normalized.includes("technical") || normalized.includes("academic problem")) return "2";
+  if (normalized.includes("adversity") || normalized.includes("resilience")) return "3";
+  if (normalized.includes("career vision")) return "4";
+  if (normalized.includes("social cause") || normalized.includes("tech-driven")) return "5";
+  return "";
+}
+
+export function buildVideoLinks(input: {
+  videoId: string;
+  cmsUrl?: string | undefined;
+  cmsMediaUrl?: string | undefined;
+  portalVideoUrl?: string | undefined;
+  adminReviewUrl?: string | undefined;
+  appOrigin?: string | undefined;
+}): {
+  videoLink: string;
+  cmsPostUrl: string;
+  cmsMediaUrl: string;
+  portalVideoUrl: string;
+  adminReviewUrl: string;
+} {
+  const base = resolvePublicBaseUrl(input.appOrigin);
+  const encodedId = encodeURIComponent(input.videoId);
+  const portalVideoUrl =
+    input.portalVideoUrl || (base ? `${base}/videos/${encodedId}` : `/videos/${encodedId}`);
+  const adminReviewUrl =
+    input.adminReviewUrl ||
+    (base ? `${base}/admin/reviews/${encodedId}` : `/admin/reviews/${encodedId}`);
+  const cmsMediaUrl = (input.cmsMediaUrl || "").trim();
+  const cmsPostUrl = (input.cmsUrl || "").trim();
+  const absoluteCmsPost = /^https?:\/\//i.test(cmsPostUrl) ? cmsPostUrl : "";
+  const videoLink = cmsMediaUrl || absoluteCmsPost || portalVideoUrl;
+
+  return {
+    videoLink,
+    cmsPostUrl,
+    cmsMediaUrl,
+    portalVideoUrl,
+    adminReviewUrl,
+  };
+}
+
+export function buildSheetVideoPayload(v: VideoRecord, appOrigin?: string): SheetVideoPayload {
+  const links = buildVideoLinks({
+    videoId: v.id,
+    cmsUrl: v.cmsUrl,
+    cmsMediaUrl: v.cmsMediaUrl,
+    appOrigin,
+  });
+
+  return {
+    id: v.id,
+    title: v.title,
+    description: v.description,
+    ownerId: v.ownerId,
+    authorName: v.author.name,
+    authorEmail: v.author.email,
+    authorPhone: v.studentPhone || v.author.phone,
+    year: v.year || v.author.year,
+    semester: v.semester || v.author.semester,
+    applicationNumber: v.applicationNumber || v.author.applicationNumber,
+    originalFilename: v.originalFilename,
+    storageKey: v.storageKey,
+    mimeType: v.mimeType,
+    fileSize: v.fileSize,
+    durationSec: v.durationSec,
+    status: v.status,
+    visibility: v.visibility,
+    category: v.category,
+    tags: v.tags,
+    ...(v.assignmentId ? { assignmentId: v.assignmentId } : {}),
+    ...(v.assignmentTitle ? { assignmentTitle: v.assignmentTitle } : {}),
+    ...(v.submissionMethod ? { submissionMethod: v.submissionMethod } : {}),
+    videoLink: links.videoLink,
+    portalVideoUrl: links.portalVideoUrl,
+    adminReviewUrl: links.adminReviewUrl,
+    ...(v.cmsUrl ? { cmsUrl: v.cmsUrl } : {}),
+    ...(v.cmsEntryId ? { cmsEntryId: v.cmsEntryId } : {}),
+    ...(v.cmsMediaId ? { cmsMediaId: v.cmsMediaId } : {}),
+    ...(v.cmsMediaUrl ? { cmsMediaUrl: v.cmsMediaUrl } : {}),
+    ...(v.cmsSyncStatus ? { cmsSyncStatus: v.cmsSyncStatus } : {}),
+    reviewStatus: v.submissionStatus || v.moderationStatus,
+    ...(v.reviewerId ? { reviewerId: v.reviewerId } : {}),
+    ...(v.reviewDate ? { reviewDate: v.reviewDate } : {}),
+    ...(v.reviewComments ? { reviewComments: v.reviewComments } : {}),
+    ...(v.rejectionReason ? { rejectionReason: v.rejectionReason } : {}),
+    ...(v.resubmissionCount !== undefined ? { resubmissionCount: v.resubmissionCount } : {}),
+    createdAt: v.createdAt,
+    updatedAt: v.updatedAt,
+  };
+}
 
 export type SheetSyncResult = {
   synced: boolean;
@@ -948,6 +1097,14 @@ export async function syncVideoToGoogleSheets(
   video: SheetVideoPayload,
 ): Promise<SheetSyncResult> {
   const webhookUrl = process.env["GOOGLE_SHEETS_WEBHOOK_URL"];
+  const links = buildVideoLinks({
+    videoId: video.id,
+    cmsUrl: video.cmsUrl,
+    cmsMediaUrl: video.cmsMediaUrl,
+    portalVideoUrl: video.portalVideoUrl,
+    adminReviewUrl: video.adminReviewUrl,
+  });
+  const videoLink = video.videoLink || links.videoLink;
   const webhookVideo = {
     id: video.id,
     title: video.title,
@@ -970,6 +1127,9 @@ export async function syncVideoToGoogleSheets(
     assignmentId: video.assignmentId,
     assignmentTitle: video.assignmentTitle,
     submissionMethod: video.submissionMethod,
+    videoLink,
+    portalVideoUrl: links.portalVideoUrl,
+    adminReviewUrl: links.adminReviewUrl,
     cmsUrl: video.cmsUrl,
     cmsEntryId: video.cmsEntryId,
     cmsMediaId: video.cmsMediaId,
@@ -993,6 +1153,31 @@ export async function syncVideoToGoogleSheets(
   }
 
   try {
+    const videoLinksRow = {
+      video_id: video.id,
+      submission_id: video.id,
+      student_id: video.ownerId,
+      student_name: video.authorName,
+      student_email: video.authorEmail,
+      student_phone: video.authorPhone || "",
+      topic_id: video.assignmentId || "",
+      video_number: extractTopicNumber(video.assignmentId, video.assignmentTitle || video.title),
+      topic_title: video.assignmentTitle || video.title,
+      video_link: videoLink,
+      cms_media_url: links.cmsMediaUrl,
+      cms_post_url: links.cmsPostUrl,
+      portal_video_url: links.portalVideoUrl,
+      admin_review_url: links.adminReviewUrl,
+      cms_media_id: video.cmsMediaId || "",
+      cms_entry_id: video.cmsEntryId || "",
+      cms_sync_status: video.cmsSyncStatus || "pending",
+      submission_method: video.submissionMethod || "recorded",
+      duration_seconds: video.durationSec,
+      review_status: video.reviewStatus || "Pending Review",
+      submitted_at: video.createdAt,
+      updated_at: video.updatedAt,
+    };
+
     if (action === "create" || action === "upload") {
       await insertRecord(
         "Videos",
@@ -1016,6 +1201,8 @@ export async function syncVideoToGoogleSheets(
           assignment_id: video.assignmentId || "",
           assignment_title: video.assignmentTitle || "",
           submission_method: video.submissionMethod || "recorded",
+          video_link: videoLink,
+          portal_video_url: links.portalVideoUrl,
           cms_url: video.cmsUrl || "",
           cms_entry_id: video.cmsEntryId || "",
           cms_media_id: video.cmsMediaId || "",
@@ -1052,6 +1239,8 @@ export async function syncVideoToGoogleSheets(
           duration_seconds: video.durationSec,
           file_size_bytes: video.fileSize,
           storage_path: video.storageKey,
+          video_link: videoLink,
+          portal_video_url: links.portalVideoUrl,
           cms_url: video.cmsUrl || "",
           cms_entry_id: video.cmsEntryId || "",
           cms_media_id: video.cmsMediaId || "",
@@ -1066,6 +1255,7 @@ export async function syncVideoToGoogleSheets(
         },
         ["submission_id"],
       );
+      await insertRecord("VideoLinks", videoLinksRow, ["video_id"]);
     } else if (action === "update") {
       await updateRecord("Videos", "video_id", video.id, {
         title: video.title,
@@ -1077,6 +1267,8 @@ export async function syncVideoToGoogleSheets(
         assignment_id: video.assignmentId || "",
         assignment_title: video.assignmentTitle || "",
         submission_method: video.submissionMethod || "",
+        video_link: videoLink,
+        portal_video_url: links.portalVideoUrl,
         cms_url: video.cmsUrl || "",
         cms_entry_id: video.cmsEntryId || "",
         cms_media_id: video.cmsMediaId || "",
@@ -1094,6 +1286,8 @@ export async function syncVideoToGoogleSheets(
         topic_id: video.assignmentId || "",
         title: video.title,
         submission_method: video.submissionMethod || "",
+        video_link: videoLink,
+        portal_video_url: links.portalVideoUrl,
         cms_url: video.cmsUrl || "",
         cms_entry_id: video.cmsEntryId || "",
         cms_media_id: video.cmsMediaId || "",
@@ -1106,9 +1300,14 @@ export async function syncVideoToGoogleSheets(
         rejection_reason: video.rejectionReason || "",
         resubmission_count: video.resubmissionCount || 0,
       });
+      const updatedLink = await updateRecord("VideoLinks", "video_id", video.id, videoLinksRow);
+      if (!updatedLink) {
+        await insertRecord("VideoLinks", videoLinksRow, ["video_id"]);
+      }
     } else if (action === "delete") {
       await deleteRecord("Videos", "video_id", video.id);
       await deleteRecord("Submissions", "submission_id", video.id);
+      await deleteRecord("VideoLinks", "video_id", video.id);
     }
 
     await insertRecord("ActivityLogs", {
@@ -1245,6 +1444,7 @@ export async function syncSubmissionToGoogleSheets(
     applicationNumber: string;
     videoId: string;
     assignmentId?: string | undefined;
+    assignmentTitle?: string | undefined;
     title?: string | undefined;
     submissionMethod?: "recorded" | "uploaded" | undefined;
     fileName: string;
@@ -1252,6 +1452,8 @@ export async function syncSubmissionToGoogleSheets(
     durationSec: number;
     fileSizeBytes: number;
     storagePath: string;
+    videoLink?: string | undefined;
+    portalVideoUrl?: string | undefined;
     cmsUrl: string;
     cmsEntryId?: string | undefined;
     cmsMediaId?: string | undefined;
@@ -1265,6 +1467,13 @@ export async function syncSubmissionToGoogleSheets(
     resubmissionCount: number;
   },
 ): Promise<SheetSyncResult> {
+  const links = buildVideoLinks({
+    videoId: sub.videoId,
+    cmsUrl: sub.cmsUrl,
+    cmsMediaUrl: sub.cmsMediaUrl,
+    portalVideoUrl: sub.portalVideoUrl,
+  });
+  const videoLink = sub.videoLink || links.videoLink;
   const row = {
     submission_id: sub.submissionId,
     student_id: sub.studentId,
@@ -1283,6 +1492,10 @@ export async function syncSubmissionToGoogleSheets(
     duration_seconds: sub.durationSec,
     file_size_bytes: sub.fileSizeBytes,
     storage_path: sub.storagePath,
+    video_link: videoLink,
+    portal_video_url: links.portalVideoUrl,
+    admin_review_url: links.adminReviewUrl,
+    topic_title: sub.assignmentTitle || sub.title || "",
     cms_url: sub.cmsUrl,
     cms_entry_id: sub.cmsEntryId || "",
     cms_media_id: sub.cmsMediaId || "",
@@ -1298,11 +1511,43 @@ export async function syncSubmissionToGoogleSheets(
 
   if (isSheetsConfigured()) {
     try {
+      const videoLinksRow = {
+        video_id: sub.videoId,
+        submission_id: sub.submissionId,
+        student_id: sub.studentId,
+        student_name: sub.studentName,
+        student_email: sub.studentEmail,
+        student_phone: sub.studentPhone,
+        topic_id: sub.assignmentId || "",
+        video_number: extractTopicNumber(sub.assignmentId, sub.assignmentTitle || sub.title),
+        topic_title: sub.assignmentTitle || sub.title || "",
+        video_link: videoLink,
+        cms_media_url: links.cmsMediaUrl,
+        cms_post_url: links.cmsPostUrl,
+        portal_video_url: links.portalVideoUrl,
+        admin_review_url: links.adminReviewUrl,
+        cms_media_id: sub.cmsMediaId || "",
+        cms_entry_id: sub.cmsEntryId || "",
+        cms_sync_status: sub.cmsSyncStatus || "",
+        submission_method: sub.submissionMethod || "",
+        duration_seconds: sub.durationSec,
+        review_status: sub.reviewStatus,
+        submitted_at: sub.uploadTimestamp,
+        updated_at: new Date().toISOString(),
+      };
       if (action === "insert") {
         await insertRecord("Submissions", row, ["submission_id"]);
+        await insertRecord("VideoLinks", videoLinksRow, ["video_id"]);
       } else {
         const updated = await updateRecord("Submissions", "submission_id", sub.submissionId, row);
         if (!updated) await insertRecord("Submissions", row, ["submission_id"]);
+        const updatedLink = await updateRecord(
+          "VideoLinks",
+          "video_id",
+          sub.videoId,
+          videoLinksRow,
+        );
+        if (!updatedLink) await insertRecord("VideoLinks", videoLinksRow, ["video_id"]);
       }
     } catch {
       // Fallback to webhook below if configured

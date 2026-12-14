@@ -1,5 +1,5 @@
 /**
- * TRUSTGRID 5-Video Student Assessment & CMS Integration Engine (Google Apps Script v5)
+ * TRUSTGRID 5-Video Student Assessment & CMS Integration Engine (Google Apps Script v6)
  *
  * SETUP:
  * 1. Open your Google Sheet -> Extensions -> Apps Script -> paste this entire file.
@@ -7,18 +7,19 @@
  *    - SPREADSHEET_ID: 1nDA8i1eymSQcFS2ewXINIHNjB-8DM7KBUmGu2AXKbQk
  *    - API_SHARED_SECRET: Strong random secret matching GOOGLE_SHEETS_WEBHOOK_SECRET in server `.env`
  *    - REVIEWER_EMAILS: Optional comma-separated extra emails (daily reports always include poojasri.trustgrid@gmail.com and bv@trustflow.in)
- *    - APPLICATION_BASE_URL: Your deployed web app origin (e.g. https://app.example.com)
+ *    - APPLICATION_BASE_URL: Your deployed web app origin (e.g. https://portal.govenics.com)
  * 3. CLEAN EXISTING / REGISTERED USERS (one-click):
  *    - Select `removeRegisteredAndExistingUsers` from the toolbar dropdown and click Run
  *      to remove all registered & existing Student/Reviewer/legacy rows from `Users`
  *      while keeping `super_admin`.
  *    - Or select `removeAllUsersCompletely` to clear every user row (row 2+) in `Users`.
- *    - Or select `resetPortalForCleanTesting` to also clear test rows in Videos/Submissions/Logs.
- * 4. Run `authorizeRequiredServices()` once to create/update all 15 tabs, seed the 5 assessment topics, and authorize MailApp.
- * 5. Run `installDailyReportTrigger()` once to schedule the automated daily 6:00 PM status report email to poojasri.trustgrid@gmail.com and bv@trustflow.in.
- * 6. Run `sendDailyStatusReport()` manually anytime to send an immediate test daily report email.
- * 7. Deploy -> Manage deployments (or New deployment) -> Web app (Execute as: Me, Who has access: Anyone).
- * 8. Put the deployed `/exec` URL into server `.env` as GOOGLE_SHEETS_WEBHOOK_URL.
+ *    - Or select `resetPortalForCleanTesting` to also clear test rows in Videos/Submissions/VideoLinks/Logs.
+ * 4. Run `authorizeRequiredServices()` once to create/update all 16 tabs (including `VideoLinks`), backfill existing video links, seed the 5 assessment topics, and authorize MailApp.
+ * 5. Run `syncExistingVideoLinks()` anytime to backfill all video links into `VideoLinks`, `Submissions`, `Videos`, and `Users`.
+ * 6. Run `installDailyReportTrigger()` once to schedule the automated daily 6:00 PM status report email to poojasri.trustgrid@gmail.com and bv@trustflow.in.
+ * 7. Run `sendDailyStatusReport()` manually anytime to send an immediate test daily report email.
+ * 8. Deploy -> Manage deployments (or New deployment) -> Web app (Execute as: Me, Who has access: Anyone).
+ * 9. Put the deployed `/exec` URL into server `.env` as GOOGLE_SHEETS_WEBHOOK_URL.
  *
  * SECURITY:
  * - Never stores password hashes in Google Sheets.
@@ -41,6 +42,13 @@ const SCHEMA = {
     "designation",
     "role",
     "account_status",
+    "completed_videos",
+    "video_1_link",
+    "video_2_link",
+    "video_3_link",
+    "video_4_link",
+    "video_5_link",
+    "all_video_links",
     "created_at",
     "updated_at",
   ],
@@ -65,6 +73,8 @@ const SCHEMA = {
     "assignment_id",
     "assignment_title",
     "submission_method",
+    "video_link",
+    "portal_video_url",
     "cms_url",
     "cms_entry_id",
     "cms_media_id",
@@ -96,6 +106,8 @@ const SCHEMA = {
     "duration_seconds",
     "file_size_bytes",
     "storage_path",
+    "video_link",
+    "portal_video_url",
     "cms_url",
     "cms_entry_id",
     "cms_media_id",
@@ -107,6 +119,30 @@ const SCHEMA = {
     "comments",
     "rejection_reason",
     "resubmission_count",
+  ],
+  VideoLinks: [
+    "video_id",
+    "submission_id",
+    "student_id",
+    "student_name",
+    "student_email",
+    "student_phone",
+    "topic_id",
+    "video_number",
+    "topic_title",
+    "video_link",
+    "cms_media_url",
+    "cms_post_url",
+    "portal_video_url",
+    "admin_review_url",
+    "cms_media_id",
+    "cms_entry_id",
+    "cms_sync_status",
+    "submission_method",
+    "duration_seconds",
+    "review_status",
+    "submitted_at",
+    "updated_at",
   ],
   AssessmentTopics: [
     "topic_id",
@@ -347,6 +383,7 @@ function initializeSheets() {
     getOrCreateSheet(ss, tab);
   });
   seedAssessmentTopics(ss);
+  syncExistingVideoLinksInternal(ss);
   return Object.keys(SCHEMA);
 }
 
@@ -355,6 +392,356 @@ function authorizeRequiredServices() {
   const quota = MailApp.getRemainingDailyQuota();
   Logger.log("Initialized tabs (" + tabs.length + "): " + tabs.join(", ") + " | Mail quota: " + quota);
   return { tabs: tabs, emailQuotaRemaining: quota };
+}
+
+function isAbsoluteHttpUrl(value) {
+  return /^https?:\/\//i.test(String(value || "").trim());
+}
+
+function getAppBaseUrl() {
+  const raw = PropertiesService.getScriptProperties().getProperty("APPLICATION_BASE_URL") || "";
+  const cleaned = String(raw).trim().replace(/\/$/, "");
+  return isAbsoluteHttpUrl(cleaned) ? cleaned : "";
+}
+
+function extractTopicNumber(topicId, title) {
+  const combined = String(topicId || "") + " " + String(title || "");
+  const explicit = combined.match(/(?:assignment|video)[-_ ]?(\d+)/i);
+  if (explicit && explicit[1]) return explicit[1];
+
+  const lower = combined.toLowerCase();
+  if (lower.indexOf("personal introduction") !== -1) return "1";
+  if (lower.indexOf("technical") !== -1 || lower.indexOf("academic problem") !== -1) return "2";
+  if (lower.indexOf("adversity") !== -1 || lower.indexOf("resilience") !== -1) return "3";
+  if (lower.indexOf("career vision") !== -1) return "4";
+  if (lower.indexOf("social cause") !== -1 || lower.indexOf("tech-driven") !== -1) return "5";
+  return "";
+}
+
+function pickNonEmpty(primary, fallback) {
+  const a = String(primary || "").trim();
+  if (a) return a;
+  return String(fallback || "").trim();
+}
+
+function resolveVideoLinks(source, existingRow) {
+  const videoId = pickNonEmpty(
+    source.video_id || source.submission_id || source.id,
+    existingRow && (existingRow.video_id || existingRow.submission_id),
+  );
+  const cmsMediaUrl = pickNonEmpty(
+    source.cms_media_url || source.cmsMediaUrl,
+    existingRow && existingRow.cms_media_url,
+  );
+  const cmsEntryId = pickNonEmpty(
+    source.cms_entry_id || source.cmsEntryId,
+    existingRow && existingRow.cms_entry_id,
+  );
+  const cmsMediaId = pickNonEmpty(
+    source.cms_media_id || source.cmsMediaId,
+    existingRow && existingRow.cms_media_id,
+  );
+  const incomingCmsUrl = String(
+    source.cms_post_url || source.cms_url || source.cmsUrl || "",
+  ).trim();
+  const existingCmsUrl = existingRow
+    ? String(existingRow.cms_post_url || existingRow.cms_url || "").trim()
+    : "";
+  let cmsUrl = existingCmsUrl;
+  if (isAbsoluteHttpUrl(incomingCmsUrl)) {
+    cmsUrl = incomingCmsUrl;
+  } else if (!isAbsoluteHttpUrl(existingCmsUrl)) {
+    cmsUrl = incomingCmsUrl || existingCmsUrl;
+  }
+
+  const baseUrl = getAppBaseUrl();
+  const rawPortal = String(source.portal_video_url || source.portalVideoUrl || "").trim();
+  const existingPortal = existingRow ? String(existingRow.portal_video_url || "").trim() : "";
+  let portalVideoUrl = existingPortal;
+  if (isAbsoluteHttpUrl(rawPortal)) {
+    portalVideoUrl = rawPortal;
+  } else if (!isAbsoluteHttpUrl(existingPortal)) {
+    portalVideoUrl =
+      baseUrl && videoId
+        ? baseUrl + "/videos/" + encodeURIComponent(videoId)
+        : rawPortal || existingPortal || (videoId ? "/videos/" + encodeURIComponent(videoId) : "");
+  }
+
+  const rawAdmin = String(source.admin_review_url || source.adminReviewUrl || "").trim();
+  const existingAdmin = existingRow ? String(existingRow.admin_review_url || "").trim() : "";
+  let adminReviewUrl = existingAdmin;
+  if (isAbsoluteHttpUrl(rawAdmin)) {
+    adminReviewUrl = rawAdmin;
+  } else if (!isAbsoluteHttpUrl(existingAdmin)) {
+    adminReviewUrl =
+      baseUrl && videoId
+        ? baseUrl + "/admin/reviews/" + encodeURIComponent(videoId)
+        : rawAdmin ||
+          existingAdmin ||
+          (videoId ? "/admin/reviews/" + encodeURIComponent(videoId) : "");
+  }
+
+  const incomingVideoLink = String(source.video_link || source.videoLink || "").trim();
+  const existingVideoLink = existingRow ? String(existingRow.video_link || "").trim() : "";
+  const videoLink =
+    cmsMediaUrl ||
+    (isAbsoluteHttpUrl(cmsUrl) ? cmsUrl : "") ||
+    (isAbsoluteHttpUrl(incomingVideoLink) ? incomingVideoLink : "") ||
+    (isAbsoluteHttpUrl(existingVideoLink) ? existingVideoLink : "") ||
+    portalVideoUrl ||
+    cmsUrl ||
+    incomingVideoLink ||
+    existingVideoLink;
+
+  const incomingSyncStatus = String(source.cms_sync_status || source.cmsSyncStatus || "").trim();
+  const existingSyncStatus = existingRow
+    ? String(existingRow.cms_sync_status || "").trim()
+    : "";
+  const cmsSyncStatus =
+    cmsMediaUrl && cmsMediaId
+      ? "synced"
+      : incomingSyncStatus === "synced" || existingSyncStatus === "synced"
+        ? "synced"
+        : incomingSyncStatus || existingSyncStatus || "pending";
+
+  return {
+    video_id: videoId,
+    video_link: videoLink,
+    cms_media_url: cmsMediaUrl,
+    cms_url: cmsUrl,
+    cms_entry_id: cmsEntryId,
+    cms_media_id: cmsMediaId,
+    cms_sync_status: cmsSyncStatus,
+    portal_video_url: portalVideoUrl,
+    admin_review_url: adminReviewUrl,
+  };
+}
+
+function syncVideoLinksRow(ss, payload) {
+  const linkSheet = getOrCreateSheet(ss, "VideoLinks");
+  const existing = findRowById(linkSheet, "VideoLinks", "video_id", payload.video_id);
+  const resolved = resolveVideoLinks(payload, existing);
+  if (!resolved.video_id) return null;
+
+  const topicId = pickNonEmpty(payload.topic_id || payload.assignment_id, existing && existing.topic_id);
+  const topicTitle = pickNonEmpty(
+    payload.topic_title || payload.assignment_title || payload.title,
+    existing && existing.topic_title,
+  );
+  const linkRecord = {
+    video_id: resolved.video_id,
+    submission_id: pickNonEmpty(
+      payload.submission_id || resolved.video_id,
+      existing && existing.submission_id,
+    ),
+    student_id: pickNonEmpty(payload.student_id || payload.owner_id, existing && existing.student_id),
+    student_name: pickNonEmpty(
+      payload.student_name || payload.author_name,
+      existing && existing.student_name,
+    ),
+    student_email: pickNonEmpty(
+      payload.student_email || payload.author_email,
+      existing && existing.student_email,
+    ),
+    student_phone: pickNonEmpty(
+      payload.student_phone || payload.author_phone,
+      existing && existing.student_phone,
+    ),
+    topic_id: topicId,
+    video_number:
+      extractTopicNumber(topicId, topicTitle) || (existing ? existing.video_number : ""),
+    topic_title: topicTitle,
+    video_link: resolved.video_link,
+    cms_media_url: resolved.cms_media_url,
+    cms_post_url: resolved.cms_url,
+    portal_video_url: resolved.portal_video_url,
+    admin_review_url: resolved.admin_review_url,
+    cms_media_id: resolved.cms_media_id,
+    cms_entry_id: resolved.cms_entry_id,
+    cms_sync_status: resolved.cms_sync_status,
+    submission_method: pickNonEmpty(payload.submission_method, existing && existing.submission_method),
+    duration_seconds:
+      payload.duration_seconds !== undefined && payload.duration_seconds !== ""
+        ? payload.duration_seconds
+        : payload.duration !== undefined && payload.duration !== ""
+          ? payload.duration
+          : existing
+            ? existing.duration_seconds
+            : "",
+    review_status: pickNonEmpty(payload.review_status, existing && existing.review_status),
+    submitted_at: pickNonEmpty(
+      payload.submitted_at || payload.upload_timestamp || payload.created_at,
+      existing && existing.submitted_at,
+    ),
+    updated_at: new Date().toISOString(),
+  };
+
+  upsertRow(linkSheet, "VideoLinks", "video_id", linkRecord);
+  return linkRecord;
+}
+
+function syncUserVideoLinks(ss, studentId, studentEmail) {
+  const userSheet = getOrCreateSheet(ss, "Users");
+  const normalizedId = String(studentId || "").trim();
+  const normalizedEmail = String(studentEmail || "").trim().toLowerCase();
+  if (!normalizedId && !normalizedEmail) return;
+
+  const users = readAllRecords(userSheet, "Users");
+  const matchedUser = users.filter(function (u) {
+    return (
+      (normalizedId && String(u.user_id || "").trim() === normalizedId) ||
+      (normalizedEmail && String(u.email || "").trim().toLowerCase() === normalizedEmail)
+    );
+  })[0];
+  if (!matchedUser || !matchedUser.user_id) return;
+
+  const linkSheet = getOrCreateSheet(ss, "VideoLinks");
+  const allLinks = readAllRecords(linkSheet, "VideoLinks").filter(function (row) {
+    const rowId = String(row.student_id || "").trim();
+    const rowEmail = String(row.student_email || "").trim().toLowerCase();
+    return (
+      (normalizedId && rowId === normalizedId) ||
+      (matchedUser.user_id && rowId === String(matchedUser.user_id).trim()) ||
+      (normalizedEmail && rowEmail === normalizedEmail)
+    );
+  });
+
+  allLinks.sort(function (a, b) {
+    return String(a.submitted_at || a.updated_at || "").localeCompare(
+      String(b.submitted_at || b.updated_at || ""),
+    );
+  });
+
+  const slots = { "1": "", "2": "", "3": "", "4": "", "5": "" };
+  const uniqueTopics = {};
+  const listLines = [];
+
+  allLinks.forEach(function (row) {
+    const link = String(
+      row.video_link || row.cms_media_url || row.cms_post_url || row.portal_video_url || "",
+    ).trim();
+    if (!link) return;
+    const num = extractTopicNumber(row.topic_id, row.topic_title) || String(row.video_number || "");
+    if (num && Object.prototype.hasOwnProperty.call(slots, num)) {
+      slots[num] = link;
+    }
+    const dedupeKey = num || String(row.video_id || listLines.length);
+    uniqueTopics[dedupeKey] = link;
+    const label = num ? "Video " + num : row.topic_title || row.video_id;
+    listLines.push(label + ": " + link);
+  });
+
+  const updatedUser = {};
+  Object.keys(matchedUser).forEach(function (key) {
+    updatedUser[key] = matchedUser[key];
+  });
+  updatedUser.completed_videos = Object.keys(uniqueTopics).length;
+  updatedUser.video_1_link = slots["1"];
+  updatedUser.video_2_link = slots["2"];
+  updatedUser.video_3_link = slots["3"];
+  updatedUser.video_4_link = slots["4"];
+  updatedUser.video_5_link = slots["5"];
+  updatedUser.all_video_links = listLines.join("\n");
+  updatedUser.updated_at = new Date().toISOString();
+
+  upsertRow(userSheet, "Users", "user_id", updatedUser);
+}
+
+function syncExistingVideoLinksInternal(ss) {
+  const videoSheet = getOrCreateSheet(ss, "Videos");
+  const subSheet = getOrCreateSheet(ss, "Submissions");
+  const videos = readAllRecords(videoSheet, "Videos");
+  const submissions = readAllRecords(subSheet, "Submissions");
+
+  const videoMap = {};
+  videos.forEach(function (v) {
+    if (v.video_id) videoMap[v.video_id] = v;
+  });
+
+  const seenIds = {};
+  let syncedCount = 0;
+
+  submissions.forEach(function (sub) {
+    if (!sub.video_id) return;
+    seenIds[sub.video_id] = true;
+    const paired = videoMap[sub.video_id] || {};
+    const merged = {
+      video_id: sub.video_id,
+      submission_id: sub.submission_id || sub.video_id,
+      student_id: pickNonEmpty(sub.student_id, paired.owner_id),
+      student_name: pickNonEmpty(sub.student_name, paired.author_name),
+      student_email: pickNonEmpty(sub.student_email, paired.author_email),
+      student_phone: pickNonEmpty(sub.student_phone, paired.author_phone),
+      topic_id: pickNonEmpty(sub.topic_id, paired.assignment_id),
+      topic_title: pickNonEmpty(paired.assignment_title, sub.title || paired.title),
+      video_link: pickNonEmpty(sub.video_link, paired.video_link),
+      portal_video_url: pickNonEmpty(sub.portal_video_url, paired.portal_video_url),
+      cms_url: pickNonEmpty(sub.cms_url, paired.cms_url),
+      cms_media_url: pickNonEmpty(sub.cms_media_url, paired.cms_media_url),
+      cms_entry_id: pickNonEmpty(sub.cms_entry_id, paired.cms_entry_id),
+      cms_media_id: pickNonEmpty(sub.cms_media_id, paired.cms_media_id),
+      cms_sync_status: pickNonEmpty(sub.cms_sync_status, paired.cms_sync_status),
+      submission_method: pickNonEmpty(sub.submission_method, paired.submission_method),
+      duration_seconds: pickNonEmpty(sub.duration_seconds, paired.duration),
+      review_status: pickNonEmpty(sub.review_status, paired.review_status),
+      submitted_at: pickNonEmpty(sub.upload_timestamp, paired.created_at),
+    };
+    const linkRec = syncVideoLinksRow(ss, merged);
+    if (linkRec) {
+      syncedCount++;
+      const nextSub = Object.assign({}, sub, {
+        video_link: linkRec.video_link,
+        portal_video_url: linkRec.portal_video_url,
+        cms_url: linkRec.cms_post_url,
+        cms_media_url: linkRec.cms_media_url,
+      });
+      upsertRow(subSheet, "Submissions", "submission_id", nextSub);
+      if (videoMap[sub.video_id]) {
+        const nextVid = Object.assign({}, videoMap[sub.video_id], {
+          video_link: linkRec.video_link,
+          portal_video_url: linkRec.portal_video_url,
+          cms_url: linkRec.cms_post_url,
+          cms_media_url: linkRec.cms_media_url,
+        });
+        upsertRow(videoSheet, "Videos", "video_id", nextVid);
+      }
+    }
+  });
+
+  videos.forEach(function (v) {
+    if (!v.video_id || seenIds[v.video_id]) return;
+    const linkRec = syncVideoLinksRow(ss, v);
+    if (linkRec) {
+      syncedCount++;
+      const nextVid = Object.assign({}, v, {
+        video_link: linkRec.video_link,
+        portal_video_url: linkRec.portal_video_url,
+        cms_url: linkRec.cms_post_url,
+        cms_media_url: linkRec.cms_media_url,
+      });
+      upsertRow(videoSheet, "Videos", "video_id", nextVid);
+    }
+  });
+
+  const userSheet = getOrCreateSheet(ss, "Users");
+  const allUsers = readAllRecords(userSheet, "Users");
+  allUsers.forEach(function (u) {
+    syncUserVideoLinks(ss, u.user_id, u.email);
+  });
+
+  return syncedCount;
+}
+
+/**
+ * One-click Apps Script utility: syncs all existing video links into `VideoLinks`,
+ * backfills `video_link`/`portal_video_url` on `Videos` and `Submissions`,
+ * and updates `video_1_link`..`video_5_link` and `all_video_links` in `Users`.
+ */
+function syncExistingVideoLinks() {
+  const ss = getSpreadsheet();
+  const count = syncExistingVideoLinksInternal(ss);
+  Logger.log("syncExistingVideoLinks: synchronized " + count + " video link records.");
+  return { syncedCount: count };
 }
 
 /**
@@ -413,7 +800,14 @@ function removeAllUsersCompletely() {
 function resetPortalForCleanTesting() {
   const ss = getSpreadsheet();
   const userResult = removeRegisteredAndExistingUsers();
-  const tabsToClear = ["Videos", "Submissions", "Reviews", "Notifications", "ActivityLogs"];
+  const tabsToClear = [
+    "Videos",
+    "Submissions",
+    "VideoLinks",
+    "Reviews",
+    "Notifications",
+    "ActivityLogs",
+  ];
   const cleared = {};
 
   tabsToClear.forEach(function (tabName) {
@@ -819,7 +1213,7 @@ function doGet() {
   return jsonResponse({
     ok: true,
     service: "trustgrid-sheets-db",
-    version: 5,
+    version: 6,
     dailyReportRecipients: getDailyReportRecipients(),
     tabs: Object.keys(SCHEMA),
   });
@@ -843,6 +1237,12 @@ function doPost(e) {
       lock.waitLock(10000);
       const tabs = initializeSheets();
       return jsonResponse({ synced: true, tabs: tabs });
+    }
+
+    if (action === "sync_video_links") {
+      lock.waitLock(10000);
+      const res = syncExistingVideoLinks();
+      return jsonResponse({ synced: true, syncedCount: res.syncedCount });
     }
 
     if (action === "daily_report") {
@@ -896,6 +1296,7 @@ function doPost(e) {
     let tab;
     let record;
     let idColumn;
+    let resolvedVideoLinks = null;
 
     if (body.entity === "user" && body.user) {
       const user = body.user;
@@ -913,6 +1314,13 @@ function doPost(e) {
         designation: user.designation || "",
         role: user.role,
         account_status: user.accountStatus || "active",
+        completed_videos: user.completedVideos || "",
+        video_1_link: user.video1Link || "",
+        video_2_link: user.video2Link || "",
+        video_3_link: user.video3Link || "",
+        video_4_link: user.video4Link || "",
+        video_5_link: user.video5Link || "",
+        all_video_links: user.allVideoLinks || "",
         created_at: user.createdAt || new Date().toISOString(),
         updated_at: new Date().toISOString(),
       };
@@ -940,6 +1348,8 @@ function doPost(e) {
         assignment_id: video.assignmentId || "",
         assignment_title: video.assignmentTitle || "",
         submission_method: video.submissionMethod || "recorded",
+        video_link: video.videoLink || "",
+        portal_video_url: video.portalVideoUrl || "",
         cms_url: video.cmsUrl || "",
         cms_entry_id: video.cmsEntryId || "",
         cms_media_id: video.cmsMediaId || "",
@@ -1008,6 +1418,33 @@ function doPost(e) {
       body.entity === "video" && tab === "Videos"
         ? findRowById(sheet, "Videos", "video_id", record.video_id)
         : null;
+    const previousSubmission =
+      tab === "Submissions"
+        ? findRowById(sheet, "Submissions", "submission_id", record.submission_id || record.video_id)
+        : null;
+
+    if (body.entity === "video" && action !== "delete") {
+      resolvedVideoLinks = resolveVideoLinks(
+        Object.assign({}, body.video, record),
+        previousVideo,
+      );
+      record.video_link = resolvedVideoLinks.video_link;
+      record.portal_video_url = resolvedVideoLinks.portal_video_url;
+      record.cms_url = resolvedVideoLinks.cms_url;
+      record.cms_entry_id = resolvedVideoLinks.cms_entry_id;
+      record.cms_media_id = resolvedVideoLinks.cms_media_id;
+      record.cms_media_url = resolvedVideoLinks.cms_media_url;
+      record.cms_sync_status = resolvedVideoLinks.cms_sync_status;
+    } else if (tab === "Submissions" && action !== "delete") {
+      resolvedVideoLinks = resolveVideoLinks(record, previousSubmission);
+      record.video_link = resolvedVideoLinks.video_link;
+      record.portal_video_url = resolvedVideoLinks.portal_video_url;
+      record.cms_url = resolvedVideoLinks.cms_url;
+      record.cms_entry_id = resolvedVideoLinks.cms_entry_id;
+      record.cms_media_id = resolvedVideoLinks.cms_media_id;
+      record.cms_media_url = resolvedVideoLinks.cms_media_url;
+      record.cms_sync_status = resolvedVideoLinks.cms_sync_status;
+    }
 
     if (action === "delete") {
       if (record[idColumn]) {
@@ -1017,29 +1454,58 @@ function doPost(e) {
         deleteRowById(sheet, "Users", "email", record.email);
       }
     } else {
+      if (body.entity === "user") {
+        const existingUser = findRowById(sheet, "Users", "user_id", record.user_id);
+        if (existingUser) {
+          record.completed_videos = record.completed_videos || existingUser.completed_videos || "";
+          record.video_1_link = record.video_1_link || existingUser.video_1_link || "";
+          record.video_2_link = record.video_2_link || existingUser.video_2_link || "";
+          record.video_3_link = record.video_3_link || existingUser.video_3_link || "";
+          record.video_4_link = record.video_4_link || existingUser.video_4_link || "";
+          record.video_5_link = record.video_5_link || existingUser.video_5_link || "";
+          record.all_video_links = record.all_video_links || existingUser.all_video_links || "";
+        }
+      }
       upsertRow(sheet, tab, idColumn, record);
     }
 
-    if (body.entity === "video" && action === "delete") {
-      deleteRowById(
-        getOrCreateSheet(ss, "Submissions"),
-        "Submissions",
-        "submission_id",
-        record.video_id,
+    if ((body.entity === "video" || tab === "Submissions") && action === "delete") {
+      const targetId = record.video_id || record.submission_id;
+      if (targetId) {
+        deleteRowById(
+          getOrCreateSheet(ss, "Submissions"),
+          "Submissions",
+          "submission_id",
+          targetId,
+        );
+        deleteRowById(
+          getOrCreateSheet(ss, "VideoLinks"),
+          "VideoLinks",
+          "video_id",
+          targetId,
+        );
+      }
+      syncUserVideoLinks(
+        ss,
+        record.owner_id || record.student_id,
+        record.author_email || record.student_email,
       );
     }
 
     if (body.entity === "video" && (action === "upload" || action === "create" || action === "update")) {
       const video = body.video;
+      const subSheet = getOrCreateSheet(ss, "Submissions");
+      const existingSub = findRowById(subSheet, "Submissions", "submission_id", record.video_id);
       const submission = {
         submission_id: record.video_id,
         student_id: record.owner_id,
         student_name: record.author_name,
         student_email: record.author_email,
-        student_phone: video.authorPhone || "",
-        year: video.year || "",
-        semester: video.semester || "",
-        application_number: video.applicationNumber || "",
+        student_phone: video.authorPhone || (existingSub && existingSub.student_phone) || "",
+        year: video.year || (existingSub && existingSub.year) || "",
+        semester: video.semester || (existingSub && existingSub.semester) || "",
+        application_number:
+          video.applicationNumber || (existingSub && existingSub.application_number) || "",
         video_id: record.video_id,
         topic_id: video.assignmentId || "",
         title: record.title,
@@ -1049,11 +1515,13 @@ function doPost(e) {
         duration_seconds: record.duration,
         file_size_bytes: record.file_size,
         storage_path: record.storage_key,
+        video_link: record.video_link,
+        portal_video_url: record.portal_video_url,
         cms_url: record.cms_url,
-        cms_entry_id: video.cmsEntryId || "",
-        cms_media_id: video.cmsMediaId || "",
-        cms_media_url: video.cmsMediaUrl || "",
-        cms_sync_status: video.cmsSyncStatus || "",
+        cms_entry_id: record.cms_entry_id,
+        cms_media_id: record.cms_media_id,
+        cms_media_url: record.cms_media_url,
+        cms_sync_status: record.cms_sync_status,
         review_status: record.review_status,
         reviewer_id: video.reviewerId || "",
         review_date: video.reviewDate || "",
@@ -1061,7 +1529,58 @@ function doPost(e) {
         rejection_reason: video.rejectionReason || "",
         resubmission_count: video.resubmissionCount || 0,
       };
-      upsertRow(getOrCreateSheet(ss, "Submissions"), "Submissions", "submission_id", submission);
+      upsertRow(subSheet, "Submissions", "submission_id", submission);
+
+      syncVideoLinksRow(ss, {
+        video_id: record.video_id,
+        submission_id: record.video_id,
+        student_id: record.owner_id,
+        student_name: record.author_name,
+        student_email: record.author_email,
+        student_phone: record.author_phone,
+        topic_id: video.assignmentId || "",
+        topic_title: video.assignmentTitle || record.title,
+        video_link: record.video_link,
+        portal_video_url: resolvedVideoLinks
+          ? resolvedVideoLinks.portal_video_url
+          : record.portal_video_url,
+        admin_review_url: resolvedVideoLinks ? resolvedVideoLinks.admin_review_url : "",
+        cms_url: record.cms_url,
+        cms_media_url: record.cms_media_url,
+        cms_entry_id: record.cms_entry_id,
+        cms_media_id: record.cms_media_id,
+        cms_sync_status: record.cms_sync_status,
+        submission_method: record.submission_method,
+        duration_seconds: record.duration,
+        review_status: record.review_status,
+        submitted_at: record.created_at,
+      });
+      syncUserVideoLinks(ss, record.owner_id, record.author_email);
+    } else if (tab === "Submissions" && action !== "delete") {
+      syncVideoLinksRow(ss, record);
+      const vidSheet = getOrCreateSheet(ss, "Videos");
+      const existingVid = findRowById(vidSheet, "Videos", "video_id", record.video_id || record.submission_id);
+      if (existingVid) {
+        upsertRow(
+          vidSheet,
+          "Videos",
+          "video_id",
+          Object.assign({}, existingVid, {
+            video_link: record.video_link,
+            portal_video_url: record.portal_video_url,
+            cms_url: record.cms_url,
+            cms_entry_id: record.cms_entry_id,
+            cms_media_id: record.cms_media_id,
+            cms_media_url: record.cms_media_url,
+            cms_sync_status: record.cms_sync_status,
+            review_status: pickNonEmpty(record.review_status, existingVid.review_status),
+            updated_at: new Date().toISOString(),
+          }),
+        );
+      }
+      syncUserVideoLinks(ss, record.student_id, record.student_email);
+    } else if (tab === "VideoLinks" && action !== "delete") {
+      syncUserVideoLinks(ss, record.student_id, record.student_email);
     }
 
     if (body.entity === "video" && action === "upload") notifyReviewers(record);
@@ -1074,7 +1593,11 @@ function doPost(e) {
       notifyStudent(record);
     }
 
-    return jsonResponse({ synced: true, tab: tab });
+    return jsonResponse({
+      synced: true,
+      tab: tab,
+      ...(resolvedVideoLinks ? { videoLinks: resolvedVideoLinks } : {}),
+    });
   } catch (err) {
     return jsonResponse({ synced: false, error: "Request could not be processed: " + String(err) });
   } finally {

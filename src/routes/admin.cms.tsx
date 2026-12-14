@@ -40,6 +40,7 @@ type FailedSubmission = {
 };
 
 const SHEET_TABS = [
+  "VideoLinks",
   "Submissions",
   "Videos",
   "Users",
@@ -108,6 +109,7 @@ function AdminCmsPage() {
       });
       if (res.ok) {
         const data = (await res.json()) as {
+          records?: Array<Record<string, unknown>>;
           rows?: Array<Record<string, unknown>>;
           error?: string;
         };
@@ -115,7 +117,12 @@ function AdminCmsPage() {
           setSheetError(data.error);
           toast.warning(data.error);
         }
-        setSheetRows(Array.isArray(data.rows) ? data.rows : []);
+        const resolvedRows = Array.isArray(data.records)
+          ? data.records
+          : Array.isArray(data.rows)
+            ? data.rows
+            : [];
+        setSheetRows(resolvedRows);
       }
     } finally {
       setLoadingSheet(false);

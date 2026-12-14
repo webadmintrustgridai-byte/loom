@@ -197,6 +197,8 @@ export function createSubmissionRecord(input: {
     updatedAt: now,
     cmsUrl: input.video.cmsUrl || `/videos/${input.video.id}`,
     ...(input.video.cmsEntryId ? { cmsEntryId: input.video.cmsEntryId } : {}),
+    ...(input.video.cmsMediaId ? { cmsMediaId: input.video.cmsMediaId } : {}),
+    ...(input.video.cmsMediaUrl ? { cmsMediaUrl: input.video.cmsMediaUrl } : {}),
     cmsSyncStatus: input.video.cmsSyncStatus || "pending",
     reviewStatus: status,
     internalNotes: [],

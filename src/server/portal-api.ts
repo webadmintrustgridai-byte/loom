@@ -50,6 +50,7 @@ import {
   sanitizePlainText,
 } from "./security";
 import {
+  buildSheetVideoPayload,
   clearUsersInGoogleSheets,
   ensureSpreadsheetSchema,
   querySheetsViaAppsScript,
@@ -155,46 +156,6 @@ function sanitizeThumbnailDataUrl(raw: unknown): string | undefined {
   return /^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(trimmed)
     ? trimmed
     : undefined;
-}
-
-function toSheetPayload(v: VideoRecord) {
-  return {
-    id: v.id,
-    title: v.title,
-    description: v.description,
-    ownerId: v.ownerId,
-    authorName: v.author.name,
-    authorEmail: v.author.email,
-    authorPhone: v.studentPhone || v.author.phone,
-    year: v.year || v.author.year,
-    semester: v.semester || v.author.semester,
-    applicationNumber: v.applicationNumber || v.author.applicationNumber,
-    originalFilename: v.originalFilename,
-    storageKey: v.storageKey,
-    mimeType: v.mimeType,
-    fileSize: v.fileSize,
-    durationSec: v.durationSec,
-    status: v.status,
-    visibility: v.visibility,
-    category: v.category,
-    tags: v.tags,
-    ...(v.assignmentId ? { assignmentId: v.assignmentId } : {}),
-    ...(v.assignmentTitle ? { assignmentTitle: v.assignmentTitle } : {}),
-    ...(v.submissionMethod ? { submissionMethod: v.submissionMethod } : {}),
-    ...(v.cmsUrl ? { cmsUrl: v.cmsUrl } : {}),
-    ...(v.cmsEntryId ? { cmsEntryId: v.cmsEntryId } : {}),
-    ...(v.cmsMediaId ? { cmsMediaId: v.cmsMediaId } : {}),
-    ...(v.cmsMediaUrl ? { cmsMediaUrl: v.cmsMediaUrl } : {}),
-    ...(v.cmsSyncStatus ? { cmsSyncStatus: v.cmsSyncStatus } : {}),
-    reviewStatus: v.submissionStatus || v.moderationStatus,
-    reviewerId: v.reviewerId,
-    reviewDate: v.reviewDate,
-    reviewComments: v.reviewComments,
-    rejectionReason: v.rejectionReason,
-    resubmissionCount: v.resubmissionCount,
-    createdAt: v.createdAt,
-    updatedAt: v.updatedAt,
-  };
 }
 
 export async function handlePortalApiRequest(
@@ -837,6 +798,13 @@ export async function handlePortalApiRequest(
         cmsMediaId: cmsResult.cmsMediaId,
         cmsMediaUrl: cmsResult.cmsMediaUrl,
       });
+      const updatedVideo = getVideoById(video.id);
+      if (updatedVideo) {
+        await syncVideoToGoogleSheets(
+          "update",
+          buildSheetVideoPayload(updatedVideo, getAppOrigin(request)),
+        );
+      }
       if (updated) {
         await notifyOnCmsLinkGenerated(updated, getAppOrigin(request));
         writeAuditLog({
@@ -1209,8 +1177,11 @@ export async function handlePortalApiRequest(
       });
     }
 
-    // Sync video + submission to Google Sheets
-    const sheetsResult = await syncVideoToGoogleSheets("upload", toSheetPayload(videoRecord));
+    // Sync video + submission + links to Google Sheets
+    const sheetsResult = await syncVideoToGoogleSheets(
+      "upload",
+      buildSheetVideoPayload(videoRecord, appOrigin),
+    );
 
     if (autoTranscribe) {
       enqueueTranscriptionJob(videoId, { language: requestedLanguage });
@@ -1387,10 +1358,14 @@ export async function handlePortalApiRequest(
           }) || updated;
       }
 
-      await syncVideoToGoogleSheets("upload", toSheetPayload(newVideo));
+      const appOrigin = getAppOrigin(request);
+      const updatedVideoRecord = getVideoById(newVideoId) || newVideo;
+      await syncVideoToGoogleSheets(
+        "upload",
+        buildSheetVideoPayload(updatedVideoRecord, appOrigin),
+      );
       enqueueTranscriptionJob(newVideoId, { language: getDefaultTranscriptionLanguage() });
 
-      const appOrigin = getAppOrigin(request);
       await notifyOnSubmissionCreated(updated, appOrigin);
 
       writeAuditLog({
@@ -1787,6 +1762,13 @@ export async function handlePortalApiRequest(
           cmsMediaId: cmsRes.cmsMediaId,
           cmsMediaUrl: cmsRes.cmsMediaUrl,
         });
+        const updatedVideo = getVideoById(video.id);
+        if (updatedVideo) {
+          await syncVideoToGoogleSheets(
+            "update",
+            buildSheetVideoPayload(updatedVideo, getAppOrigin(request)),
+          );
+        }
         if (updated) {
           await notifyOnCmsLinkGenerated(updated, getAppOrigin(request));
         }

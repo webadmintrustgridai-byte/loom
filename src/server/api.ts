@@ -46,6 +46,7 @@ import {
   verifyPassword,
 } from "./users";
 import {
+  buildSheetVideoPayload,
   ensureSpreadsheetSchema,
   SHEET_SCHEMA,
   syncUserToGoogleSheets,
@@ -67,41 +68,6 @@ import { writeAuditLog } from "./audit-logs";
 import { createSubmissionRecord, updateSubmissionCmsStatus } from "./submissions";
 import { notifyOnCmsLinkGenerated, notifyOnSubmissionCreated } from "./notifications";
 import { validateEmail, validateVideoSubmissionFile } from "../lib/validation";
-
-function toSheetVideoPayload(v: VideoRecord) {
-  return {
-    id: v.id,
-    title: v.title,
-    description: v.description,
-    ownerId: v.ownerId,
-    authorName: v.author.name,
-    authorEmail: v.author.email,
-    authorPhone: v.studentPhone || v.author.phone,
-    year: v.year || v.author.year,
-    semester: v.semester || v.author.semester,
-    applicationNumber: v.applicationNumber || v.author.applicationNumber,
-    originalFilename: v.originalFilename,
-    storageKey: v.storageKey,
-    mimeType: v.mimeType,
-    fileSize: v.fileSize,
-    durationSec: v.durationSec,
-    status: v.status,
-    visibility: v.visibility,
-    category: v.category,
-    tags: v.tags,
-    ...(v.assignmentId ? { assignmentId: v.assignmentId } : {}),
-    ...(v.assignmentTitle ? { assignmentTitle: v.assignmentTitle } : {}),
-    ...(v.submissionMethod ? { submissionMethod: v.submissionMethod } : {}),
-    ...(v.cmsUrl ? { cmsUrl: v.cmsUrl } : {}),
-    ...(v.cmsEntryId ? { cmsEntryId: v.cmsEntryId } : {}),
-    ...(v.cmsMediaId ? { cmsMediaId: v.cmsMediaId } : {}),
-    ...(v.cmsMediaUrl ? { cmsMediaUrl: v.cmsMediaUrl } : {}),
-    ...(v.cmsSyncStatus ? { cmsSyncStatus: v.cmsSyncStatus } : {}),
-    reviewStatus: v.moderationStatus,
-    createdAt: v.createdAt,
-    updatedAt: v.updatedAt,
-  };
-}
 
 const EMAIL_REGEX = /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/;
 
@@ -521,6 +487,7 @@ export async function handleApiRequest(request: Request): Promise<Response> {
         Users: "user_id",
         Videos: "video_id",
         Submissions: "submission_id",
+        VideoLinks: "video_id",
         Reviews: "review_id",
         Notifications: "notification_id",
         Categories: "category_id",
@@ -1177,7 +1144,10 @@ export async function handleApiRequest(request: Request): Promise<Response> {
           transitionToPendingReview: true,
         });
       }
-      const sheetsResult = await syncVideoToGoogleSheets("upload", toSheetVideoPayload(record));
+      const sheetsResult = await syncVideoToGoogleSheets(
+        "upload",
+        buildSheetVideoPayload(record, new URL(request.url).origin),
+      );
       if (autoTranscribe) {
         enqueueTranscriptionJob(videoId, { language: requestedLanguage });
       }
@@ -1474,7 +1444,10 @@ export async function handleApiRequest(request: Request): Promise<Response> {
                 }) || updated;
             }
           }
-          await syncVideoToGoogleSheets("update", toSheetVideoPayload(updated));
+          await syncVideoToGoogleSheets(
+            "update",
+            buildSheetVideoPayload(updated, new URL(request.url).origin),
+          );
         }
 
         return jsonResponse({
@@ -1510,7 +1483,10 @@ export async function handleApiRequest(request: Request): Promise<Response> {
             entityId: videoId,
             details: `Deleted video "${video.title}"`,
           });
-          await syncVideoToGoogleSheets("delete", toSheetVideoPayload(video));
+          await syncVideoToGoogleSheets(
+            "delete",
+            buildSheetVideoPayload(video, new URL(request.url).origin),
+          );
         }
         return jsonResponse({ success: deleted, id: videoId });
       }
