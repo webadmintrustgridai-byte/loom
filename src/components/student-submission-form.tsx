@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from "react";
 import { useNavigate } from "@tanstack/react-router";
-import { AlertCircle, CheckCircle2, ExternalLink, Loader2, Send } from "lucide-react";
+import { AlertCircle, CheckCircle2, Loader2, Send } from "lucide-react";
 import { toast } from "sonner";
 import { apiFetch, apiUpload } from "../lib/csrf-fetch";
 import { useStudentStore } from "../lib/student-store";
@@ -142,19 +142,16 @@ export function StudentSubmissionForm({
       const cmsSynced = Boolean(payload.cmsSynced || payload.submission.cmsSyncStatus === "synced");
       const submitted: SubmitResult = {
         submissionId: payload.submission.submissionId,
-        ...(payload.cmsUrl || payload.submission.cmsUrl
-          ? { cmsUrl: payload.cmsUrl || payload.submission.cmsUrl }
-          : {}),
         cmsSynced,
       };
       setResult(submitted);
       await refreshSubmissions();
       onSuccess?.(submitted.submissionId);
       if (cmsSynced) {
-        toast.success("Assessment video uploaded to the CMS.");
+        toast.success("Video uploaded successfully.");
       } else {
-        toast.error("CMS video upload failed.", {
-          description: "Use Retry Upload on your assessment dashboard.",
+        toast.error("Upload verification pending.", {
+          description: "Use Retry Upload below or from your assessment dashboard.",
         });
       }
     } catch (error) {
@@ -178,7 +175,7 @@ export function StudentSubmissionForm({
         submission?: { cmsUrl?: string };
       };
       if (!response.ok || !payload.success) {
-        toast.error(payload.error || "CMS upload retry failed.");
+        toast.error(payload.error || "Upload retry failed.");
         return;
       }
       setResult((prev) =>
@@ -186,14 +183,13 @@ export function StudentSubmissionForm({
           ? {
               ...prev,
               cmsSynced: true,
-              ...(payload.submission?.cmsUrl ? { cmsUrl: payload.submission.cmsUrl } : {}),
             }
           : prev,
       );
       await refreshSubmissions();
-      toast.success("Assessment video uploaded to the CMS.");
+      toast.success("Video uploaded successfully.");
     } catch {
-      toast.error("Network error while retrying CMS upload.");
+      toast.error("Network error while retrying upload.");
     } finally {
       setRetrying(false);
     }
@@ -214,23 +210,15 @@ export function StudentSubmissionForm({
           )}
           <div>
             <h2 className="text-lg font-bold text-slate-900">
-              {result.cmsSynced ? "Assessment Complete" : "Video Saved · CMS Upload Failed"}
+              {result.cmsSynced
+                ? "Video Uploaded Successfully"
+                : "Video Saved · Verification Pending"}
             </h2>
             <p className="mt-1 text-sm text-slate-700">
               {result.cmsSynced
-                ? "The CMS confirmed the video media asset."
-                : "This assessment is not complete until the CMS upload succeeds. Retry below or from your dashboard."}
+                ? "Your video has been received and is being processed. Please wait while we verify and analyze the submission."
+                : "Your video was saved locally, but final upload verification did not complete. Please retry below or from your dashboard."}
             </p>
-            {result.cmsUrl && result.cmsSynced && (
-              <a
-                href={result.cmsUrl}
-                target="_blank"
-                rel="noreferrer"
-                className="mt-2 inline-flex items-center gap-1 text-sm font-semibold text-emerald-800 underline"
-              >
-                Open CMS record <ExternalLink className="h-3.5 w-3.5" />
-              </a>
-            )}
           </div>
         </div>
         <div className="flex flex-wrap gap-3">
@@ -241,7 +229,7 @@ export function StudentSubmissionForm({
               onClick={() => void handleRetryCms()}
               className="rounded-xl bg-rose-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-rose-700 disabled:opacity-60"
             >
-              {retrying ? "Retrying CMS Upload..." : "Retry Upload"}
+              {retrying ? "Retrying Upload..." : "Retry Upload"}
             </button>
           )}
           <button
@@ -378,7 +366,7 @@ export function StudentSubmissionForm({
         {uploading ? (
           <>
             <Loader2 className="h-4 w-4 animate-spin" />
-            Uploading and syncing with CMS...
+            Uploading video...
           </>
         ) : (
           <>

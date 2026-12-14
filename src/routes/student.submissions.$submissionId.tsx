@@ -1,15 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Link, createFileRoute } from "@tanstack/react-router";
-import {
-  ArrowLeft,
-  CheckCircle2,
-  Clock,
-  ExternalLink,
-  Maximize2,
-  RefreshCw,
-  Upload,
-  Video,
-} from "lucide-react";
+import { ArrowLeft, CheckCircle2, Clock, Maximize2, RefreshCw, Upload, Video } from "lucide-react";
 import { toast } from "sonner";
 import { apiFetch } from "../lib/csrf-fetch";
 import { useStudentStore, type StudentSubmission } from "../lib/student-store";
@@ -82,16 +73,16 @@ function StudentSubmissionDetailPage() {
         submission?: StudentSubmission;
       };
       if (!res.ok || !payload.success) {
-        toast.error(payload.error || "CMS upload retry failed.");
+        toast.error(payload.error || "Upload retry failed.");
         return;
       }
       if (payload.submission) {
         setSubmission({ ...submission, ...payload.submission });
       }
       await refreshSubmissions();
-      toast.success("Video uploaded to CMS successfully.");
+      toast.success("Video uploaded successfully.");
     } catch {
-      toast.error("Network error while retrying CMS upload.");
+      toast.error("Network error while retrying upload.");
     } finally {
       setRetrying(false);
     }
@@ -210,7 +201,7 @@ function StudentSubmissionDetailPage() {
 
             <div className="rounded-2xl border border-slate-100 bg-slate-50 p-3.5 text-xs space-y-1.5">
               <div className="flex items-center justify-between">
-                <span className="font-semibold text-slate-700">CMS Sync Status</span>
+                <span className="font-semibold text-slate-700">Submission Verification</span>
                 <span
                   className={`font-bold uppercase ${
                     submission.cmsSyncStatus === "synced"
@@ -220,24 +211,18 @@ function StudentSubmissionDetailPage() {
                         : "text-amber-700"
                   }`}
                 >
-                  {submission.cmsSyncStatus}
+                  {submission.cmsSyncStatus === "synced"
+                    ? "Verified"
+                    : submission.cmsSyncStatus === "failed"
+                      ? "Retry Required"
+                      : "Processing"}
                 </span>
               </div>
-              {submission.cmsUrl ? (
-                <a
-                  href={submission.cmsUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="inline-flex items-center gap-1 font-semibold text-indigo-600 hover:underline break-all"
-                >
-                  {submission.cmsUrl}
-                  <ExternalLink className="h-3.5 w-3.5 shrink-0" />
-                </a>
-              ) : (
-                <p className="text-slate-500">
-                  CMS entry link will appear once synchronization completes.
-                </p>
-              )}
+              <p className="text-slate-500">
+                {submission.cmsSyncStatus === "synced"
+                  ? "Your video has been received and is under review."
+                  : "Upload verification did not complete yet. Please click Retry Upload below."}
+              </p>
               {submission.cmsSyncStatus !== "synced" && (
                 <button
                   type="button"
@@ -246,7 +231,7 @@ function StudentSubmissionDetailPage() {
                   className="mt-2 inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-700 disabled:opacity-60"
                 >
                   <RefreshCw className="h-3.5 w-3.5" />
-                  {retrying ? "Retrying CMS Upload..." : "Retry Upload"}
+                  {retrying ? "Retrying Upload..." : "Retry Upload"}
                 </button>
               )}
             </div>

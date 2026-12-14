@@ -25,6 +25,7 @@ import { useRecorder, type SourceMode } from "../lib/use-recorder";
 import { captureVideoThumbnail } from "../lib/video-thumbnail";
 import { formatDuration } from "../lib/videos";
 import { StudentSubmissionForm, type SubmittableVideoAsset } from "./student-submission-form";
+import { VideoRecordingInstructions } from "./video-recording-instructions";
 
 type Props = {
   assignmentId?: string | undefined;
@@ -385,6 +386,8 @@ export function StudentRecorderWorkspace({ assignmentId, resubmitSubmissionId }:
           {recorder.deviceNotice}
         </div>
       )}
+
+      <VideoRecordingInstructions />
 
       <div className="grid gap-6 lg:grid-cols-12">
         {/* Stage & Recorder Controls */}

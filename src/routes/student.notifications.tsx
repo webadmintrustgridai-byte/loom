@@ -1,5 +1,5 @@
 import { Link, createFileRoute } from "@tanstack/react-router";
-import { Bell, CheckCheck, ExternalLink } from "lucide-react";
+import { Bell, CheckCheck } from "lucide-react";
 import { useStudentStore } from "../lib/student-store";
 
 export const Route = createFileRoute("/student/notifications")({
@@ -19,7 +19,7 @@ function StudentNotificationsPage() {
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-slate-900">Notifications Center</h1>
           <p className="mt-1 text-sm text-slate-600">
-            Real-time submission updates, CMS publishing confirmations, and reviewer decisions.
+            Real-time submission updates and reviewer decisions.
           </p>
         </div>
         {unreadCount > 0 && (
@@ -64,17 +64,6 @@ function StudentNotificationsPage() {
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
-                  {n.cmsUrl && (
-                    <a
-                      href={n.cmsUrl}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-                    >
-                      CMS Link
-                      <ExternalLink className="h-3 w-3" />
-                    </a>
-                  )}
                   {n.submissionId && (
                     <Link
                       to="/student/submissions/$submissionId"

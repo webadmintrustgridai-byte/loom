@@ -13,6 +13,7 @@ import {
   StudentSubmissionForm,
   type SubmittableVideoAsset,
 } from "../components/student-submission-form";
+import { VideoRecordingInstructions } from "../components/video-recording-instructions";
 import {
   getAssignmentById,
   MAX_ASSIGNMENT_DURATION_SEC,
@@ -288,6 +289,8 @@ function StudentUploadPage() {
           </div>
         </details>
       )}
+
+      <VideoRecordingInstructions />
 
       <div className="grid gap-6 lg:grid-cols-12">
         <div className="lg:col-span-7 space-y-4">

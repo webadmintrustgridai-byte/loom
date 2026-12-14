@@ -5,7 +5,6 @@ import {
   Clock,
   Code2,
   Compass,
-  ExternalLink,
   FileVideo2,
   Globe2,
   RefreshCw,
@@ -107,13 +106,13 @@ function StudentDashboardPage() {
         error?: string;
       };
       if (!response.ok || !result.success) {
-        toast.error(result.error || "CMS upload retry failed.");
+        toast.error(result.error || "Upload retry failed.");
         return;
       }
-      toast.success("Video uploaded to the CMS.");
+      toast.success("Video uploaded successfully.");
       await refreshSubmissions();
     } catch {
-      toast.error("Network error while retrying the CMS upload.");
+      toast.error("Network error while retrying upload.");
     } finally {
       setRetryingSubmissionId(null);
     }
@@ -161,7 +160,7 @@ function StudentDashboardPage() {
               />
             </div>
             <p className="mt-2 text-xs text-indigo-100">
-              {completedCount} of {assignments.length} mandatory videos verified in CMS
+              {completedCount} of {assignments.length} mandatory videos completed
             </p>
           </div>
         </div>
@@ -299,7 +298,7 @@ function StudentDashboardPage() {
             <h2 className="text-lg font-bold text-slate-900">Assessment Video Checklist</h2>
             <p className="text-xs text-slate-500">
               Complete all five topics with 2–3 minute private recordings or uploads (10–15 minutes
-              total). Status marks Completed only after CMS confirmation.
+              total). Status updates to Completed once your upload is verified.
             </p>
           </div>
           {loadingData && <span className="text-xs text-slate-500">Syncing status...</span>}
@@ -344,17 +343,6 @@ function StudentDashboardPage() {
                             ? new Date(matched.uploadTimestamp).toLocaleString()
                             : "Not submitted yet"}
                         </span>
-                        {matched?.cmsUrl && status === "Completed" && (
-                          <a
-                            href={matched.cmsUrl}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="inline-flex items-center gap-1 font-semibold text-emerald-700 hover:underline"
-                          >
-                            CMS Record
-                            <ExternalLink className="h-3 w-3" />
-                          </a>
-                        )}
                       </div>
                     </div>
                   </div>

@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { Link, createFileRoute } from "@tanstack/react-router";
-import { ExternalLink, FileVideo2, RefreshCw, Search, Upload, Video } from "lucide-react";
+import { FileVideo2, RefreshCw, Search, Upload, Video } from "lucide-react";
 import { useStudentStore, type StudentSubmissionStatus } from "../lib/student-store";
 import { formatDuration } from "../lib/videos";
 
@@ -63,7 +63,8 @@ function StudentSubmissionsPage() {
             My Assessment Submissions
           </h1>
           <p className="mt-1 text-sm text-slate-600">
-            Track submission status, CMS media sync links, and preview your five assessment videos.
+            Track your submission status, verification progress, and preview your five assessment
+            videos.
           </p>
         </div>
         <div className="flex gap-2">
@@ -164,17 +165,6 @@ function StudentSubmissionsPage() {
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
-                  {item.cmsUrl && (
-                    <a
-                      href={item.cmsUrl}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="inline-flex items-center gap-1 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-700 hover:bg-emerald-100"
-                    >
-                      CMS Link
-                      <ExternalLink className="h-3.5 w-3.5" />
-                    </a>
-                  )}
                   <Link
                     to="/student/submissions/$submissionId"
                     params={{ submissionId: item.submissionId }}
