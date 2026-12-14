@@ -297,8 +297,7 @@ function StudentDashboardPage() {
           <div>
             <h2 className="text-lg font-bold text-slate-900">Assessment Video Checklist</h2>
             <p className="text-xs text-slate-500">
-              Complete all five topics with 2–3 minute private recordings or uploads (10–15 minutes
-              total). Status updates to Completed once your upload is verified.
+              Complete all five 2–3 minute video assessments.
             </p>
           </div>
           {loadingData && <span className="text-xs text-slate-500">Syncing status...</span>}

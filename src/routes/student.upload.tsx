@@ -261,8 +261,7 @@ function StudentUploadPage() {
               : "Upload Pre-recorded Assessment Video"}
         </h1>
         <p className="mt-1 text-sm text-slate-600">
-          Supported formats: MP4, WebM, and compatible MOV · File size 10 KB to 500 MB · Mandatory
-          duration: 2–3 minutes (120–180 seconds).
+          MP4, WebM, or MOV · 2–3 minutes (120–180 seconds)
         </p>
       </div>
 

@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { Link, useNavigate } from "@tanstack/react-router";
-import { AlertCircle, Mail, Phone, ShieldCheck, User, Video } from "lucide-react";
+import { AlertCircle, Mail, Phone, User, Video } from "lucide-react";
 import { Logo } from "./logo";
 import { useStudentStore } from "../lib/student-store";
 import { validateEmail, validateFullName, validatePhone } from "../lib/validation";
@@ -112,13 +112,8 @@ export function StudentPortalAuth({ initialMode }: Props) {
         </div>
 
         <h1 className="mt-5 text-2xl font-bold tracking-tight text-slate-900">
-          {initialMode === "register" ? "Create your student account" : "Welcome back"}
+          {initialMode === "register" ? "Create your student account" : "Sign in"}
         </h1>
-        <p className="mt-1 text-sm leading-relaxed text-slate-600">
-          {initialMode === "register"
-            ? "Enter your student name, email address, and mobile number to create your profile and start your 5-video assessment."
-            : "Sign in with your registered email address and mobile number to continue your 5-video assessment."}
-        </p>
 
         <form onSubmit={handleSubmit} className="mt-6 space-y-4" noValidate>
           {error && (
@@ -194,8 +189,8 @@ export function StudentPortalAuth({ initialMode }: Props) {
             {submitting
               ? "Please wait..."
               : initialMode === "register"
-                ? "Create Student Account"
-                : "Continue to Student Dashboard"}
+                ? "Create Account"
+                : "Sign In"}
           </button>
         </form>
 
@@ -207,12 +202,6 @@ export function StudentPortalAuth({ initialMode }: Props) {
           >
             {initialMode === "register" ? "Sign in" : "Create an account"}
           </Link>
-        </p>
-
-        <p className="mt-4 flex items-start gap-2 border-t border-slate-100 pt-4 text-[11px] leading-relaxed text-slate-500">
-          <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-          Your name, email address, and mobile number identify your 5 assessment videos and status
-          notifications without requiring a separate password.
         </p>
       </div>
     </div>
