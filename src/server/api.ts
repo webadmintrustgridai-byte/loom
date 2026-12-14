@@ -34,6 +34,7 @@ import {
   clearSessionCookieHeader,
   getSessionUserProfile,
   AuthenticationRequiredError,
+  SessionConfigurationError,
 } from "./auth";
 import {
   createRegisteredUser,
@@ -1290,6 +1291,12 @@ export async function handleApiRequest(request: Request): Promise<Response> {
   } catch (err) {
     if (err instanceof AuthenticationRequiredError) {
       return errorResponse("Authentication required.", 401);
+    }
+    if (err instanceof SessionConfigurationError) {
+      return errorResponse(
+        "Production session authentication is not configured. Set SESSION_SECRET to a random value of at least 32 characters.",
+        503,
+      );
     }
     console.error("API error:", err);
     return errorResponse(err instanceof Error ? err.message : "Internal Server Error", 500);

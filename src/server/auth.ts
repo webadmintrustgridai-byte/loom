@@ -3,19 +3,29 @@ import type { VideoAuthor, VideoRecord } from "./types";
 import { findUserById, toSafeUser, type SafeUserProfile } from "./users";
 
 const SESSION_COOKIE_NAME = "loom_session";
-const SESSION_SECRET =
-  process.env["SESSION_SECRET"] ||
-  (process.env["NODE_ENV"] === "production" ? "" : "loom-studio-session-secret-2026");
-if (process.env["NODE_ENV"] === "production" && SESSION_SECRET.length < 32) {
-  throw new Error("SESSION_SECRET must contain at least 32 characters in production.");
-}
 const SESSION_MAX_AGE_SEC = 60 * 60 * 24 * 7; // 7 days
+
+export class SessionConfigurationError extends Error {
+  constructor() {
+    super("SESSION_SECRET must contain at least 32 characters in production.");
+    this.name = "SessionConfigurationError";
+  }
+}
 
 export class AuthenticationRequiredError extends Error {
   constructor() {
     super("Authentication required.");
     this.name = "AuthenticationRequiredError";
   }
+}
+
+function getSessionSecret(): string {
+  const secret = process.env["SESSION_SECRET"];
+  if (process.env["NODE_ENV"] === "production") {
+    if (!secret || secret.length < 32) throw new SessionConfigurationError();
+    return secret;
+  }
+  return secret || "loom-studio-session-secret-2026";
 }
 
 export const KNOWN_USERS: Record<string, VideoAuthor> = {
@@ -60,7 +70,7 @@ export type SessionPayload = {
 };
 
 function signPayload(payloadB64: string): string {
-  return crypto.createHmac("sha256", SESSION_SECRET).update(payloadB64).digest("hex");
+  return crypto.createHmac("sha256", getSessionSecret()).update(payloadB64).digest("hex");
 }
 
 export function createSessionToken(userId: string, role: string): string {

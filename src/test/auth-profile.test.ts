@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { hashPassword, verifyPassword } from "@/server/users";
+import { createSessionToken, SessionConfigurationError } from "@/server/auth";
 import { handleApiRequest } from "@/server/api";
 
 describe("User Registration, Authentication & Profile Management", () => {
@@ -242,6 +243,22 @@ describe("User Registration, Authentication & Profile Management", () => {
     } finally {
       if (previousNodeEnv === undefined) delete process.env["NODE_ENV"];
       else process.env["NODE_ENV"] = previousNodeEnv;
+    }
+  });
+
+  it("keeps app modules loadable without a production secret and rejects signing clearly", () => {
+    const previousNodeEnv = process.env["NODE_ENV"];
+    const previousSessionSecret = process.env["SESSION_SECRET"];
+    process.env["NODE_ENV"] = "production";
+    delete process.env["SESSION_SECRET"];
+
+    try {
+      expect(() => createSessionToken("student-1", "creator")).toThrow(SessionConfigurationError);
+    } finally {
+      if (previousNodeEnv === undefined) delete process.env["NODE_ENV"];
+      else process.env["NODE_ENV"] = previousNodeEnv;
+      if (previousSessionSecret === undefined) delete process.env["SESSION_SECRET"];
+      else process.env["SESSION_SECRET"] = previousSessionSecret;
     }
   });
 });

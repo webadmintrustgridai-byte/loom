@@ -91,8 +91,10 @@ status change; email results are recorded in `Notifications`.
 
 ## Production authentication
 
-Demo persona login and role preview are development-only. Production startup
-requires a `SESSION_SECRET` of at least 32 characters; production API identity is
-resolved from the signed HttpOnly session cookie, not caller-supplied user ID
-headers. Use a unique random secret and rotate any credentials that have been
-shared outside your deployment secret manager.
+Demo persona login and role preview are development-only. Production session
+authentication requires a `SESSION_SECRET` of at least 32 characters; production
+API identity is resolved from the signed HttpOnly session cookie, not
+caller-supplied user ID headers. Missing configuration no longer prevents public
+pages from rendering, but sign-in cannot issue sessions until the secret is set.
+Use a unique random secret and rotate any credentials that have been shared
+outside your deployment secret manager.
