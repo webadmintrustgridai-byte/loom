@@ -43,5 +43,12 @@ dist-ssr
 data/storage/videos/*
 !data/storage/videos/.gitkeep
 data/users-db.json
+data/submissions-db.json
+data/notifications-db.json
+data/audit-logs-db.json
+data/daily-reports-db.json
+data/enterprise-db.json
+data/analytics-reports-db.json
+data/ai-studio-db.json
 data/*.tmp.*
 .vercel

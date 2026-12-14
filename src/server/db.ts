@@ -80,8 +80,6 @@ function seedFromSampleVideos(): VideoRecord[] {
       transcript: v.transcript || [],
       transcriptionStatus: v.transcript && v.transcript.length > 0 ? "Completed" : "Not Started",
       transcriptionLanguage: "en",
-      transcriptionStatus: v.transcript && v.transcript.length > 0 ? "Completed" : "Not Started",
-      transcriptionLanguage: "en",
       comments: v.comments || [],
     };
   });

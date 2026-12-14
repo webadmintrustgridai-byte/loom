@@ -45,23 +45,33 @@ function isH3SwallowedErrorBody(body: string): boolean {
 }
 
 import { handleApiRequest } from "./server/api";
+import { ensureServerEnvLoaded } from "./server/env";
+import { applySecurityHeaders } from "./server/security";
+import { startDailyReportScheduler } from "./server/reports";
 
 export default {
   async fetch(request: Request, env: unknown, ctx: unknown) {
+    ensureServerEnvLoaded();
+    startDailyReportScheduler();
     try {
       const url = new URL(request.url);
       if (url.pathname.startsWith("/api/")) {
-        return await handleApiRequest(request);
+        const apiRes = await handleApiRequest(request);
+        if (url.pathname === "/api/notifications/stream") return apiRes;
+        return applySecurityHeaders(apiRes);
       }
       const handler = await getServerEntry();
       const response = await handler.fetch(request, env, ctx);
-      return await normalizeCatastrophicSsrResponse(response);
+      const normalized = await normalizeCatastrophicSsrResponse(response);
+      return applySecurityHeaders(normalized);
     } catch (error) {
       console.error(error);
-      return new Response(renderErrorPage(), {
-        status: 500,
-        headers: { "content-type": "text/html; charset=utf-8" },
-      });
+      return applySecurityHeaders(
+        new Response(renderErrorPage(), {
+          status: 500,
+          headers: { "content-type": "text/html; charset=utf-8" },
+        }),
+      );
     }
   },
 };

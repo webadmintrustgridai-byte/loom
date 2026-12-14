@@ -1,0 +1,62 @@
+import { useEffect } from "react";
+import {
+  Navigate,
+  Outlet,
+  createFileRoute,
+  useRouterState,
+  useNavigate,
+} from "@tanstack/react-router";
+import { StudentShell } from "../components/student-shell";
+import { StudentStoreProvider, useStudentStore } from "../lib/student-store";
+
+export const Route = createFileRoute("/student")({
+  component: StudentRootLayout,
+});
+
+function StudentRootLayout() {
+  return (
+    <StudentStoreProvider>
+      <StudentGuard />
+    </StudentStoreProvider>
+  );
+}
+
+function StudentGuard() {
+  const { user, authReady } = useStudentStore();
+  const pathname = useRouterState({ select: (s) => s.location.pathname });
+  const navigate = useNavigate();
+
+  const isAuthPage = pathname === "/student/login" || pathname === "/student/signup";
+
+  useEffect(() => {
+    if (!authReady) return;
+    if (user && isAuthPage) {
+      void navigate({ to: "/student/dashboard" });
+    }
+  }, [authReady, user, isAuthPage, navigate]);
+
+  if (!authReady) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-slate-50">
+        <div className="flex flex-col items-center gap-3 text-center">
+          <div className="h-9 w-9 animate-spin rounded-full border-4 border-indigo-600 border-t-transparent" />
+          <p className="text-sm font-medium text-slate-600">Loading Student Portal...</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (isAuthPage) {
+    return <Outlet />;
+  }
+
+  if (!user) {
+    return <Navigate to="/student/login" />;
+  }
+
+  return (
+    <StudentShell>
+      <Outlet />
+    </StudentShell>
+  );
+}

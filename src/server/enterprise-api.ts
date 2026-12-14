@@ -21,9 +21,7 @@ import {
   type SubscriptionPlan,
   type SubscriptionStatus,
 } from "./enterprise";
-import { syncUserToGoogleSheets, type SheetTabName } from "./sheets";
-import { listMigrationReports, runSheetsToSupabaseMigration } from "./migration";
-import { REQUIRED_SUPABASE_TABLES, testSupabaseConnection } from "./supabase";
+import { syncUserToGoogleSheets } from "./sheets";
 import type { EnterpriseRole, OrganizationType } from "./types";
 import {
   createRegisteredUser,
@@ -657,45 +655,6 @@ export async function handleEnterpriseApiRequest(
     });
 
     return json({ success: true, permissions: updated });
-  }
-
-  // 11. GET /api/enterprise/supabase/status (Super Admin only — never exposes service-role keys)
-  if (pathname === "/api/enterprise/supabase/status" && method === "GET") {
-    if (!isSuperAdmin(caller)) {
-      return err("Forbidden: Only Super Admins can inspect Supabase database status.", 403);
-    }
-    const status = await testSupabaseConnection();
-    return json({
-      ...status,
-      tables: REQUIRED_SUPABASE_TABLES,
-    });
-  }
-
-  // 12. POST /api/enterprise/migration/sheets-to-supabase (Super Admin only — non-destructive import)
-  if (pathname === "/api/enterprise/migration/sheets-to-supabase" && method === "POST") {
-    if (!isSuperAdmin(caller)) {
-      return err("Forbidden: Only Super Admins can run Google Sheets to Supabase migration.", 403);
-    }
-    const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
-    const dryRun = typeof body["dryRun"] === "boolean" ? body["dryRun"] : undefined;
-    const tabs = Array.isArray(body["tabs"]) ? (body["tabs"] as SheetTabName[]) : undefined;
-
-    const report = await runSheetsToSupabaseMigration({
-      dryRun,
-      tabs,
-      actorId: caller.id,
-      actorName: caller.name,
-      actorEmail: caller.email,
-    });
-    return json({ success: true, report }, 200);
-  }
-
-  // 13. GET /api/enterprise/migration/reports (Super Admin only)
-  if (pathname === "/api/enterprise/migration/reports" && method === "GET") {
-    if (!isSuperAdmin(caller)) {
-      return err("Forbidden: Only Super Admins can view migration reports.", 403);
-    }
-    return json({ reports: listMigrationReports() });
   }
 
   return err(`Enterprise endpoint not found: ${method} ${pathname}`, 404);

@@ -1,13 +1,14 @@
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
-import type { EnterpriseRole, UserCategory } from "./types";
+import type { EnterpriseRole, PortalRole, UserCategory } from "./types";
 
 export type RegisteredUserRecord = {
   id: string;
   name: string;
   email: string;
   phone: string;
+  applicationNumber?: string | undefined;
   organization: string;
   organizationId?: string | undefined;
   designation: string;
@@ -40,21 +41,42 @@ function ensureUsersDir(): void {
   }
 }
 
+export function getEffectivePortalRole(user: {
+  role?: string | undefined;
+  userCategory?: UserCategory | undefined;
+  organizationId?: string | undefined;
+}): PortalRole {
+  if (
+    user.role === "super_admin" ||
+    user.userCategory === "super_admin" ||
+    (user.role === "admin" && !user.organizationId && user.userCategory !== "organization")
+  ) {
+    return "super_admin";
+  }
+  if (user.role === "reviewer" || user.role === "moderator" || user.userCategory === "reviewer") {
+    return "reviewer";
+  }
+  return "student";
+}
+
 function normalizeUserRecord(raw: Partial<RegisteredUserRecord>): RegisteredUserRecord {
-  const role: EnterpriseRole = raw.role || "creator";
+  const role: EnterpriseRole = raw.role || "student";
   const inferredCategory: UserCategory =
     raw.userCategory ||
-    (role === "super_admin"
+    (role === "super_admin" || role === "admin"
       ? "super_admin"
-      : raw.organizationId || role === "org_admin"
-        ? "organization"
-        : "direct_user");
+      : role === "reviewer" || role === "moderator"
+        ? "reviewer"
+        : raw.organizationId || role === "org_admin"
+          ? "organization"
+          : "student");
 
   return {
     id: raw.id || `usr-${Date.now()}`,
     name: raw.name || "User",
     email: (raw.email || "").toLowerCase(),
     phone: raw.phone || "",
+    ...(raw.applicationNumber ? { applicationNumber: raw.applicationNumber } : {}),
     organization: raw.organization || "Personal Workspace",
     ...(raw.organizationId ? { organizationId: raw.organizationId } : {}),
     designation: raw.designation || raw.title || "Member",
@@ -90,6 +112,117 @@ function loadUsersDb(): void {
   }
   usersLoaded = true;
   loadedPath = dbPath;
+  seedEnvConfiguredAdminUsers();
+}
+
+function upsertSeededEnvAccount(cfg: {
+  id: string;
+  email: string;
+  password: string;
+  name: string;
+  phone?: string;
+  applicationNumber?: string;
+  organization: string;
+  designation: string;
+  role: "super_admin" | "reviewer" | "student";
+}): boolean {
+  const now = new Date().toISOString();
+  const normalizedEmail = cfg.email.trim().toLowerCase();
+  const existingIdx = memoryUsers.findIndex((u) => u.email.toLowerCase() === normalizedEmail);
+  if (existingIdx !== -1) {
+    const existing = memoryUsers[existingIdx]!;
+    if (!verifyPassword(cfg.password, existing.passwordHash) || existing.role !== cfg.role) {
+      memoryUsers[existingIdx] = {
+        ...existing,
+        name: cfg.name,
+        role: cfg.role,
+        userCategory: cfg.role,
+        accountStatus: "active",
+        passwordHash: hashPassword(cfg.password),
+        ...(cfg.phone ? { phone: cfg.phone } : {}),
+        ...(cfg.applicationNumber ? { applicationNumber: cfg.applicationNumber } : {}),
+        updatedAt: now,
+      };
+      return true;
+    }
+    return false;
+  }
+
+  memoryUsers.push({
+    id: cfg.id,
+    name: cfg.name,
+    email: normalizedEmail,
+    phone: cfg.phone || "",
+    ...(cfg.applicationNumber ? { applicationNumber: cfg.applicationNumber } : {}),
+    organization: cfg.organization,
+    designation: cfg.designation,
+    title: cfg.designation,
+    role: cfg.role,
+    userCategory: cfg.role,
+    accountStatus: "active",
+    passwordHash: hashPassword(cfg.password),
+    createdAt: now,
+    updatedAt: now,
+  });
+  return true;
+}
+
+function seedEnvConfiguredAdminUsers(): void {
+  let dirty = false;
+
+  const superEmail = process.env["SUPER_ADMIN_EMAIL"]?.trim();
+  const superPass = process.env["SUPER_ADMIN_PASSWORD"]?.trim();
+  const superName = process.env["SUPER_ADMIN_NAME"]?.trim() || "Super Administrator";
+  if (superEmail && superPass) {
+    dirty =
+      upsertSeededEnvAccount({
+        id: "usr-super-admin",
+        email: superEmail,
+        password: superPass,
+        name: superName,
+        organization: "TRUSTGRID Administration",
+        designation: "Super Administrator",
+        role: "super_admin",
+      }) || dirty;
+  }
+
+  const revEmail = process.env["REVIEWER_ADMIN_EMAIL"]?.trim();
+  const revPass = process.env["REVIEWER_ADMIN_PASSWORD"]?.trim();
+  const revName = process.env["REVIEWER_ADMIN_NAME"]?.trim() || "Lead Reviewer";
+  if (revEmail && revPass) {
+    dirty =
+      upsertSeededEnvAccount({
+        id: "usr-lead-reviewer",
+        email: revEmail,
+        password: revPass,
+        name: revName,
+        organization: "TRUSTGRID Review Team",
+        designation: "Reviewer",
+        role: "reviewer",
+      }) || dirty;
+  }
+
+  const demoStudentEmail = process.env["DEMO_STUDENT_EMAIL"]?.trim();
+  const demoStudentPass = process.env["DEMO_STUDENT_PASSWORD"]?.trim();
+  const demoStudentName = process.env["DEMO_STUDENT_NAME"]?.trim() || "Aarav Sharma";
+  const demoStudentPhone = process.env["DEMO_STUDENT_PHONE"]?.trim() || "+91 98765 43210";
+  const demoStudentApp = process.env["DEMO_STUDENT_APP_NUMBER"]?.trim() || "APP-2026-001";
+  if (demoStudentEmail && demoStudentPass) {
+    dirty =
+      upsertSeededEnvAccount({
+        id: "usr-demo-student",
+        email: demoStudentEmail,
+        password: demoStudentPass,
+        name: demoStudentName,
+        phone: demoStudentPhone,
+        applicationNumber: demoStudentApp,
+        organization: "TRUSTGRID Candidate",
+        designation: "Student Applicant",
+        role: "student",
+      }) || dirty;
+  }
+
+  if (dirty) saveUsersDb();
 }
 
 function saveUsersDb(): void {
@@ -148,6 +281,7 @@ export function findUserById(id: string): RegisteredUserRecord | null {
 export function listRegisteredUsers(filters?: {
   organizationId?: string | undefined;
   userCategory?: UserCategory | undefined;
+  role?: EnterpriseRole | undefined;
 }): SafeUserProfile[] {
   loadUsersDb();
   let rows = [...memoryUsers];
@@ -157,6 +291,9 @@ export function listRegisteredUsers(filters?: {
   if (filters?.userCategory) {
     rows = rows.filter((u) => u.userCategory === filters.userCategory);
   }
+  if (filters?.role) {
+    rows = rows.filter((u) => u.role === filters.role);
+  }
   return rows.map(toSafeUser);
 }
 
@@ -164,6 +301,7 @@ export function createRegisteredUser(input: {
   name: string;
   email: string;
   phone: string;
+  applicationNumber?: string | undefined;
   organization: string;
   organizationId?: string | undefined;
   designation: string;
@@ -179,16 +317,25 @@ export function createRegisteredUser(input: {
   }
 
   const now = new Date().toISOString();
-  const role: EnterpriseRole = input.role ?? "creator";
+  const role: EnterpriseRole = input.role ?? "student";
   const userCategory: UserCategory =
     input.userCategory ??
-    (input.organizationId || role === "org_admin" ? "organization" : "direct_user");
+    (role === "super_admin" || role === "admin"
+      ? "super_admin"
+      : role === "reviewer" || role === "moderator"
+        ? "reviewer"
+        : input.organizationId || role === "org_admin"
+          ? "organization"
+          : "direct_user");
 
   const record: RegisteredUserRecord = {
     id: `usr-${Date.now()}-${crypto.randomBytes(3).toString("hex")}`,
     name: input.name.trim(),
     email: normalizedEmail,
     phone: input.phone.trim(),
+    ...(input.applicationNumber?.trim()
+      ? { applicationNumber: input.applicationNumber.trim().toUpperCase() }
+      : {}),
     organization: input.organization.trim(),
     ...(input.organizationId ? { organizationId: input.organizationId } : {}),
     designation: input.designation.trim(),
@@ -212,6 +359,7 @@ export function updateRegisteredUser(
   updates: {
     name?: string | undefined;
     phone?: string | undefined;
+    applicationNumber?: string | undefined;
     organization?: string | undefined;
     organizationId?: string | undefined;
     designation?: string | undefined;
@@ -221,6 +369,7 @@ export function updateRegisteredUser(
     role?: EnterpriseRole | undefined;
     accountStatus?: "active" | "suspended" | undefined;
     userCategory?: UserCategory | undefined;
+    password?: string | undefined;
   },
 ): SafeUserProfile | null {
   loadUsersDb();
@@ -233,6 +382,9 @@ export function updateRegisteredUser(
     ...existing,
     ...(updates.name !== undefined ? { name: updates.name.trim() } : {}),
     ...(updates.phone !== undefined ? { phone: updates.phone.trim() } : {}),
+    ...(updates.applicationNumber !== undefined
+      ? { applicationNumber: updates.applicationNumber.trim().toUpperCase() }
+      : {}),
     ...(updates.organization !== undefined ? { organization: updates.organization.trim() } : {}),
     ...(updates.organizationId !== undefined ? { organizationId: updates.organizationId } : {}),
     ...(updates.designation !== undefined
@@ -244,6 +396,7 @@ export function updateRegisteredUser(
     ...(updates.role !== undefined ? { role: updates.role } : {}),
     ...(updates.accountStatus !== undefined ? { accountStatus: updates.accountStatus } : {}),
     ...(updates.userCategory !== undefined ? { userCategory: updates.userCategory } : {}),
+    ...(updates.password !== undefined ? { passwordHash: hashPassword(updates.password) } : {}),
     updatedAt: new Date().toISOString(),
   };
 

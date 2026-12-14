@@ -120,9 +120,11 @@ export type SheetUserPayload = {
   name: string;
   email: string;
   phone?: string | undefined;
+  applicationNumber?: string | undefined;
   organization?: string | undefined;
   designation?: string | undefined;
   role: string;
+  accountStatus?: string | undefined;
   createdAt?: string | undefined;
   updatedAt?: string | undefined;
 };
@@ -168,6 +170,8 @@ export type SheetSyncResult = {
 export type SheetsConnectionStatus = {
   configured: boolean;
   connected: boolean;
+  webhookConfigured?: boolean | undefined;
+  webhookReachable?: boolean | undefined;
   spreadsheetIdMasked: string | null;
   missingTabs: SheetTabName[];
   existingTabs: string[];
@@ -715,15 +719,34 @@ export async function deleteRecord(
 /** Performs a real read check against the configured Google Sheet (never fakes success) */
 export async function testSheetsConnection(): Promise<SheetsConnectionStatus> {
   const cfg = getSheetsConfig();
+  const webhookUrl = process.env["GOOGLE_SHEETS_WEBHOOK_URL"]?.trim();
+  const webhookSecret = process.env["GOOGLE_SHEETS_WEBHOOK_SECRET"]?.trim();
+  const webhookConfigured = Boolean(webhookUrl && webhookSecret);
+  let webhookReachable = false;
+
+  if (webhookUrl) {
+    try {
+      const res = await fetch(webhookUrl, { method: "GET" });
+      webhookReachable = res.ok;
+    } catch {
+      webhookReachable = false;
+    }
+  }
+
   if (!cfg) {
     return {
       configured: false,
       connected: false,
-      spreadsheetIdMasked: null,
+      webhookConfigured,
+      webhookReachable,
+      spreadsheetIdMasked: process.env["GOOGLE_SHEETS_SPREADSHEET_ID"]?.trim()
+        ? `${process.env["GOOGLE_SHEETS_SPREADSHEET_ID"]!.slice(0, 6)}…`
+        : null,
       missingTabs: Object.keys(SHEET_SCHEMA) as SheetTabName[],
       existingTabs: [],
-      error:
-        "Missing GOOGLE_SHEETS_SPREADSHEET_ID, GOOGLE_SERVICE_ACCOUNT_EMAIL, or GOOGLE_PRIVATE_KEY.",
+      error: webhookConfigured
+        ? "Service account credentials omitted; using Apps Script Web App webhook mode."
+        : "Missing GOOGLE_SHEETS_SPREADSHEET_ID, GOOGLE_SERVICE_ACCOUNT_EMAIL, or GOOGLE_PRIVATE_KEY.",
     };
   }
 
@@ -741,6 +764,8 @@ export async function testSheetsConnection(): Promise<SheetsConnectionStatus> {
     return {
       configured: true,
       connected: true,
+      webhookConfigured,
+      webhookReachable,
       spreadsheetIdMasked: masked,
       missingTabs,
       existingTabs,
@@ -749,6 +774,8 @@ export async function testSheetsConnection(): Promise<SheetsConnectionStatus> {
     return {
       configured: true,
       connected: false,
+      webhookConfigured,
+      webhookReachable,
       spreadsheetIdMasked: masked,
       missingTabs: Object.keys(SHEET_SCHEMA) as SheetTabName[],
       existingTabs: [],
@@ -768,9 +795,11 @@ export async function syncUserToGoogleSheets(
     name: user.name,
     email: user.email,
     phone: user.phone,
+    applicationNumber: user.applicationNumber,
     organization: user.organization,
     designation: user.designation,
     role: user.role,
+    accountStatus: user.accountStatus || "active",
     createdAt: user.createdAt,
   };
   if (webhookUrl && !isSheetsConfigured()) {
@@ -1082,6 +1111,252 @@ export async function syncTranscriptToGoogleSheets(
       synced: false,
       provider: "sheets-api",
       reason: err instanceof Error ? err.message : "Google Sheets API sync failed",
+    };
+  }
+}
+
+export async function syncSubmissionToGoogleSheets(
+  action: "insert" | "update",
+  sub: {
+    submissionId: string;
+    studentId: string;
+    studentName: string;
+    studentEmail: string;
+    studentPhone: string;
+    applicationNumber: string;
+    videoId: string;
+    fileName: string;
+    uploadTimestamp: string;
+    durationSec: number;
+    fileSizeBytes: number;
+    storagePath: string;
+    cmsUrl: string;
+    cmsEntryId?: string | undefined;
+    reviewStatus: string;
+    reviewerId?: string | undefined;
+    reviewDate?: string | undefined;
+    comments?: string | undefined;
+    rejectionReason?: string | undefined;
+    resubmissionCount: number;
+  },
+): Promise<SheetSyncResult> {
+  const row = {
+    submission_id: sub.submissionId,
+    student_id: sub.studentId,
+    student_name: sub.studentName,
+    student_email: sub.studentEmail,
+    student_phone: sub.studentPhone,
+    application_number: sub.applicationNumber,
+    video_id: sub.videoId,
+    file_name: sub.fileName,
+    upload_timestamp: sub.uploadTimestamp,
+    duration_seconds: sub.durationSec,
+    file_size_bytes: sub.fileSizeBytes,
+    storage_path: sub.storagePath,
+    cms_url: sub.cmsUrl,
+    cms_entry_id: sub.cmsEntryId || "",
+    review_status: sub.reviewStatus,
+    reviewer_id: sub.reviewerId || "",
+    review_date: sub.reviewDate || "",
+    comments: sub.comments || "",
+    rejection_reason: sub.rejectionReason || "",
+    resubmission_count: sub.resubmissionCount,
+  };
+
+  if (isSheetsConfigured()) {
+    try {
+      if (action === "insert") {
+        await insertRecord("Submissions", row, ["submission_id"]);
+      } else {
+        const updated = await updateRecord("Submissions", "submission_id", sub.submissionId, row);
+        if (!updated) await insertRecord("Submissions", row, ["submission_id"]);
+      }
+    } catch {
+      // Fallback to webhook below if configured
+    }
+  }
+  return syncEntityToWebhook("Submissions", action, row);
+}
+
+export async function syncReviewToGoogleSheets(review: {
+  reviewId: string;
+  submissionId: string;
+  videoId: string;
+  reviewerId: string;
+  reviewerName: string;
+  status: string;
+  comments: string;
+  rejectionReason: string;
+  createdAt: string;
+  updatedAt: string;
+}): Promise<SheetSyncResult> {
+  const row = {
+    review_id: review.reviewId,
+    submission_id: review.submissionId,
+    video_id: review.videoId,
+    reviewer_id: review.reviewerId,
+    reviewer_name: review.reviewerName,
+    status: review.status,
+    comments: review.comments,
+    rejection_reason: review.rejectionReason,
+    created_at: review.createdAt,
+    updated_at: review.updatedAt,
+  };
+  if (isSheetsConfigured()) {
+    try {
+      await insertRecord("Reviews", row, ["review_id"]);
+    } catch {
+      // ignore
+    }
+  }
+  return syncEntityToWebhook("Reviews", "insert", row);
+}
+
+export async function syncNotificationToGoogleSheets(notif: {
+  id: string;
+  recipientUserId?: string | undefined;
+  recipientEmail?: string | undefined;
+  eventType: string;
+  title: string;
+  message: string;
+  submissionId?: string | undefined;
+  cmsUrl?: string | undefined;
+  emailStatus?: string | undefined;
+  createdAt: string;
+}): Promise<SheetSyncResult> {
+  const row = {
+    notification_id: notif.id,
+    user_id: notif.recipientUserId || "",
+    email: notif.recipientEmail || "",
+    event_type: notif.eventType,
+    subject: notif.title,
+    message: notif.message,
+    submission_id: notif.submissionId || "",
+    cms_url: notif.cmsUrl || "",
+    status: notif.emailStatus || "logged",
+    created_at: notif.createdAt,
+  };
+  if (isSheetsConfigured()) {
+    try {
+      await insertRecord("Notifications", row, ["notification_id"]);
+    } catch {
+      // ignore
+    }
+  }
+  return syncEntityToWebhook("Notifications", "insert", row);
+}
+
+export async function syncAuditLogToGoogleSheets(log: {
+  id: string;
+  userId: string;
+  action: string;
+  entityType: string;
+  entityId: string;
+  timestamp: string;
+  userName: string;
+  userEmail: string;
+  result: string;
+  ipAddress: string;
+  details: string;
+}): Promise<SheetSyncResult> {
+  const row = {
+    log_id: log.id,
+    user_id: log.userId,
+    action: log.action,
+    entity_type: log.entityType,
+    entity_id: log.entityId,
+    timestamp: log.timestamp,
+    actor_name: log.userName,
+    actor_email: log.userEmail,
+    result: log.result,
+    ip_address: log.ipAddress,
+    details: log.details,
+  };
+  if (isSheetsConfigured()) {
+    try {
+      await insertRecord("ActivityLogs", row, ["log_id"]);
+    } catch {
+      // ignore
+    }
+  }
+  return syncEntityToWebhook("ActivityLogs", "insert", row);
+}
+
+export async function syncDailyReportToGoogleSheets(report: {
+  id: string;
+  reportDate: string;
+  generatedAt: string;
+  triggeredBy: string;
+  emailDeliveryStatus: string;
+  submissionMetrics: Record<string, unknown>;
+  reviewMetrics: Record<string, unknown>;
+  cmsMetrics: Record<string, unknown>;
+}): Promise<SheetSyncResult> {
+  const webhookUrl = process.env["GOOGLE_SHEETS_WEBHOOK_URL"];
+  if (!webhookUrl) return { synced: false, reason: "Webhook not configured" };
+  return postWebhook({
+    entity: "DailyReports",
+    action: "insert",
+    record: {
+      report_id: report.id,
+      report_date: report.reportDate,
+      generated_at: report.generatedAt,
+      triggered_by: report.triggeredBy,
+      email_status: report.emailDeliveryStatus,
+      total_submitted: report.submissionMetrics["totalSubmitted"],
+      today_submitted: report.submissionMetrics["todaySubmitted"],
+      approved: report.submissionMetrics["approved"],
+      rejected: report.submissionMetrics["rejected"],
+      pending: report.submissionMetrics["pending"],
+      in_progress: report.submissionMetrics["inProgress"],
+      resubmission_requests: report.submissionMetrics["resubmissionRequests"],
+      completed_reviews: report.reviewMetrics["completedReviews"],
+      avg_review_time_sec: report.reviewMetrics["averageReviewTimeSec"],
+      cms_upload_success: report.cmsMetrics["cmsUploadSuccess"],
+      cms_upload_failure: report.cmsMetrics["cmsUploadFailure"],
+      cms_links_generated: report.cmsMetrics["cmsLinksGenerated"],
+    },
+  });
+}
+
+export async function querySheetsViaAppsScript(
+  entity: string,
+  filters?: Record<string, string>,
+): Promise<{ ok: boolean; records: Record<string, string>[]; error?: string }> {
+  const webhookUrl = process.env["GOOGLE_SHEETS_WEBHOOK_URL"]?.trim();
+  const secret = process.env["GOOGLE_SHEETS_WEBHOOK_SECRET"]?.trim();
+  if (!webhookUrl || !secret) {
+    return { ok: false, records: [], error: "Apps Script webhook URL or secret not configured." };
+  }
+  try {
+    const res = await fetch(webhookUrl, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        apiSecret: secret,
+        entity,
+        action: "list",
+        ...(filters ? { filters } : {}),
+      }),
+    });
+    if (!res.ok) {
+      return { ok: false, records: [], error: `Apps Script returned HTTP ${res.status}` };
+    }
+    const data = (await res.json()) as {
+      synced?: boolean;
+      records?: Record<string, string>[];
+      error?: string;
+    };
+    return {
+      ok: Boolean(data.synced),
+      records: Array.isArray(data.records) ? data.records : [],
+      ...(data.error ? { error: data.error } : {}),
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      records: [],
+      error: err instanceof Error ? err.message : "Apps Script query failed.",
     };
   }
 }

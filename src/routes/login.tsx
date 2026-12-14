@@ -1,14 +1,13 @@
-import { createFileRoute } from "@tanstack/react-router";
-import { AuthForm } from "@/components/auth-form";
+import { Navigate, createFileRoute } from "@tanstack/react-router";
 
 export const Route = createFileRoute("/login")({
   head: () => ({
     meta: [
-      { title: "Log in — LoomClone" },
-      { name: "description", content: "Log in to your LoomClone workspace." },
-      { property: "og:title", content: "Log in — LoomClone" },
-      { property: "og:description", content: "Log in to your LoomClone workspace." },
+      { title: "Student Login — TRUSTGRID" },
+      { name: "description", content: "Sign in to your TRUSTGRID Student Portal." },
+      { property: "og:title", content: "Student Login — TRUSTGRID" },
+      { property: "og:description", content: "Sign in to your TRUSTGRID Student Portal." },
     ],
   }),
-  component: () => <AuthForm mode="login" />,
+  component: () => <Navigate to="/student/login" />,
 });

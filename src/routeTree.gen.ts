@@ -10,40 +10,43 @@
 
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
-import { Route as ShellRouteImport } from './routes/_shell'
+import { Route as AdminRouteImport } from './routes/admin'
 import { Route as ForgotPasswordRouteImport } from './routes/forgot-password'
 import { Route as LoginRouteImport } from './routes/login'
 import { Route as SignupRouteImport } from './routes/signup'
-import { Route as ShellDashboardRouteImport } from './routes/_shell.dashboard'
-import { Route as ShellEditorRouteImport } from './routes/_shell.editor'
-import { Route as ShellEnterpriseRouteImport } from './routes/_shell.enterprise'
-import { Route as ShellFavoritesRouteImport } from './routes/_shell.favorites'
-import { Route as ShellGenerateRouteImport } from './routes/_shell.generate'
-import { Route as ShellMergeRouteImport } from './routes/_shell.merge'
-import { Route as ShellNotificationsRouteImport } from './routes/_shell.notifications'
-import { Route as ShellOrganizeRouteImport } from './routes/_shell.organize'
-import { Route as ShellPortalRouteImport } from './routes/_shell.portal'
-import { Route as ShellRecordRouteImport } from './routes/_shell.record'
-import { Route as ShellSettingsRouteImport } from './routes/_shell.settings'
-import { Route as ShellSharedRouteImport } from './routes/_shell.shared'
-import { Route as ShellAdminAuditLogsRouteImport } from './routes/_shell.admin.audit-logs'
-import { Route as ShellAdminJobsRouteImport } from './routes/_shell.admin.jobs'
-import { Route as ShellAdminModerationRouteImport } from './routes/_shell.admin.moderation'
-import { Route as ShellAdminRolesRouteImport } from './routes/_shell.admin.roles'
-import { Route as ShellAdminUsersRouteImport } from './routes/_shell.admin.users'
-import { Route as ShellAdminVideosRouteImport } from './routes/_shell.admin.videos'
-import { Route as ShellVideosIndexRouteImport } from './routes/_shell.videos.index'
-import { Route as ShellVideosVideoIdRouteImport } from './routes/_shell.videos.$videoId'
-import { Route as ShellAssignmentsAssignmentIdRecordRouteImport } from './routes/_shell.assignments.$assignmentId.record'
-import { Route as ShellVideosVideoIdEditRouteImport } from './routes/_shell.videos.$videoId.edit'
+import { Route as StudentRouteImport } from './routes/student'
+import { Route as AdminIndexRouteImport } from './routes/admin.index'
+import { Route as AdminAnalyticsRouteImport } from './routes/admin.analytics'
+import { Route as AdminAuditLogsRouteImport } from './routes/admin.audit-logs'
+import { Route as AdminCmsRouteImport } from './routes/admin.cms'
+import { Route as AdminDashboardRouteImport } from './routes/admin.dashboard'
+import { Route as AdminLoginRouteImport } from './routes/admin.login'
+import { Route as AdminNotificationsRouteImport } from './routes/admin.notifications'
+import { Route as AdminReportsRouteImport } from './routes/admin.reports'
+import { Route as AdminUsersRouteImport } from './routes/admin.users'
+import { Route as StudentIndexRouteImport } from './routes/student.index'
+import { Route as StudentDashboardRouteImport } from './routes/student.dashboard'
+import { Route as StudentLoginRouteImport } from './routes/student.login'
+import { Route as StudentNotificationsRouteImport } from './routes/student.notifications'
+import { Route as StudentProfileRouteImport } from './routes/student.profile'
+import { Route as StudentRecordRouteImport } from './routes/student.record'
+import { Route as StudentSignupRouteImport } from './routes/student.signup'
+import { Route as StudentUploadRouteImport } from './routes/student.upload'
+import { Route as VideosVideoIdRouteImport } from './routes/videos.$videoId'
+import { Route as AdminReviewsIndexRouteImport } from './routes/admin.reviews.index'
+import { Route as AdminReviewsSubmissionIdRouteImport } from './routes/admin.reviews.$submissionId'
+import { Route as StudentSubmissionsIndexRouteImport } from './routes/student.submissions.index'
+import { Route as StudentSubmissionsSubmissionIdRouteImport } from './routes/student.submissions.$submissionId'
+import { Route as StudentAssignmentsAssignmentIdRecordRouteImport } from './routes/student.assignments.$assignmentId.record'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
   path: '/',
   getParentRoute: () => rootRouteImport,
 } as any)
-const ShellRoute = ShellRouteImport.update({
-  id: '/_shell',
+const AdminRoute = AdminRouteImport.update({
+  id: '/admin',
+  path: '/admin',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ForgotPasswordRoute = ForgotPasswordRouteImport.update({
@@ -61,298 +64,324 @@ const SignupRoute = SignupRouteImport.update({
   path: '/signup',
   getParentRoute: () => rootRouteImport,
 } as any)
-const ShellDashboardRoute = ShellDashboardRouteImport.update({
+const StudentRoute = StudentRouteImport.update({
+  id: '/student',
+  path: '/student',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const AdminIndexRoute = AdminIndexRouteImport.update({
+  id: '/',
+  path: '/',
+  getParentRoute: () => AdminRoute,
+} as any)
+const AdminAnalyticsRoute = AdminAnalyticsRouteImport.update({
+  id: '/analytics',
+  path: '/analytics',
+  getParentRoute: () => AdminRoute,
+} as any)
+const AdminAuditLogsRoute = AdminAuditLogsRouteImport.update({
+  id: '/audit-logs',
+  path: '/audit-logs',
+  getParentRoute: () => AdminRoute,
+} as any)
+const AdminCmsRoute = AdminCmsRouteImport.update({
+  id: '/cms',
+  path: '/cms',
+  getParentRoute: () => AdminRoute,
+} as any)
+const AdminDashboardRoute = AdminDashboardRouteImport.update({
   id: '/dashboard',
   path: '/dashboard',
-  getParentRoute: () => ShellRoute,
+  getParentRoute: () => AdminRoute,
 } as any)
-const ShellEditorRoute = ShellEditorRouteImport.update({
-  id: '/editor',
-  path: '/editor',
-  getParentRoute: () => ShellRoute,
+const AdminLoginRoute = AdminLoginRouteImport.update({
+  id: '/login',
+  path: '/login',
+  getParentRoute: () => AdminRoute,
 } as any)
-const ShellEnterpriseRoute = ShellEnterpriseRouteImport.update({
-  id: '/enterprise',
-  path: '/enterprise',
-  getParentRoute: () => ShellRoute,
-} as any)
-const ShellFavoritesRoute = ShellFavoritesRouteImport.update({
-  id: '/favorites',
-  path: '/favorites',
-  getParentRoute: () => ShellRoute,
-} as any)
-const ShellGenerateRoute = ShellGenerateRouteImport.update({
-  id: '/generate',
-  path: '/generate',
-  getParentRoute: () => ShellRoute,
-} as any)
-const ShellMergeRoute = ShellMergeRouteImport.update({
-  id: '/merge',
-  path: '/merge',
-  getParentRoute: () => ShellRoute,
-} as any)
-const ShellNotificationsRoute = ShellNotificationsRouteImport.update({
+const AdminNotificationsRoute = AdminNotificationsRouteImport.update({
   id: '/notifications',
   path: '/notifications',
-  getParentRoute: () => ShellRoute,
+  getParentRoute: () => AdminRoute,
 } as any)
-const ShellOrganizeRoute = ShellOrganizeRouteImport.update({
-  id: '/organize',
-  path: '/organize',
-  getParentRoute: () => ShellRoute,
+const AdminReportsRoute = AdminReportsRouteImport.update({
+  id: '/reports',
+  path: '/reports',
+  getParentRoute: () => AdminRoute,
 } as any)
-const ShellPortalRoute = ShellPortalRouteImport.update({
-  id: '/portal',
-  path: '/portal',
-  getParentRoute: () => ShellRoute,
+const AdminUsersRoute = AdminUsersRouteImport.update({
+  id: '/users',
+  path: '/users',
+  getParentRoute: () => AdminRoute,
 } as any)
-const ShellRecordRoute = ShellRecordRouteImport.update({
+const StudentIndexRoute = StudentIndexRouteImport.update({
+  id: '/',
+  path: '/',
+  getParentRoute: () => StudentRoute,
+} as any)
+const StudentDashboardRoute = StudentDashboardRouteImport.update({
+  id: '/dashboard',
+  path: '/dashboard',
+  getParentRoute: () => StudentRoute,
+} as any)
+const StudentLoginRoute = StudentLoginRouteImport.update({
+  id: '/login',
+  path: '/login',
+  getParentRoute: () => StudentRoute,
+} as any)
+const StudentNotificationsRoute = StudentNotificationsRouteImport.update({
+  id: '/notifications',
+  path: '/notifications',
+  getParentRoute: () => StudentRoute,
+} as any)
+const StudentProfileRoute = StudentProfileRouteImport.update({
+  id: '/profile',
+  path: '/profile',
+  getParentRoute: () => StudentRoute,
+} as any)
+const StudentRecordRoute = StudentRecordRouteImport.update({
   id: '/record',
   path: '/record',
-  getParentRoute: () => ShellRoute,
+  getParentRoute: () => StudentRoute,
 } as any)
-const ShellSettingsRoute = ShellSettingsRouteImport.update({
-  id: '/settings',
-  path: '/settings',
-  getParentRoute: () => ShellRoute,
+const StudentSignupRoute = StudentSignupRouteImport.update({
+  id: '/signup',
+  path: '/signup',
+  getParentRoute: () => StudentRoute,
 } as any)
-const ShellSharedRoute = ShellSharedRouteImport.update({
-  id: '/shared',
-  path: '/shared',
-  getParentRoute: () => ShellRoute,
+const StudentUploadRoute = StudentUploadRouteImport.update({
+  id: '/upload',
+  path: '/upload',
+  getParentRoute: () => StudentRoute,
 } as any)
-const ShellAdminAuditLogsRoute = ShellAdminAuditLogsRouteImport.update({
-  id: '/admin/audit-logs',
-  path: '/admin/audit-logs',
-  getParentRoute: () => ShellRoute,
-} as any)
-const ShellAdminJobsRoute = ShellAdminJobsRouteImport.update({
-  id: '/admin/jobs',
-  path: '/admin/jobs',
-  getParentRoute: () => ShellRoute,
-} as any)
-const ShellAdminModerationRoute = ShellAdminModerationRouteImport.update({
-  id: '/admin/moderation',
-  path: '/admin/moderation',
-  getParentRoute: () => ShellRoute,
-} as any)
-const ShellAdminRolesRoute = ShellAdminRolesRouteImport.update({
-  id: '/admin/roles',
-  path: '/admin/roles',
-  getParentRoute: () => ShellRoute,
-} as any)
-const ShellAdminUsersRoute = ShellAdminUsersRouteImport.update({
-  id: '/admin/users',
-  path: '/admin/users',
-  getParentRoute: () => ShellRoute,
-} as any)
-const ShellAdminVideosRoute = ShellAdminVideosRouteImport.update({
-  id: '/admin/videos',
-  path: '/admin/videos',
-  getParentRoute: () => ShellRoute,
-} as any)
-const ShellVideosIndexRoute = ShellVideosIndexRouteImport.update({
-  id: '/videos/',
-  path: '/videos/',
-  getParentRoute: () => ShellRoute,
-} as any)
-const ShellVideosVideoIdRoute = ShellVideosVideoIdRouteImport.update({
+const VideosVideoIdRoute = VideosVideoIdRouteImport.update({
   id: '/videos/$videoId',
   path: '/videos/$videoId',
-  getParentRoute: () => ShellRoute,
+  getParentRoute: () => rootRouteImport,
 } as any)
-const ShellAssignmentsAssignmentIdRecordRoute =
-  ShellAssignmentsAssignmentIdRecordRouteImport.update({
+const AdminReviewsIndexRoute = AdminReviewsIndexRouteImport.update({
+  id: '/reviews/',
+  path: '/reviews/',
+  getParentRoute: () => AdminRoute,
+} as any)
+const AdminReviewsSubmissionIdRoute =
+  AdminReviewsSubmissionIdRouteImport.update({
+    id: '/reviews/$submissionId',
+    path: '/reviews/$submissionId',
+    getParentRoute: () => AdminRoute,
+  } as any)
+const StudentSubmissionsIndexRoute = StudentSubmissionsIndexRouteImport.update({
+  id: '/submissions/',
+  path: '/submissions/',
+  getParentRoute: () => StudentRoute,
+} as any)
+const StudentSubmissionsSubmissionIdRoute =
+  StudentSubmissionsSubmissionIdRouteImport.update({
+    id: '/submissions/$submissionId',
+    path: '/submissions/$submissionId',
+    getParentRoute: () => StudentRoute,
+  } as any)
+const StudentAssignmentsAssignmentIdRecordRoute =
+  StudentAssignmentsAssignmentIdRecordRouteImport.update({
     id: '/assignments/$assignmentId/record',
     path: '/assignments/$assignmentId/record',
-    getParentRoute: () => ShellRoute,
+    getParentRoute: () => StudentRoute,
   } as any)
-const ShellVideosVideoIdEditRoute = ShellVideosVideoIdEditRouteImport.update({
-  id: '/edit',
-  path: '/edit',
-  getParentRoute: () => ShellVideosVideoIdRoute,
-} as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
+  '/admin': typeof AdminRouteWithChildren
   '/forgot-password': typeof ForgotPasswordRoute
   '/login': typeof LoginRoute
   '/signup': typeof SignupRoute
-  '/dashboard': typeof ShellDashboardRoute
-  '/editor': typeof ShellEditorRoute
-  '/enterprise': typeof ShellEnterpriseRoute
-  '/favorites': typeof ShellFavoritesRoute
-  '/generate': typeof ShellGenerateRoute
-  '/merge': typeof ShellMergeRoute
-  '/notifications': typeof ShellNotificationsRoute
-  '/organize': typeof ShellOrganizeRoute
-  '/portal': typeof ShellPortalRoute
-  '/record': typeof ShellRecordRoute
-  '/settings': typeof ShellSettingsRoute
-  '/shared': typeof ShellSharedRoute
-  '/admin/audit-logs': typeof ShellAdminAuditLogsRoute
-  '/admin/jobs': typeof ShellAdminJobsRoute
-  '/admin/moderation': typeof ShellAdminModerationRoute
-  '/admin/roles': typeof ShellAdminRolesRoute
-  '/admin/users': typeof ShellAdminUsersRoute
-  '/admin/videos': typeof ShellAdminVideosRoute
-  '/videos/$videoId': typeof ShellVideosVideoIdRouteWithChildren
-  '/videos/': typeof ShellVideosIndexRoute
-  '/assignments/$assignmentId/record': typeof ShellAssignmentsAssignmentIdRecordRoute
-  '/videos/$videoId/edit': typeof ShellVideosVideoIdEditRoute
+  '/student': typeof StudentRouteWithChildren
+  '/admin/analytics': typeof AdminAnalyticsRoute
+  '/admin/audit-logs': typeof AdminAuditLogsRoute
+  '/admin/cms': typeof AdminCmsRoute
+  '/admin/dashboard': typeof AdminDashboardRoute
+  '/admin/login': typeof AdminLoginRoute
+  '/admin/notifications': typeof AdminNotificationsRoute
+  '/admin/reports': typeof AdminReportsRoute
+  '/admin/users': typeof AdminUsersRoute
+  '/student/dashboard': typeof StudentDashboardRoute
+  '/student/login': typeof StudentLoginRoute
+  '/student/notifications': typeof StudentNotificationsRoute
+  '/student/profile': typeof StudentProfileRoute
+  '/student/record': typeof StudentRecordRoute
+  '/student/signup': typeof StudentSignupRoute
+  '/student/upload': typeof StudentUploadRoute
+  '/videos/$videoId': typeof VideosVideoIdRoute
+  '/admin/': typeof AdminIndexRoute
+  '/student/': typeof StudentIndexRoute
+  '/admin/reviews/$submissionId': typeof AdminReviewsSubmissionIdRoute
+  '/student/submissions/$submissionId': typeof StudentSubmissionsSubmissionIdRoute
+  '/admin/reviews/': typeof AdminReviewsIndexRoute
+  '/student/submissions/': typeof StudentSubmissionsIndexRoute
+  '/student/assignments/$assignmentId/record': typeof StudentAssignmentsAssignmentIdRecordRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/forgot-password': typeof ForgotPasswordRoute
   '/login': typeof LoginRoute
   '/signup': typeof SignupRoute
-  '/dashboard': typeof ShellDashboardRoute
-  '/editor': typeof ShellEditorRoute
-  '/enterprise': typeof ShellEnterpriseRoute
-  '/favorites': typeof ShellFavoritesRoute
-  '/generate': typeof ShellGenerateRoute
-  '/merge': typeof ShellMergeRoute
-  '/notifications': typeof ShellNotificationsRoute
-  '/organize': typeof ShellOrganizeRoute
-  '/portal': typeof ShellPortalRoute
-  '/record': typeof ShellRecordRoute
-  '/settings': typeof ShellSettingsRoute
-  '/shared': typeof ShellSharedRoute
-  '/admin/audit-logs': typeof ShellAdminAuditLogsRoute
-  '/admin/jobs': typeof ShellAdminJobsRoute
-  '/admin/moderation': typeof ShellAdminModerationRoute
-  '/admin/roles': typeof ShellAdminRolesRoute
-  '/admin/users': typeof ShellAdminUsersRoute
-  '/admin/videos': typeof ShellAdminVideosRoute
-  '/videos/$videoId': typeof ShellVideosVideoIdRouteWithChildren
-  '/videos': typeof ShellVideosIndexRoute
-  '/assignments/$assignmentId/record': typeof ShellAssignmentsAssignmentIdRecordRoute
-  '/videos/$videoId/edit': typeof ShellVideosVideoIdEditRoute
+  '/admin/analytics': typeof AdminAnalyticsRoute
+  '/admin/audit-logs': typeof AdminAuditLogsRoute
+  '/admin/cms': typeof AdminCmsRoute
+  '/admin/dashboard': typeof AdminDashboardRoute
+  '/admin/login': typeof AdminLoginRoute
+  '/admin/notifications': typeof AdminNotificationsRoute
+  '/admin/reports': typeof AdminReportsRoute
+  '/admin/users': typeof AdminUsersRoute
+  '/student/dashboard': typeof StudentDashboardRoute
+  '/student/login': typeof StudentLoginRoute
+  '/student/notifications': typeof StudentNotificationsRoute
+  '/student/profile': typeof StudentProfileRoute
+  '/student/record': typeof StudentRecordRoute
+  '/student/signup': typeof StudentSignupRoute
+  '/student/upload': typeof StudentUploadRoute
+  '/videos/$videoId': typeof VideosVideoIdRoute
+  '/admin': typeof AdminIndexRoute
+  '/student': typeof StudentIndexRoute
+  '/admin/reviews/$submissionId': typeof AdminReviewsSubmissionIdRoute
+  '/student/submissions/$submissionId': typeof StudentSubmissionsSubmissionIdRoute
+  '/admin/reviews': typeof AdminReviewsIndexRoute
+  '/student/submissions': typeof StudentSubmissionsIndexRoute
+  '/student/assignments/$assignmentId/record': typeof StudentAssignmentsAssignmentIdRecordRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
-  '/_shell': typeof ShellRouteWithChildren
+  '/admin': typeof AdminRouteWithChildren
   '/forgot-password': typeof ForgotPasswordRoute
   '/login': typeof LoginRoute
   '/signup': typeof SignupRoute
-  '/_shell/dashboard': typeof ShellDashboardRoute
-  '/_shell/editor': typeof ShellEditorRoute
-  '/_shell/enterprise': typeof ShellEnterpriseRoute
-  '/_shell/favorites': typeof ShellFavoritesRoute
-  '/_shell/generate': typeof ShellGenerateRoute
-  '/_shell/merge': typeof ShellMergeRoute
-  '/_shell/notifications': typeof ShellNotificationsRoute
-  '/_shell/organize': typeof ShellOrganizeRoute
-  '/_shell/portal': typeof ShellPortalRoute
-  '/_shell/record': typeof ShellRecordRoute
-  '/_shell/settings': typeof ShellSettingsRoute
-  '/_shell/shared': typeof ShellSharedRoute
-  '/_shell/admin/audit-logs': typeof ShellAdminAuditLogsRoute
-  '/_shell/admin/jobs': typeof ShellAdminJobsRoute
-  '/_shell/admin/moderation': typeof ShellAdminModerationRoute
-  '/_shell/admin/roles': typeof ShellAdminRolesRoute
-  '/_shell/admin/users': typeof ShellAdminUsersRoute
-  '/_shell/admin/videos': typeof ShellAdminVideosRoute
-  '/_shell/videos/$videoId': typeof ShellVideosVideoIdRouteWithChildren
-  '/_shell/videos/': typeof ShellVideosIndexRoute
-  '/_shell/assignments/$assignmentId/record': typeof ShellAssignmentsAssignmentIdRecordRoute
-  '/_shell/videos/$videoId/edit': typeof ShellVideosVideoIdEditRoute
+  '/student': typeof StudentRouteWithChildren
+  '/admin/analytics': typeof AdminAnalyticsRoute
+  '/admin/audit-logs': typeof AdminAuditLogsRoute
+  '/admin/cms': typeof AdminCmsRoute
+  '/admin/dashboard': typeof AdminDashboardRoute
+  '/admin/login': typeof AdminLoginRoute
+  '/admin/notifications': typeof AdminNotificationsRoute
+  '/admin/reports': typeof AdminReportsRoute
+  '/admin/users': typeof AdminUsersRoute
+  '/student/dashboard': typeof StudentDashboardRoute
+  '/student/login': typeof StudentLoginRoute
+  '/student/notifications': typeof StudentNotificationsRoute
+  '/student/profile': typeof StudentProfileRoute
+  '/student/record': typeof StudentRecordRoute
+  '/student/signup': typeof StudentSignupRoute
+  '/student/upload': typeof StudentUploadRoute
+  '/videos/$videoId': typeof VideosVideoIdRoute
+  '/admin/': typeof AdminIndexRoute
+  '/student/': typeof StudentIndexRoute
+  '/admin/reviews/$submissionId': typeof AdminReviewsSubmissionIdRoute
+  '/student/submissions/$submissionId': typeof StudentSubmissionsSubmissionIdRoute
+  '/admin/reviews/': typeof AdminReviewsIndexRoute
+  '/student/submissions/': typeof StudentSubmissionsIndexRoute
+  '/student/assignments/$assignmentId/record': typeof StudentAssignmentsAssignmentIdRecordRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
   fullPaths:
     | '/'
+    | '/admin'
     | '/forgot-password'
     | '/login'
     | '/signup'
-    | '/dashboard'
-    | '/editor'
-    | '/enterprise'
-    | '/favorites'
-    | '/generate'
-    | '/merge'
-    | '/notifications'
-    | '/organize'
-    | '/portal'
-    | '/record'
-    | '/settings'
-    | '/shared'
+    | '/student'
+    | '/admin/analytics'
     | '/admin/audit-logs'
-    | '/admin/jobs'
-    | '/admin/moderation'
-    | '/admin/roles'
+    | '/admin/cms'
+    | '/admin/dashboard'
+    | '/admin/login'
+    | '/admin/notifications'
+    | '/admin/reports'
     | '/admin/users'
-    | '/admin/videos'
+    | '/student/dashboard'
+    | '/student/login'
+    | '/student/notifications'
+    | '/student/profile'
+    | '/student/record'
+    | '/student/signup'
+    | '/student/upload'
     | '/videos/$videoId'
-    | '/videos/'
-    | '/assignments/$assignmentId/record'
-    | '/videos/$videoId/edit'
+    | '/admin/'
+    | '/student/'
+    | '/admin/reviews/$submissionId'
+    | '/student/submissions/$submissionId'
+    | '/admin/reviews/'
+    | '/student/submissions/'
+    | '/student/assignments/$assignmentId/record'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
     | '/forgot-password'
     | '/login'
     | '/signup'
-    | '/dashboard'
-    | '/editor'
-    | '/enterprise'
-    | '/favorites'
-    | '/generate'
-    | '/merge'
-    | '/notifications'
-    | '/organize'
-    | '/portal'
-    | '/record'
-    | '/settings'
-    | '/shared'
+    | '/admin/analytics'
     | '/admin/audit-logs'
-    | '/admin/jobs'
-    | '/admin/moderation'
-    | '/admin/roles'
+    | '/admin/cms'
+    | '/admin/dashboard'
+    | '/admin/login'
+    | '/admin/notifications'
+    | '/admin/reports'
     | '/admin/users'
-    | '/admin/videos'
+    | '/student/dashboard'
+    | '/student/login'
+    | '/student/notifications'
+    | '/student/profile'
+    | '/student/record'
+    | '/student/signup'
+    | '/student/upload'
     | '/videos/$videoId'
-    | '/videos'
-    | '/assignments/$assignmentId/record'
-    | '/videos/$videoId/edit'
+    | '/admin'
+    | '/student'
+    | '/admin/reviews/$submissionId'
+    | '/student/submissions/$submissionId'
+    | '/admin/reviews'
+    | '/student/submissions'
+    | '/student/assignments/$assignmentId/record'
   id:
     | '__root__'
     | '/'
-    | '/_shell'
+    | '/admin'
     | '/forgot-password'
     | '/login'
     | '/signup'
-    | '/_shell/dashboard'
-    | '/_shell/editor'
-    | '/_shell/enterprise'
-    | '/_shell/favorites'
-    | '/_shell/generate'
-    | '/_shell/merge'
-    | '/_shell/notifications'
-    | '/_shell/organize'
-    | '/_shell/portal'
-    | '/_shell/record'
-    | '/_shell/settings'
-    | '/_shell/shared'
-    | '/_shell/admin/audit-logs'
-    | '/_shell/admin/jobs'
-    | '/_shell/admin/moderation'
-    | '/_shell/admin/roles'
-    | '/_shell/admin/users'
-    | '/_shell/admin/videos'
-    | '/_shell/videos/$videoId'
-    | '/_shell/videos/'
-    | '/_shell/assignments/$assignmentId/record'
-    | '/_shell/videos/$videoId/edit'
+    | '/student'
+    | '/admin/analytics'
+    | '/admin/audit-logs'
+    | '/admin/cms'
+    | '/admin/dashboard'
+    | '/admin/login'
+    | '/admin/notifications'
+    | '/admin/reports'
+    | '/admin/users'
+    | '/student/dashboard'
+    | '/student/login'
+    | '/student/notifications'
+    | '/student/profile'
+    | '/student/record'
+    | '/student/signup'
+    | '/student/upload'
+    | '/videos/$videoId'
+    | '/admin/'
+    | '/student/'
+    | '/admin/reviews/$submissionId'
+    | '/student/submissions/$submissionId'
+    | '/admin/reviews/'
+    | '/student/submissions/'
+    | '/student/assignments/$assignmentId/record'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
-  ShellRoute: typeof ShellRouteWithChildren
+  AdminRoute: typeof AdminRouteWithChildren
   ForgotPasswordRoute: typeof ForgotPasswordRoute
   LoginRoute: typeof LoginRoute
   SignupRoute: typeof SignupRoute
+  StudentRoute: typeof StudentRouteWithChildren
+  VideosVideoIdRoute: typeof VideosVideoIdRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -364,11 +393,11 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof IndexRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/_shell': {
-      id: '/_shell'
-      path: ''
-      fullPath: '/'
-      preLoaderRoute: typeof ShellRouteImport
+    '/admin': {
+      id: '/admin'
+      path: '/admin'
+      fullPath: '/admin'
+      preLoaderRoute: typeof AdminRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/forgot-password': {
@@ -392,231 +421,247 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof SignupRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/_shell/dashboard': {
-      id: '/_shell/dashboard'
-      path: '/dashboard'
-      fullPath: '/dashboard'
-      preLoaderRoute: typeof ShellDashboardRouteImport
-      parentRoute: typeof ShellRoute
+    '/student': {
+      id: '/student'
+      path: '/student'
+      fullPath: '/student'
+      preLoaderRoute: typeof StudentRouteImport
+      parentRoute: typeof rootRouteImport
     }
-    '/_shell/editor': {
-      id: '/_shell/editor'
-      path: '/editor'
-      fullPath: '/editor'
-      preLoaderRoute: typeof ShellEditorRouteImport
-      parentRoute: typeof ShellRoute
+    '/admin/': {
+      id: '/admin/'
+      path: '/'
+      fullPath: '/admin/'
+      preLoaderRoute: typeof AdminIndexRouteImport
+      parentRoute: typeof AdminRoute
     }
-    '/_shell/enterprise': {
-      id: '/_shell/enterprise'
-      path: '/enterprise'
-      fullPath: '/enterprise'
-      preLoaderRoute: typeof ShellEnterpriseRouteImport
-      parentRoute: typeof ShellRoute
+    '/admin/analytics': {
+      id: '/admin/analytics'
+      path: '/analytics'
+      fullPath: '/admin/analytics'
+      preLoaderRoute: typeof AdminAnalyticsRouteImport
+      parentRoute: typeof AdminRoute
     }
-    '/_shell/favorites': {
-      id: '/_shell/favorites'
-      path: '/favorites'
-      fullPath: '/favorites'
-      preLoaderRoute: typeof ShellFavoritesRouteImport
-      parentRoute: typeof ShellRoute
-    }
-    '/_shell/generate': {
-      id: '/_shell/generate'
-      path: '/generate'
-      fullPath: '/generate'
-      preLoaderRoute: typeof ShellGenerateRouteImport
-      parentRoute: typeof ShellRoute
-    }
-    '/_shell/merge': {
-      id: '/_shell/merge'
-      path: '/merge'
-      fullPath: '/merge'
-      preLoaderRoute: typeof ShellMergeRouteImport
-      parentRoute: typeof ShellRoute
-    }
-    '/_shell/notifications': {
-      id: '/_shell/notifications'
-      path: '/notifications'
-      fullPath: '/notifications'
-      preLoaderRoute: typeof ShellNotificationsRouteImport
-      parentRoute: typeof ShellRoute
-    }
-    '/_shell/organize': {
-      id: '/_shell/organize'
-      path: '/organize'
-      fullPath: '/organize'
-      preLoaderRoute: typeof ShellOrganizeRouteImport
-      parentRoute: typeof ShellRoute
-    }
-    '/_shell/portal': {
-      id: '/_shell/portal'
-      path: '/portal'
-      fullPath: '/portal'
-      preLoaderRoute: typeof ShellPortalRouteImport
-      parentRoute: typeof ShellRoute
-    }
-    '/_shell/record': {
-      id: '/_shell/record'
-      path: '/record'
-      fullPath: '/record'
-      preLoaderRoute: typeof ShellRecordRouteImport
-      parentRoute: typeof ShellRoute
-    }
-    '/_shell/settings': {
-      id: '/_shell/settings'
-      path: '/settings'
-      fullPath: '/settings'
-      preLoaderRoute: typeof ShellSettingsRouteImport
-      parentRoute: typeof ShellRoute
-    }
-    '/_shell/shared': {
-      id: '/_shell/shared'
-      path: '/shared'
-      fullPath: '/shared'
-      preLoaderRoute: typeof ShellSharedRouteImport
-      parentRoute: typeof ShellRoute
-    }
-    '/_shell/admin/audit-logs': {
-      id: '/_shell/admin/audit-logs'
-      path: '/admin/audit-logs'
+    '/admin/audit-logs': {
+      id: '/admin/audit-logs'
+      path: '/audit-logs'
       fullPath: '/admin/audit-logs'
-      preLoaderRoute: typeof ShellAdminAuditLogsRouteImport
-      parentRoute: typeof ShellRoute
+      preLoaderRoute: typeof AdminAuditLogsRouteImport
+      parentRoute: typeof AdminRoute
     }
-    '/_shell/admin/jobs': {
-      id: '/_shell/admin/jobs'
-      path: '/admin/jobs'
-      fullPath: '/admin/jobs'
-      preLoaderRoute: typeof ShellAdminJobsRouteImport
-      parentRoute: typeof ShellRoute
+    '/admin/cms': {
+      id: '/admin/cms'
+      path: '/cms'
+      fullPath: '/admin/cms'
+      preLoaderRoute: typeof AdminCmsRouteImport
+      parentRoute: typeof AdminRoute
     }
-    '/_shell/admin/moderation': {
-      id: '/_shell/admin/moderation'
-      path: '/admin/moderation'
-      fullPath: '/admin/moderation'
-      preLoaderRoute: typeof ShellAdminModerationRouteImport
-      parentRoute: typeof ShellRoute
+    '/admin/dashboard': {
+      id: '/admin/dashboard'
+      path: '/dashboard'
+      fullPath: '/admin/dashboard'
+      preLoaderRoute: typeof AdminDashboardRouteImport
+      parentRoute: typeof AdminRoute
     }
-    '/_shell/admin/roles': {
-      id: '/_shell/admin/roles'
-      path: '/admin/roles'
-      fullPath: '/admin/roles'
-      preLoaderRoute: typeof ShellAdminRolesRouteImport
-      parentRoute: typeof ShellRoute
+    '/admin/login': {
+      id: '/admin/login'
+      path: '/login'
+      fullPath: '/admin/login'
+      preLoaderRoute: typeof AdminLoginRouteImport
+      parentRoute: typeof AdminRoute
     }
-    '/_shell/admin/users': {
-      id: '/_shell/admin/users'
-      path: '/admin/users'
+    '/admin/notifications': {
+      id: '/admin/notifications'
+      path: '/notifications'
+      fullPath: '/admin/notifications'
+      preLoaderRoute: typeof AdminNotificationsRouteImport
+      parentRoute: typeof AdminRoute
+    }
+    '/admin/reports': {
+      id: '/admin/reports'
+      path: '/reports'
+      fullPath: '/admin/reports'
+      preLoaderRoute: typeof AdminReportsRouteImport
+      parentRoute: typeof AdminRoute
+    }
+    '/admin/users': {
+      id: '/admin/users'
+      path: '/users'
       fullPath: '/admin/users'
-      preLoaderRoute: typeof ShellAdminUsersRouteImport
-      parentRoute: typeof ShellRoute
+      preLoaderRoute: typeof AdminUsersRouteImport
+      parentRoute: typeof AdminRoute
     }
-    '/_shell/admin/videos': {
-      id: '/_shell/admin/videos'
-      path: '/admin/videos'
-      fullPath: '/admin/videos'
-      preLoaderRoute: typeof ShellAdminVideosRouteImport
-      parentRoute: typeof ShellRoute
+    '/student/': {
+      id: '/student/'
+      path: '/'
+      fullPath: '/student/'
+      preLoaderRoute: typeof StudentIndexRouteImport
+      parentRoute: typeof StudentRoute
     }
-    '/_shell/videos/': {
-      id: '/_shell/videos/'
-      path: '/videos'
-      fullPath: '/videos/'
-      preLoaderRoute: typeof ShellVideosIndexRouteImport
-      parentRoute: typeof ShellRoute
+    '/student/dashboard': {
+      id: '/student/dashboard'
+      path: '/dashboard'
+      fullPath: '/student/dashboard'
+      preLoaderRoute: typeof StudentDashboardRouteImport
+      parentRoute: typeof StudentRoute
     }
-    '/_shell/videos/$videoId': {
-      id: '/_shell/videos/$videoId'
+    '/student/login': {
+      id: '/student/login'
+      path: '/login'
+      fullPath: '/student/login'
+      preLoaderRoute: typeof StudentLoginRouteImport
+      parentRoute: typeof StudentRoute
+    }
+    '/student/notifications': {
+      id: '/student/notifications'
+      path: '/notifications'
+      fullPath: '/student/notifications'
+      preLoaderRoute: typeof StudentNotificationsRouteImport
+      parentRoute: typeof StudentRoute
+    }
+    '/student/profile': {
+      id: '/student/profile'
+      path: '/profile'
+      fullPath: '/student/profile'
+      preLoaderRoute: typeof StudentProfileRouteImport
+      parentRoute: typeof StudentRoute
+    }
+    '/student/record': {
+      id: '/student/record'
+      path: '/record'
+      fullPath: '/student/record'
+      preLoaderRoute: typeof StudentRecordRouteImport
+      parentRoute: typeof StudentRoute
+    }
+    '/student/signup': {
+      id: '/student/signup'
+      path: '/signup'
+      fullPath: '/student/signup'
+      preLoaderRoute: typeof StudentSignupRouteImport
+      parentRoute: typeof StudentRoute
+    }
+    '/student/upload': {
+      id: '/student/upload'
+      path: '/upload'
+      fullPath: '/student/upload'
+      preLoaderRoute: typeof StudentUploadRouteImport
+      parentRoute: typeof StudentRoute
+    }
+    '/videos/$videoId': {
+      id: '/videos/$videoId'
       path: '/videos/$videoId'
       fullPath: '/videos/$videoId'
-      preLoaderRoute: typeof ShellVideosVideoIdRouteImport
-      parentRoute: typeof ShellRoute
+      preLoaderRoute: typeof VideosVideoIdRouteImport
+      parentRoute: typeof rootRouteImport
     }
-    '/_shell/assignments/$assignmentId/record': {
-      id: '/_shell/assignments/$assignmentId/record'
+    '/admin/reviews/': {
+      id: '/admin/reviews/'
+      path: '/reviews'
+      fullPath: '/admin/reviews/'
+      preLoaderRoute: typeof AdminReviewsIndexRouteImport
+      parentRoute: typeof AdminRoute
+    }
+    '/admin/reviews/$submissionId': {
+      id: '/admin/reviews/$submissionId'
+      path: '/reviews/$submissionId'
+      fullPath: '/admin/reviews/$submissionId'
+      preLoaderRoute: typeof AdminReviewsSubmissionIdRouteImport
+      parentRoute: typeof AdminRoute
+    }
+    '/student/submissions/': {
+      id: '/student/submissions/'
+      path: '/submissions'
+      fullPath: '/student/submissions/'
+      preLoaderRoute: typeof StudentSubmissionsIndexRouteImport
+      parentRoute: typeof StudentRoute
+    }
+    '/student/submissions/$submissionId': {
+      id: '/student/submissions/$submissionId'
+      path: '/submissions/$submissionId'
+      fullPath: '/student/submissions/$submissionId'
+      preLoaderRoute: typeof StudentSubmissionsSubmissionIdRouteImport
+      parentRoute: typeof StudentRoute
+    }
+    '/student/assignments/$assignmentId/record': {
+      id: '/student/assignments/$assignmentId/record'
       path: '/assignments/$assignmentId/record'
-      fullPath: '/assignments/$assignmentId/record'
-      preLoaderRoute: typeof ShellAssignmentsAssignmentIdRecordRouteImport
-      parentRoute: typeof ShellRoute
-    }
-    '/_shell/videos/$videoId/edit': {
-      id: '/_shell/videos/$videoId/edit'
-      path: '/edit'
-      fullPath: '/videos/$videoId/edit'
-      preLoaderRoute: typeof ShellVideosVideoIdEditRouteImport
-      parentRoute: typeof ShellVideosVideoIdRoute
+      fullPath: '/student/assignments/$assignmentId/record'
+      preLoaderRoute: typeof StudentAssignmentsAssignmentIdRecordRouteImport
+      parentRoute: typeof StudentRoute
     }
   }
 }
 
-interface ShellVideosVideoIdRouteChildren {
-  ShellVideosVideoIdEditRoute: typeof ShellVideosVideoIdEditRoute
+interface AdminRouteChildren {
+  AdminAnalyticsRoute: typeof AdminAnalyticsRoute
+  AdminAuditLogsRoute: typeof AdminAuditLogsRoute
+  AdminCmsRoute: typeof AdminCmsRoute
+  AdminDashboardRoute: typeof AdminDashboardRoute
+  AdminLoginRoute: typeof AdminLoginRoute
+  AdminNotificationsRoute: typeof AdminNotificationsRoute
+  AdminReportsRoute: typeof AdminReportsRoute
+  AdminUsersRoute: typeof AdminUsersRoute
+  AdminIndexRoute: typeof AdminIndexRoute
+  AdminReviewsSubmissionIdRoute: typeof AdminReviewsSubmissionIdRoute
+  AdminReviewsIndexRoute: typeof AdminReviewsIndexRoute
 }
 
-const ShellVideosVideoIdRouteChildren: ShellVideosVideoIdRouteChildren = {
-  ShellVideosVideoIdEditRoute: ShellVideosVideoIdEditRoute,
+const AdminRouteChildren: AdminRouteChildren = {
+  AdminAnalyticsRoute: AdminAnalyticsRoute,
+  AdminAuditLogsRoute: AdminAuditLogsRoute,
+  AdminCmsRoute: AdminCmsRoute,
+  AdminDashboardRoute: AdminDashboardRoute,
+  AdminLoginRoute: AdminLoginRoute,
+  AdminNotificationsRoute: AdminNotificationsRoute,
+  AdminReportsRoute: AdminReportsRoute,
+  AdminUsersRoute: AdminUsersRoute,
+  AdminIndexRoute: AdminIndexRoute,
+  AdminReviewsSubmissionIdRoute: AdminReviewsSubmissionIdRoute,
+  AdminReviewsIndexRoute: AdminReviewsIndexRoute,
 }
 
-const ShellVideosVideoIdRouteWithChildren =
-  ShellVideosVideoIdRoute._addFileChildren(ShellVideosVideoIdRouteChildren)
+const AdminRouteWithChildren = AdminRoute._addFileChildren(AdminRouteChildren)
 
-interface ShellRouteChildren {
-  ShellDashboardRoute: typeof ShellDashboardRoute
-  ShellEditorRoute: typeof ShellEditorRoute
-  ShellEnterpriseRoute: typeof ShellEnterpriseRoute
-  ShellFavoritesRoute: typeof ShellFavoritesRoute
-  ShellGenerateRoute: typeof ShellGenerateRoute
-  ShellMergeRoute: typeof ShellMergeRoute
-  ShellNotificationsRoute: typeof ShellNotificationsRoute
-  ShellOrganizeRoute: typeof ShellOrganizeRoute
-  ShellPortalRoute: typeof ShellPortalRoute
-  ShellRecordRoute: typeof ShellRecordRoute
-  ShellSettingsRoute: typeof ShellSettingsRoute
-  ShellSharedRoute: typeof ShellSharedRoute
-  ShellAdminAuditLogsRoute: typeof ShellAdminAuditLogsRoute
-  ShellAdminJobsRoute: typeof ShellAdminJobsRoute
-  ShellAdminModerationRoute: typeof ShellAdminModerationRoute
-  ShellAdminRolesRoute: typeof ShellAdminRolesRoute
-  ShellAdminUsersRoute: typeof ShellAdminUsersRoute
-  ShellAdminVideosRoute: typeof ShellAdminVideosRoute
-  ShellVideosVideoIdRoute: typeof ShellVideosVideoIdRouteWithChildren
-  ShellVideosIndexRoute: typeof ShellVideosIndexRoute
-  ShellAssignmentsAssignmentIdRecordRoute: typeof ShellAssignmentsAssignmentIdRecordRoute
+interface StudentRouteChildren {
+  StudentDashboardRoute: typeof StudentDashboardRoute
+  StudentLoginRoute: typeof StudentLoginRoute
+  StudentNotificationsRoute: typeof StudentNotificationsRoute
+  StudentProfileRoute: typeof StudentProfileRoute
+  StudentRecordRoute: typeof StudentRecordRoute
+  StudentSignupRoute: typeof StudentSignupRoute
+  StudentUploadRoute: typeof StudentUploadRoute
+  StudentIndexRoute: typeof StudentIndexRoute
+  StudentSubmissionsSubmissionIdRoute: typeof StudentSubmissionsSubmissionIdRoute
+  StudentSubmissionsIndexRoute: typeof StudentSubmissionsIndexRoute
+  StudentAssignmentsAssignmentIdRecordRoute: typeof StudentAssignmentsAssignmentIdRecordRoute
 }
 
-const ShellRouteChildren: ShellRouteChildren = {
-  ShellDashboardRoute: ShellDashboardRoute,
-  ShellEditorRoute: ShellEditorRoute,
-  ShellEnterpriseRoute: ShellEnterpriseRoute,
-  ShellFavoritesRoute: ShellFavoritesRoute,
-  ShellGenerateRoute: ShellGenerateRoute,
-  ShellMergeRoute: ShellMergeRoute,
-  ShellNotificationsRoute: ShellNotificationsRoute,
-  ShellOrganizeRoute: ShellOrganizeRoute,
-  ShellPortalRoute: ShellPortalRoute,
-  ShellRecordRoute: ShellRecordRoute,
-  ShellSettingsRoute: ShellSettingsRoute,
-  ShellSharedRoute: ShellSharedRoute,
-  ShellAdminAuditLogsRoute: ShellAdminAuditLogsRoute,
-  ShellAdminJobsRoute: ShellAdminJobsRoute,
-  ShellAdminModerationRoute: ShellAdminModerationRoute,
-  ShellAdminRolesRoute: ShellAdminRolesRoute,
-  ShellAdminUsersRoute: ShellAdminUsersRoute,
-  ShellAdminVideosRoute: ShellAdminVideosRoute,
-  ShellVideosVideoIdRoute: ShellVideosVideoIdRouteWithChildren,
-  ShellVideosIndexRoute: ShellVideosIndexRoute,
-  ShellAssignmentsAssignmentIdRecordRoute:
-    ShellAssignmentsAssignmentIdRecordRoute,
+const StudentRouteChildren: StudentRouteChildren = {
+  StudentDashboardRoute: StudentDashboardRoute,
+  StudentLoginRoute: StudentLoginRoute,
+  StudentNotificationsRoute: StudentNotificationsRoute,
+  StudentProfileRoute: StudentProfileRoute,
+  StudentRecordRoute: StudentRecordRoute,
+  StudentSignupRoute: StudentSignupRoute,
+  StudentUploadRoute: StudentUploadRoute,
+  StudentIndexRoute: StudentIndexRoute,
+  StudentSubmissionsSubmissionIdRoute: StudentSubmissionsSubmissionIdRoute,
+  StudentSubmissionsIndexRoute: StudentSubmissionsIndexRoute,
+  StudentAssignmentsAssignmentIdRecordRoute:
+    StudentAssignmentsAssignmentIdRecordRoute,
 }
 
-const ShellRouteWithChildren = ShellRoute._addFileChildren(ShellRouteChildren)
+const StudentRouteWithChildren =
+  StudentRoute._addFileChildren(StudentRouteChildren)
 
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
-  ShellRoute: ShellRouteWithChildren,
+  AdminRoute: AdminRouteWithChildren,
   ForgotPasswordRoute: ForgotPasswordRoute,
   LoginRoute: LoginRoute,
   SignupRoute: SignupRoute,
+  StudentRoute: StudentRouteWithChildren,
+  VideosVideoIdRoute: VideosVideoIdRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

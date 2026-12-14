@@ -23,7 +23,7 @@ const ETHICAL_BODY_LANGUAGE_DISCLAIMER =
 
 export async function analyzePlayableVideoMotion(
   videoUrl: string,
-  maxSamples = 6
+  maxSamples = 6,
 ): Promise<MeasuredBodyLanguageMetrics> {
   if (typeof document === "undefined" || !videoUrl) {
     return {
@@ -117,7 +117,8 @@ export async function analyzePlayableVideoMotion(
     for (let y = 0; y < sampleH; y++) {
       for (let x = 0; x < sampleW; x++) {
         const idx = (y * sampleW + x) * 4;
-        const lum = 0.299 * data[idx] + 0.587 * data[idx + 1] + 0.114 * data[idx + 2];
+        const lum =
+          0.299 * (data[idx] ?? 0) + 0.587 * (data[idx + 1] ?? 0) + 0.114 * (data[idx + 2] ?? 0);
 
         const inCenterX = x >= sampleW * 0.25 && x <= sampleW * 0.75;
         const inCenterY = y >= sampleH * 0.15 && y <= sampleH * 0.85;
@@ -133,7 +134,9 @@ export async function analyzePlayableVideoMotion(
 
         if (prevFrame) {
           const prevLum =
-            0.299 * prevFrame[idx] + 0.587 * prevFrame[idx + 1] + 0.114 * prevFrame[idx + 2];
+            0.299 * (prevFrame[idx] ?? 0) +
+            0.587 * (prevFrame[idx + 1] ?? 0) +
+            0.114 * (prevFrame[idx + 2] ?? 0);
           diffSum += Math.abs(lum - prevLum);
         }
       }
@@ -161,10 +164,10 @@ export async function analyzePlayableVideoMotion(
     centerRatio > 1.08
       ? "centered"
       : centerRatio < 0.88
-      ? "off_center"
-      : width < 640
-      ? "tight"
-      : "wide";
+        ? "off_center"
+        : width < 640
+          ? "tight"
+          : "wide";
 
   const avgTop = topBandEnergy / timestamps.length;
   const avgMid = midBandEnergy / timestamps.length;
@@ -174,22 +177,18 @@ export async function analyzePlayableVideoMotion(
     avgTop > avgLow * 1.15
       ? "eye_level_zone"
       : avgLow > avgTop * 1.15
-      ? "low_in_frame"
-      : "high_in_frame";
+        ? "low_in_frame"
+        : "high_in_frame";
 
   const postureVisibility: MeasuredBodyLanguageMetrics["postureVisibility"] =
     avgMid > 45 && avgTop > 35
       ? "clear_upper_body"
       : avgMid > 25
-      ? "partial_framing"
-      : "low_contrast";
+        ? "partial_framing"
+        : "low_contrast";
 
   const gestureFrequency: MeasuredBodyLanguageMetrics["gestureFrequency"] =
-    movementWithinFramePct < 1.2
-      ? "minimal"
-      : movementWithinFramePct < 4.5
-      ? "moderate"
-      : "active";
+    movementWithinFramePct < 1.2 ? "minimal" : movementWithinFramePct < 4.5 ? "moderate" : "active";
 
   const guidanceNotes: string[] = [];
   if (cameraFraming === "off_center") {
@@ -199,7 +198,9 @@ export async function analyzePlayableVideoMotion(
   }
 
   if (headPositioning === "low_in_frame") {
-    guidanceNotes.push("Raise the camera slightly so your eye line sits in the upper third of the frame.");
+    guidanceNotes.push(
+      "Raise the camera slightly so your eye line sits in the upper third of the frame.",
+    );
   } else if (headPositioning === "high_in_frame") {
     guidanceNotes.push("Leave a small headroom margin above your head for comfortable framing.");
   } else {
@@ -209,13 +210,17 @@ export async function analyzePlayableVideoMotion(
   if (gestureFrequency === "minimal") {
     guidanceNotes.push("Consider natural hand gestures at chest height to emphasize key points.");
   } else if (gestureFrequency === "active") {
-    guidanceNotes.push("Visual motion is high; keep camera steady and pause briefly between key slides.");
+    guidanceNotes.push(
+      "Visual motion is high; keep camera steady and pause briefly between key slides.",
+    );
   } else {
     guidanceNotes.push("Measured frame-to-frame movement indicates steady, moderate delivery.");
   }
 
   if (postureVisibility === "low_contrast") {
-    guidanceNotes.push("Increase front lighting so upper-body posture and facial framing remain clear.");
+    guidanceNotes.push(
+      "Increase front lighting so upper-body posture and facial framing remain clear.",
+    );
   }
 
   return {

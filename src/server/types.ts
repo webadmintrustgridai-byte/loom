@@ -7,8 +7,23 @@ export type VideoModerationStatus =
   | "Approved"
   | "Rejected"
   | "Resubmission Required"
+  | "Reupload Required"
   | "On Hold"
   | "Escalated";
+
+export type SubmissionWorkflowStatus =
+  | "Submitted"
+  | "Pending Review"
+  | "In Review"
+  | "Approved"
+  | "Reupload Required"
+  | "Rejected"
+  | "On Hold"
+  | "Escalated";
+
+export type CmsSyncStatus = "pending" | "synced" | "failed" | "not_configured";
+
+export type PortalRole = "student" | "reviewer" | "super_admin";
 
 export type TranscriptionStatus = "Not Started" | "Queued" | "Processing" | "Completed" | "Failed";
 
@@ -25,10 +40,17 @@ export type SpeechAnalyticsMetrics = {
 
 export type VideoVisibility = "public" | "unlisted" | "private";
 
-export type UserCategory = "super_admin" | "organization" | "direct_user";
+export type UserCategory = "super_admin" | "reviewer" | "organization" | "direct_user" | "student";
 
 export type EnterpriseRole =
-  "super_admin" | "org_admin" | "admin" | "creator" | "moderator" | "viewer";
+  | "super_admin"
+  | "reviewer"
+  | "student"
+  | "org_admin"
+  | "admin"
+  | "creator"
+  | "moderator"
+  | "viewer";
 
 export type OrganizationType = "company" | "college" | "university" | "firm";
 
@@ -36,6 +58,8 @@ export type VideoAuthor = {
   id: string;
   name: string;
   email: string;
+  phone?: string | undefined;
+  applicationNumber?: string | undefined;
   avatar?: string | undefined;
   role?: string | undefined;
   userCategory?: UserCategory | undefined;
@@ -61,6 +85,7 @@ export type VideoRecord = {
   updatedAt: string;
   status: VideoStatus;
   moderationStatus: VideoModerationStatus;
+  submissionStatus?: SubmissionWorkflowStatus | undefined;
   visibility: VideoVisibility;
   views: number;
   favorite: boolean;
@@ -69,12 +94,22 @@ export type VideoRecord = {
   category: string;
   assignmentId?: string | undefined;
   assignmentTitle?: string | undefined;
+  applicationNumber?: string | undefined;
+  studentPhone?: string | undefined;
   cmsUrl?: string | undefined;
   cmsEntryId?: string | undefined;
+  cmsMediaId?: string | undefined;
+  cmsMediaUrl?: string | undefined;
+  cmsSyncStatus?: CmsSyncStatus | undefined;
+  cmsSyncError?: string | undefined;
+  cmsSyncedAt?: string | undefined;
   reviewerId?: string | undefined;
+  reviewerName?: string | undefined;
   reviewDate?: string | undefined;
+  reviewStartedAt?: string | undefined;
   reviewComments?: string | undefined;
   rejectionReason?: string | undefined;
+  internalNotes?: string | undefined;
   resubmissionCount?: number | undefined;
   speechAnalytics?: SpeechAnalyticsMetrics | undefined;
   tags: string[];
@@ -99,6 +134,164 @@ export type VideoRecord = {
         timestamp?: number | undefined;
       }[]
     | undefined;
+};
+
+export type ReviewHistoryEntry = {
+  id: string;
+  submissionId: string;
+  videoId: string;
+  reviewerId: string;
+  reviewerName: string;
+  reviewerRole: string;
+  action:
+    | "approve"
+    | "reject"
+    | "request_reupload"
+    | "hold"
+    | "escalate"
+    | "start_review"
+    | "note"
+    | "resubmit";
+  previousStatus: SubmissionWorkflowStatus;
+  newStatus: SubmissionWorkflowStatus;
+  comments?: string | undefined;
+  rejectionReason?: string | undefined;
+  internalNote?: string | undefined;
+  createdAt: string;
+};
+
+export type SubmissionRecord = {
+  submissionId: string;
+  videoId: string;
+  studentId: string;
+  studentName: string;
+  studentEmail: string;
+  studentPhone: string;
+  applicationNumber: string;
+  assignmentId?: string | undefined;
+  assignmentTitle?: string | undefined;
+  title: string;
+  description: string;
+  fileName: string;
+  mimeType: string;
+  durationSec: number;
+  fileSizeBytes: number;
+  storagePath: string;
+  uploadTimestamp: string;
+  updatedAt: string;
+  cmsUrl: string;
+  cmsEntryId?: string | undefined;
+  cmsMediaId?: string | undefined;
+  cmsMediaUrl?: string | undefined;
+  cmsSyncStatus: CmsSyncStatus;
+  cmsSyncError?: string | undefined;
+  cmsSyncedAt?: string | undefined;
+  reviewStatus: SubmissionWorkflowStatus;
+  reviewerId?: string | undefined;
+  reviewerName?: string | undefined;
+  reviewStartedAt?: string | undefined;
+  reviewDate?: string | undefined;
+  reviewDurationSec?: number | undefined;
+  comments?: string | undefined;
+  rejectionReason?: string | undefined;
+  internalNotes?: {
+    id: string;
+    authorId: string;
+    authorName: string;
+    text: string;
+    createdAt: string;
+  }[];
+  resubmissionCount: number;
+  reviewHistory: ReviewHistoryEntry[];
+};
+
+export type NotificationChannel = "dashboard" | "notification_center" | "email" | "realtime";
+
+export type NotificationEventType =
+  | "new_submission"
+  | "cms_link_generated"
+  | "cms_sync_failed"
+  | "review_approved"
+  | "review_rejected"
+  | "reupload_required"
+  | "review_on_hold"
+  | "review_escalated"
+  | "daily_report";
+
+export type NotificationRecord = {
+  id: string;
+  recipientUserId?: string | undefined;
+  recipientEmail?: string | undefined;
+  targetRoles: PortalRole[];
+  eventType: NotificationEventType;
+  title: string;
+  message: string;
+  submissionId?: string | undefined;
+  videoId?: string | undefined;
+  studentName?: string | undefined;
+  cmsUrl?: string | undefined;
+  dashboardLink?: string | undefined;
+  emailStatus?: "sent" | "queued" | "failed" | "not_configured" | undefined;
+  emailError?: string | undefined;
+  channels: NotificationChannel[];
+  readBy: string[];
+  createdAt: string;
+};
+
+export type AuditLogRecord = {
+  id: string;
+  userId: string;
+  userName: string;
+  userEmail: string;
+  userRole: string;
+  timestamp: string;
+  ipAddress: string;
+  action: string;
+  result: "success" | "failure" | "denied";
+  entityType: string;
+  entityId: string;
+  details: string;
+};
+
+export type DailyStatusReport = {
+  id: string;
+  reportDate: string; // YYYY-MM-DD
+  generatedAt: string;
+  triggeredBy: "scheduler" | "manual";
+  recipients: string[];
+  emailDeliveryStatus: "sent" | "queued" | "failed" | "not_configured";
+  submissionMetrics: {
+    totalSubmitted: number;
+    todaySubmitted: number;
+    approved: number;
+    rejected: number;
+    pending: number;
+    inProgress: number;
+    resubmissionRequests: number;
+    onHold: number;
+    escalated: number;
+  };
+  reviewMetrics: {
+    completedReviews: number;
+    averageReviewTimeSec: number;
+    approvalRatePct: number;
+    rejectionRatePct: number;
+    reviewerPerformance: Array<{
+      reviewerId: string;
+      reviewerName: string;
+      reviewsCompleted: number;
+      approvedCount: number;
+      rejectedCount: number;
+      reuploadRequestedCount: number;
+      avgReviewTimeSec: number;
+    }>;
+  };
+  cmsMetrics: {
+    cmsUploadSuccess: number;
+    cmsUploadFailure: number;
+    cmsLinksGenerated: number;
+    failedSynchronization: number;
+  };
 };
 
 export type CmsDashboardStats = {

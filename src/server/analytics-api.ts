@@ -41,28 +41,26 @@ export async function handleAnalyticsApiRequest(
 
     try {
       const report = createAnalyticsReport(body["videoId"].trim(), user, {
-        selectedTone: typeof body["selectedTone"] === "string" ? body["selectedTone"] : undefined,
-        selfReportedMood:
-          typeof body["selfReportedMood"] === "string" ? body["selfReportedMood"] : undefined,
-        audienceFeedback:
-          typeof body["audienceFeedback"] === "string" ? body["audienceFeedback"] : undefined,
-        communicationPreference:
-          typeof body["communicationPreference"] === "string"
-            ? (body["communicationPreference"] as never)
-            : undefined,
-        learningPreference:
-          typeof body["learningPreference"] === "string"
-            ? (body["learningPreference"] as never)
-            : undefined,
-        confidenceRatings:
-          body["confidenceRatings"] && typeof body["confidenceRatings"] === "object"
-            ? (body["confidenceRatings"] as Record<string, number>)
-            : undefined,
-        userNotes: typeof body["userNotes"] === "string" ? body["userNotes"] : undefined,
-        bodyMetrics:
-          body["bodyMetrics"] && typeof body["bodyMetrics"] === "object"
-            ? (body["bodyMetrics"] as Record<string, unknown>)
-            : undefined,
+        ...(typeof body["selectedTone"] === "string" ? { selectedTone: body["selectedTone"] } : {}),
+        ...(typeof body["selfReportedMood"] === "string"
+          ? { selfReportedMood: body["selfReportedMood"] }
+          : {}),
+        ...(typeof body["audienceFeedback"] === "string"
+          ? { audienceFeedback: body["audienceFeedback"] }
+          : {}),
+        ...(typeof body["communicationPreference"] === "string"
+          ? { communicationPreference: body["communicationPreference"] as never }
+          : {}),
+        ...(typeof body["learningPreference"] === "string"
+          ? { learningPreference: body["learningPreference"] as never }
+          : {}),
+        ...(body["confidenceRatings"] && typeof body["confidenceRatings"] === "object"
+          ? { confidenceRatings: body["confidenceRatings"] as Record<string, number> }
+          : {}),
+        ...(typeof body["userNotes"] === "string" ? { userNotes: body["userNotes"] } : {}),
+        ...(body["bodyMetrics"] && typeof body["bodyMetrics"] === "object"
+          ? { bodyMetrics: body["bodyMetrics"] as Record<string, unknown> }
+          : {}),
       });
       return json({ success: true, report }, 201);
     } catch (e) {

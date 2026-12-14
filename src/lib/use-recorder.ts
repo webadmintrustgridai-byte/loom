@@ -22,10 +22,11 @@ import {
  * VideoZoom-style browser recording engine powered by getDisplayMedia, getUserMedia,
  * Web Audio mixing, background segmentation, lower-third name overlay, and MediaRecorder.
  */
-export type SourceMode = "screen" | "camera" | "screen-camera";
+export type SourceMode = "screen" | "camera" | "screen-camera" | "audio";
 export type RecorderStatus = "idle" | "recording" | "paused" | "stopped";
 export type RecordingQuality = "720p" | "1080p" | "4K";
 export type PipShape = "circle" | "rounded";
+export type CameraFacingMode = "user" | "environment";
 
 export type PipLayout = {
   /** Normalized X coordinate (0..1 of stage width) */
@@ -64,6 +65,9 @@ export type BrowserCapabilities = {
   mediaRecorderSupported: boolean;
   canvasCaptureSupported: boolean;
   blurSupported: boolean;
+  isMobileDevice: boolean;
+  isSafariBrowser: boolean;
+  pauseSupported: boolean;
 };
 
 export type StartRecordingOptions = {
@@ -71,6 +75,7 @@ export type StartRecordingOptions = {
   micEnabled: boolean;
   cameraEnabled?: boolean | undefined;
   cameraDeviceId?: string | undefined;
+  facingMode?: CameraFacingMode | undefined;
   quality?: RecordingQuality | undefined;
 };
 
@@ -110,8 +115,14 @@ function getCapabilities(): BrowserCapabilities {
       mediaRecorderSupported: false,
       canvasCaptureSupported: false,
       blurSupported: false,
+      isMobileDevice: false,
+      isSafariBrowser: false,
+      pauseSupported: false,
     };
   }
+  const ua = navigator.userAgent || "";
+  const isMobileDevice = /Android|iPhone|iPad|iPod|Mobile|Tablet/i.test(ua);
+  const isSafariBrowser = /Safari/i.test(ua) && !/Chrome|Chromium|Edg|OPR|Firefox|FxiOS/i.test(ua);
   return {
     isSecureContext: window.isSecureContext,
     mediaDevicesSupported: !!navigator.mediaDevices,
@@ -123,6 +134,10 @@ function getCapabilities(): BrowserCapabilities {
       typeof HTMLCanvasElement !== "undefined" &&
       typeof HTMLCanvasElement.prototype.captureStream === "function",
     blurSupported: supportsCanvasFilterBlur(),
+    isMobileDevice,
+    isSafariBrowser,
+    pauseSupported:
+      typeof MediaRecorder !== "undefined" && typeof MediaRecorder.prototype.pause === "function",
   };
 }
 
@@ -208,6 +223,7 @@ export function useRecorder(
 
   const [cameras, setCameras] = useState<MediaDeviceOption[]>([]);
   const [selectedCameraId, setSelectedCameraId] = useState<string>("");
+  const [facingMode, setFacingMode] = useState<CameraFacingMode>("user");
   const [pipLayout, setPipLayoutState] = useState<PipLayout>(DEFAULT_PIP_LAYOUT);
 
   // Background settings & segmentation engine state
@@ -869,8 +885,10 @@ export function useRecorder(
         micEnabled: startMic,
         cameraEnabled: startCam = true,
         cameraDeviceId,
+        facingMode: requestedFacingMode,
         quality = "1080p",
       } = options;
+      const activeFacingMode = requestedFacingMode ?? facingMode;
 
       setError(null);
       setDeviceNotice(null);
@@ -894,7 +912,7 @@ export function useRecorder(
         // Automatically ensure default background settings & segmenter are active when recording starts
         const activeBg = backgroundSettingsRef.current;
         getLoadedBgImage(activeBg);
-        if (mode !== "screen" && activeBg.mode !== "original") {
+        if (mode !== "screen" && mode !== "audio" && activeBg.mode !== "original") {
           await ensureSegmenterForBg(activeBg);
         }
 
@@ -1023,6 +1041,7 @@ export function useRecorder(
                     frameRate: { ideal: dims.fps },
                   }
                 : {
+                    facingMode: { ideal: activeFacingMode },
                     width: { ideal: dims.width },
                     height: { ideal: dims.height },
                     frameRate: { ideal: dims.fps },
@@ -1071,7 +1090,14 @@ export function useRecorder(
 
           micStream = camStream;
 
-          if (capabilities.canvasCaptureSupported) {
+          if (
+            capabilities.canvasCaptureSupported &&
+            !(
+              capabilities.isSafariBrowser &&
+              capabilities.isMobileDevice &&
+              activeBg.mode === "original"
+            )
+          ) {
             const canvas = document.createElement("canvas");
             canvas.width = dims.width;
             canvas.height = dims.height;
@@ -1139,6 +1165,83 @@ export function useRecorder(
             finalVideoTracks = [...camStream.getVideoTracks()];
           }
         }
+        // 1B. AUDIO-ONLY RECORDING MODE (Microphone stream + Studio Visualizer canvas track when supported)
+        else if (mode === "audio") {
+          if (!hasUserMediaApi()) {
+            throw new Error("Microphone capture (getUserMedia) is not supported in this browser.");
+          }
+          micStream = await acquireMic();
+          if (!micStream || micStream.getAudioTracks().length === 0) {
+            throw new Error("Microphone access is required for Audio Recording mode.");
+          }
+          setCameraEnabled(false);
+          cameraEnabledRef.current = false;
+
+          if (capabilities.canvasCaptureSupported) {
+            const canvas = document.createElement("canvas");
+            canvas.width = 1280;
+            canvas.height = 720;
+            const ctx = canvas.getContext("2d");
+            if (!ctx) throw new Error("Could not initialize 2D canvas context.");
+            hiddenElementsRef.current = { canvas };
+
+            startCompositorTicker(canvas, (now) => {
+              const grad = ctx.createLinearGradient(0, 0, canvas.width, canvas.height);
+              grad.addColorStop(0, "#0f172a");
+              grad.addColorStop(1, "#1e1b4b");
+              ctx.fillStyle = grad;
+              ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+              // Subtle animated voice bars
+              const bars = 28;
+              const barW = 14;
+              const gap = 12;
+              const startX = canvas.width / 2 - (bars * (barW + gap)) / 2;
+              const t = now / 220;
+              for (let i = 0; i < bars; i++) {
+                const amp = micEnabledRef.current ? 22 + Math.abs(Math.sin(t + i * 0.45)) * 96 : 10;
+                ctx.fillStyle = micEnabledRef.current
+                  ? "rgba(99, 102, 241, 0.88)"
+                  : "rgba(148, 163, 184, 0.35)";
+                ctx.beginPath();
+                if (ctx.roundRect) {
+                  ctx.roundRect(
+                    startX + i * (barW + gap),
+                    canvas.height / 2 - amp / 2,
+                    barW,
+                    amp,
+                    7,
+                  );
+                } else {
+                  ctx.rect(startX + i * (barW + gap), canvas.height / 2 - amp / 2, barW, amp);
+                }
+                ctx.fill();
+              }
+
+              ctx.fillStyle = "rgba(255,255,255,0.92)";
+              ctx.font = '700 28px "Plus Jakarta Sans", sans-serif';
+              ctx.textAlign = "center";
+              ctx.fillText(
+                micEnabledRef.current ? "Audio Recording Active" : "Microphone Muted",
+                canvas.width / 2,
+                canvas.height * 0.28,
+              );
+              ctx.textAlign = "start";
+
+              drawLowerThirdOverlay(ctx, canvas.width, canvas.height, nameOverlayRef.current);
+              drawBrandingOverlay(
+                ctx,
+                canvas.width,
+                canvas.height,
+                brandingOverlayRef.current,
+                brandingLogoImgRef.current,
+              );
+            });
+
+            const canvasStream = canvas.captureStream(24);
+            finalVideoTracks = [...canvasStream.getVideoTracks()];
+          }
+        }
         // 2. FULL SCREEN VIDEO MODE (Composited with Presenter Name Overlay when supported)
         else if (mode === "screen") {
           if (!hasDisplayMediaApi()) {
@@ -1172,7 +1275,14 @@ export function useRecorder(
           screenAudioTracks = dispStream.getAudioTracks();
           micStream = await acquireMic();
 
-          if (capabilities.canvasCaptureSupported) {
+          if (
+            capabilities.canvasCaptureSupported &&
+            !(
+              capabilities.isSafariBrowser &&
+              capabilities.isMobileDevice &&
+              activeBg.mode === "original"
+            )
+          ) {
             const canvas = document.createElement("canvas");
             canvas.width = dims.width;
             canvas.height = dims.height;
@@ -1439,14 +1549,21 @@ export function useRecorder(
 
         const recordStream = new MediaStream([...finalVideoTracks, ...finalAudioTracks]);
 
-        const supportedMimes = [
-          "video/webm;codecs=vp9,opus",
-          "video/webm;codecs=vp8,opus",
-          "video/webm;codecs=h264,opus",
-          "video/webm",
-          "video/mp4;codecs=avc1,mp4a.40.2",
-          "video/mp4",
-        ];
+        const supportedMimes = capabilities.isSafariBrowser
+          ? [
+              "video/mp4;codecs=avc1,mp4a.40.2",
+              "video/mp4",
+              "video/webm;codecs=vp8,opus",
+              "video/webm",
+            ]
+          : [
+              "video/webm;codecs=vp9,opus",
+              "video/webm;codecs=vp8,opus",
+              "video/webm;codecs=h264,opus",
+              "video/webm",
+              "video/mp4;codecs=avc1,mp4a.40.2",
+              "video/mp4",
+            ];
         const selectedMime = supportedMimes.find((m) => MediaRecorder.isTypeSupported(m)) || "";
 
         const rec = new MediaRecorder(
@@ -1502,8 +1619,11 @@ export function useRecorder(
     [
       attachCameraDisconnectHandler,
       capabilities.canvasCaptureSupported,
+      capabilities.isMobileDevice,
+      capabilities.isSafariBrowser,
       clearTimer,
       ensureSegmenterForBg,
+      facingMode,
       getLoadedBgImage,
       pauseTimer,
       refreshDevices,
@@ -1517,19 +1637,38 @@ export function useRecorder(
 
   const pause = useCallback(() => {
     if (recorderRef.current && recorderRef.current.state === "recording") {
-      recorderRef.current.pause();
-      pauseTimer();
-      updateStatus("paused");
+      if (typeof recorderRef.current.pause === "function") {
+        try {
+          recorderRef.current.pause();
+          pauseTimer();
+          updateStatus("paused");
+        } catch {
+          setDeviceNotice("Pause is not supported by this browser codec.");
+        }
+      } else {
+        setDeviceNotice("Pause is not supported by this browser codec.");
+      }
     }
   }, [pauseTimer, updateStatus]);
 
   const resume = useCallback(() => {
     if (recorderRef.current && recorderRef.current.state === "paused") {
-      recorderRef.current.resume();
-      startTimer();
-      updateStatus("recording");
+      if (typeof recorderRef.current.resume === "function") {
+        try {
+          recorderRef.current.resume();
+          startTimer();
+          updateStatus("recording");
+        } catch {
+          setDeviceNotice("Resume is not supported by this browser codec.");
+        }
+      }
     }
   }, [startTimer, updateStatus]);
+
+  const toggleFacingMode = useCallback(() => {
+    setFacingMode((prev) => (prev === "user" ? "environment" : "user"));
+    setSelectedCameraId("");
+  }, []);
 
   const stop = useCallback(() => {
     if (recorderRef.current && recorderRef.current.state !== "inactive") {
@@ -1576,6 +1715,8 @@ export function useRecorder(
     micEnabled,
     cameras,
     selectedCameraId,
+    facingMode,
+    toggleFacingMode,
     pipLayout,
     setPipLayout,
     backgroundSettings,

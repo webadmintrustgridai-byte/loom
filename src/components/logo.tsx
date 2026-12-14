@@ -2,7 +2,10 @@ import { Link } from "@tanstack/react-router";
 
 export function Logo({ showInternship = false }: { showInternship?: boolean }) {
   return (
-    <Link to="/dashboard" className="flex items-center gap-2.5 font-bold tracking-tight group">
+    <Link
+      to="/student/dashboard"
+      className="flex items-center gap-2.5 font-bold tracking-tight group"
+    >
       <img
         src="/trustgrid-logo.png"
         alt="TrustGrid"

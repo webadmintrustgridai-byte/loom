@@ -1,7 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
-import { isSupabaseConfigured, uploadToSupabaseStorage } from "./supabase";
 
 const STORAGE_DIR =
   process.env["VIDEO_STORAGE_DIR"] || path.join(process.cwd(), "data", "storage", "videos");
@@ -18,6 +17,9 @@ export const ALLOWED_MIME_TYPES = new Set([
   "video/webm;codecs=vp8,opus",
   "video/mp4",
   "video/quicktime",
+  "video/x-msvideo",
+  "video/avi",
+  "video/msvideo",
   "video/x-matroska",
   "video/ogg",
 ]);
@@ -30,15 +32,16 @@ export function ensureStorageDir(): void {
 }
 
 /**
- * Save binary video buffer to private object storage.
+ * Save binary video buffer to local private media storage.
  */
 export async function saveVideoFile(
   storageKey: string,
   data: Buffer | Uint8Array | ArrayBuffer,
-  mimeType = "video/webm",
-): Promise<{ storageKey: string; size: number; supabaseBucket?: string }> {
+  _mimeType = "video/webm",
+): Promise<{ storageKey: string; size: number }> {
   ensureStorageDir();
-  const filePath = path.join(STORAGE_DIR, storageKey);
+  const safeKey = path.basename(storageKey).replace(/[^a-zA-Z0-9._-]/g, "_");
+  const filePath = getVideoStoragePath(safeKey);
   const buffer = Buffer.isBuffer(data)
     ? data
     : data instanceof ArrayBuffer
@@ -47,15 +50,8 @@ export async function saveVideoFile(
 
   await fs.promises.writeFile(filePath, buffer);
 
-  if (isSupabaseConfigured()) {
-    const uploaded = await uploadToSupabaseStorage(storageKey, buffer, mimeType).catch(() => null);
-    if (uploaded?.uploaded) {
-      return { storageKey, size: buffer.length, supabaseBucket: uploaded.bucket };
-    }
-  }
-
   return {
-    storageKey,
+    storageKey: safeKey,
     size: buffer.length,
   };
 }
@@ -81,7 +77,7 @@ export function videoFileExists(storageKey: string): boolean {
  */
 export async function deleteVideoFile(storageKey: string): Promise<boolean> {
   try {
-    const filePath = path.join(STORAGE_DIR, storageKey);
+    const filePath = getVideoStoragePath(storageKey);
     if (fs.existsSync(filePath)) {
       await fs.promises.unlink(filePath);
       return true;
@@ -141,7 +137,7 @@ export function streamVideoFile(
   mimeType: string,
   rangeHeader: string | null,
 ): Response {
-  const filePath = path.join(STORAGE_DIR, storageKey);
+  const filePath = getVideoStoragePath(storageKey);
   if (!fs.existsSync(filePath)) {
     return new Response(JSON.stringify({ error: "Video file not found in storage" }), {
       status: 404,

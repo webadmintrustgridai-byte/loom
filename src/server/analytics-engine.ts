@@ -8,9 +8,41 @@ import type { VideoAuthor, VideoRecord } from "./types";
 
 const FILLER_REGEX = /\b(um+|uh+|like|you know|basically|actually|literally|sort of|kind of)\b/gi;
 const STOP_WORDS = new Set([
-  "the", "and", "for", "that", "this", "with", "you", "are", "was", "were", "have", "has",
-  "had", "from", "they", "will", "would", "can", "could", "our", "your", "into", "about",
-  "what", "when", "where", "which", "who", "how", "all", "not", "but", "just", "more", "some",
+  "the",
+  "and",
+  "for",
+  "that",
+  "this",
+  "with",
+  "you",
+  "are",
+  "was",
+  "were",
+  "have",
+  "has",
+  "had",
+  "from",
+  "they",
+  "will",
+  "would",
+  "can",
+  "could",
+  "our",
+  "your",
+  "into",
+  "about",
+  "what",
+  "when",
+  "where",
+  "which",
+  "who",
+  "how",
+  "all",
+  "not",
+  "but",
+  "just",
+  "more",
+  "some",
 ]);
 
 export type SpeechAnalyticsMeasured = {
@@ -136,14 +168,20 @@ export function computeSpeechAnalytics(video: VideoRecord): SpeechAnalyticsMeasu
     };
   }
 
-  const fullText = transcript.map((s) => s.text).join(" ").trim();
+  const fullText = transcript
+    .map((s) => s.text)
+    .join(" ")
+    .trim();
   const words = fullText ? fullText.split(/\s+/) : [];
   const wordCount = words.length;
 
   // Estimate speaking duration from segment timestamps & video duration
   const firstTime = transcript[0]?.time ?? 0;
   const lastTime = transcript[transcript.length - 1]?.time ?? firstTime;
-  const estimatedLastSegDur = Math.max(2, Math.round((transcript[transcript.length - 1]?.text.split(/\s+/).length || 5) / 2.3));
+  const estimatedLastSegDur = Math.max(
+    2,
+    Math.round((transcript[transcript.length - 1]?.text.split(/\s+/).length || 5) / 2.3),
+  );
   const rawSpan = lastTime - firstTime + estimatedLastSegDur;
   const speakingDurationSec = Math.max(
     1,
@@ -203,7 +241,9 @@ export function computeSpeechAnalytics(video: VideoRecord): SpeechAnalyticsMeasu
       `Speaking speed (${averageWpm} WPM) is measured/slow; maintain steady vocal projection between phrases.`,
     );
   } else {
-    pronunciationFeedback.push(`Measured speaking pace (${averageWpm} WPM) supports clear articulation.`);
+    pronunciationFeedback.push(
+      `Measured speaking pace (${averageWpm} WPM) supports clear articulation.`,
+    );
   }
   if (fillerMatches.length > 0) {
     pronunciationFeedback.push(
@@ -376,7 +416,10 @@ export function createAnalyticsReport(
   return report;
 }
 
-export function canAccessAnalyticsReport(user: VideoAuthor, report: AnalyticsReportRecord): boolean {
+export function canAccessAnalyticsReport(
+  user: VideoAuthor,
+  report: AnalyticsReportRecord,
+): boolean {
   if (isSuperAdmin(user)) return true;
   if (report.ownerId === user.id) return true;
   if (
@@ -422,7 +465,11 @@ export function formatAnalyticsReportCsv(report: AnalyticsReportRecord): string 
     ["Clarity Score", "measured", String(report.speech.clarityScore ?? "N/A")],
     ["Selected Presentation Tone", "self_reported", report.emotionFeedback.selectedTone],
     ["Self-Reported Mood", "self_reported", report.emotionFeedback.selfReportedMood],
-    ["Confidence Self-Assessment (%)", "self_reported", String(report.psychometric.confidenceScorePct)],
+    [
+      "Confidence Self-Assessment (%)",
+      "self_reported",
+      String(report.psychometric.confidenceScorePct),
+    ],
     ["Communication Preference", "self_reported", report.psychometric.communicationPreference],
     ["Learning Preference", "self_reported", report.psychometric.learningPreference],
     ["Camera Framing", report.bodyLanguage.dataSource, report.bodyLanguage.cameraFraming],

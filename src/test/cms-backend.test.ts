@@ -6,7 +6,14 @@ import {
   ALLOWED_MIME_TYPES,
 } from "@/server/storage";
 import { canEditVideo, canDeleteVideo, canViewVideo } from "@/server/auth";
-import { listVideos, getVideoById, createVideo, updateVideo, deleteVideo, getCmsDashboardStats } from "@/server/db";
+import {
+  listVideos,
+  getVideoById,
+  createVideo,
+  updateVideo,
+  deleteVideo,
+  getCmsDashboardStats,
+} from "@/server/db";
 import type { VideoRecord } from "@/server/types";
 
 describe("CMS Storage & Security", () => {
@@ -35,8 +42,18 @@ describe("CMS Storage & Security", () => {
 
   it("enforces ownership and administrative authorization policies", () => {
     const adminUser = { id: "u-1", name: "Alex Admin", email: "admin@example.com", role: "admin" };
-    const creatorUser = { id: "u-2", name: "Sarah Creator", email: "sarah@example.com", role: "creator" };
-    const strangerUser = { id: "u-99", name: "Stranger", email: "other@example.com", role: "creator" };
+    const creatorUser = {
+      id: "u-2",
+      name: "Sarah Creator",
+      email: "sarah@example.com",
+      role: "creator",
+    };
+    const strangerUser = {
+      id: "u-99",
+      name: "Stranger",
+      email: "other@example.com",
+      role: "creator",
+    };
 
     const sampleVideo: VideoRecord = {
       id: "vid-test-policy",

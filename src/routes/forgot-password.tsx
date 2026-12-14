@@ -81,8 +81,8 @@ function ForgotPasswordPage() {
               </button>
 
               <p className="rounded-xl bg-muted/60 p-3 text-xs text-muted-foreground text-center">
-                Demo notice: in production, an encrypted, time-limited token is dispatched to your
-                mailbox.
+                If your email is registered, we will dispatch a secure reset link or contact your
+                administrator for immediate access restoration.
               </p>
             </form>
           </>

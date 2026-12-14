@@ -35,6 +35,7 @@ import {
   getSessionUserProfile,
   AuthenticationRequiredError,
   SessionConfigurationError,
+  ForbiddenError,
 } from "./auth";
 import {
   createRegisteredUser,
@@ -60,6 +61,12 @@ import { canAccessOrganization, isSuperAdmin, recordActivityLog } from "./enterp
 import { isFfmpegAvailable, runServerFfmpegOperation } from "./editor-ffmpeg";
 import type { UserCategory, VideoRecord, VideoStatus, VideoVisibility } from "./types";
 import { syncWordPressSubmission } from "./wordpress";
+import { handlePortalApiRequest } from "./portal-api";
+import { checkRateLimit, extractClientIp, sanitizePlainText, verifyCsrfRequest } from "./security";
+import { writeAuditLog } from "./audit-logs";
+import { createSubmissionRecord, updateSubmissionCmsStatus } from "./submissions";
+import { notifyOnCmsLinkGenerated, notifyOnSubmissionCreated } from "./notifications";
+import { validateEmail } from "../lib/validation";
 
 function toSheetVideoPayload(v: VideoRecord) {
   return {
@@ -136,6 +143,14 @@ export async function handleApiRequest(request: Request): Promise<Response> {
   }
 
   try {
+    const csrfCheck = verifyCsrfRequest(request);
+    if (!csrfCheck.valid) {
+      return errorResponse(csrfCheck.reason || "CSRF validation failed.", 403);
+    }
+
+    const portalRes = await handlePortalApiRequest(request, url, method);
+    if (portalRes) return portalRes;
+
     const enterpriseRes = await handleEnterpriseApiRequest(request, url, method);
     if (enterpriseRes) return enterpriseRes;
 
@@ -147,12 +162,21 @@ export async function handleApiRequest(request: Request): Promise<Response> {
 
     // 0A. POST /api/auth/register - Register new user with server-side validation, scrypt hash & Sheets sync
     if (pathname === "/api/auth/register" && method === "POST") {
+      const rl = checkRateLimit(request, "legacy_register", 30, 60_000);
+      if (!rl.allowed)
+        return errorResponse("Too many registration requests. Please try again later.", 429);
+
       const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
       if (!body) return errorResponse("Invalid JSON payload", 400);
 
-      const fullName = typeof body["name"] === "string" ? body["name"].trim() : "";
-      const email = typeof body["email"] === "string" ? body["email"].trim().toLowerCase() : "";
+      const fullName = sanitizePlainText(body["name"], 100);
+      const emailCheck = validateEmail(typeof body["email"] === "string" ? body["email"] : "");
+      const email = emailCheck.normalized;
       const phone = typeof body["phone"] === "string" ? body["phone"].trim() : "";
+      const applicationNumber =
+        typeof body["applicationNumber"] === "string"
+          ? body["applicationNumber"].trim().toUpperCase()
+          : undefined;
       const rawCategory =
         body["accountCategory"] === "direct_user" || body["userCategory"] === "direct_user"
           ? "direct_user"
@@ -191,8 +215,8 @@ export async function handleApiRequest(request: Request): Promise<Response> {
         );
       }
 
-      if (!EMAIL_REGEX.test(email)) {
-        return errorResponse("Please enter a valid Email ID.", 400);
+      if (!emailCheck.valid) {
+        return errorResponse(emailCheck.error || "Please enter a valid Email ID.", 400);
       }
 
       if (password.length < 6) {
@@ -217,11 +241,25 @@ export async function handleApiRequest(request: Request): Promise<Response> {
         name: fullName,
         email,
         phone,
+        ...(applicationNumber ? { applicationNumber } : {}),
         organization,
         designation,
         password,
         role: resolvedCategory === "direct_user" ? "creator" : role,
         userCategory: resolvedCategory,
+      });
+
+      writeAuditLog({
+        userId: safeUser.id,
+        userName: safeUser.name,
+        userEmail: safeUser.email,
+        userRole: safeUser.role,
+        ipAddress: extractClientIp(request),
+        action: "user.registered",
+        result: "success",
+        entityType: "Users",
+        entityId: safeUser.id,
+        details: `Registered ${safeUser.userCategory} account (${safeUser.email})`,
       });
 
       recordActivityLog({
@@ -253,6 +291,9 @@ export async function handleApiRequest(request: Request): Promise<Response> {
 
     // 0B. POST /api/auth/login - Authenticate registered user with constant-time password verification
     if (pathname === "/api/auth/login" && method === "POST") {
+      const rl = checkRateLimit(request, "legacy_login", 30, 60_000);
+      if (!rl.allowed) return errorResponse("Too many login attempts. Please wait a minute.", 429);
+
       const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
       if (!body) return errorResponse("Invalid JSON payload", 400);
 
@@ -268,6 +309,18 @@ export async function handleApiRequest(request: Request): Promise<Response> {
 
       const existing = findUserByEmail(email);
       if (!existing || !verifyPassword(password, existing.passwordHash)) {
+        writeAuditLog({
+          userId: existing?.id || "anonymous",
+          userName: existing?.name || "Unknown",
+          userEmail: email,
+          userRole: existing?.role || "student",
+          ipAddress: extractClientIp(request),
+          action: "user.login",
+          result: "failure",
+          entityType: "Users",
+          entityId: email,
+          details: "Login failed due to invalid credentials.",
+        });
         return errorResponse("Invalid email address or password.", 401);
       }
 
@@ -279,6 +332,18 @@ export async function handleApiRequest(request: Request): Promise<Response> {
       }
 
       const safeUser = toSafeUser(existing);
+      writeAuditLog({
+        userId: safeUser.id,
+        userName: safeUser.name,
+        userEmail: safeUser.email,
+        userRole: safeUser.role,
+        ipAddress: extractClientIp(request),
+        action: "user.login",
+        result: "success",
+        entityType: "Users",
+        entityId: safeUser.id,
+        details: `Signed in (${safeUser.userCategory})`,
+      });
       recordActivityLog({
         userId: safeUser.id,
         actorName: safeUser.name,
@@ -331,6 +396,21 @@ export async function handleApiRequest(request: Request): Promise<Response> {
 
     // 0D. POST /api/auth/logout - Clear session cookie
     if (pathname === "/api/auth/logout" && method === "POST") {
+      const profile = getSessionUserProfile(request);
+      if (profile) {
+        writeAuditLog({
+          userId: profile.id,
+          userName: profile.name,
+          userEmail: profile.email,
+          userRole: profile.role,
+          ipAddress: extractClientIp(request),
+          action: "user.logout",
+          result: "success",
+          entityType: "Session",
+          entityId: profile.id,
+          details: "User signed out.",
+        });
+      }
       const clearCookie = clearSessionCookieHeader(request);
       return jsonResponse({ success: true, message: "Logged out successfully." }, 200, {
         "Set-Cookie": clearCookie,
@@ -936,6 +1016,11 @@ export async function handleApiRequest(request: Request): Promise<Response> {
       };
 
       createVideo(record);
+      const subRecord = createSubmissionRecord({
+        submissionId: record.id,
+        video: record,
+        initialStatus: "Submitted",
+      });
       recordActivityLog({
         userId: user.id,
         actorName: user.name,
@@ -947,17 +1032,56 @@ export async function handleApiRequest(request: Request): Promise<Response> {
         entityId: record.id,
         details: `Uploaded video "${record.title}" (${record.visibility})`,
       });
-      const cmsResult = record.assignmentId ? await syncWordPressSubmission(record) : null;
+      writeAuditLog({
+        userId: user.id,
+        userName: user.name,
+        userEmail: user.email,
+        userRole: user.role || "student",
+        ipAddress: extractClientIp(request),
+        action: "video.upload",
+        result: "success",
+        entityType: "Videos",
+        entityId: record.id,
+        details: `Uploaded video "${record.title}" (${record.fileSize} bytes)`,
+      });
+      const cmsResult = record.assignmentId
+        ? await syncWordPressSubmission(record, { fileBuffer: buffer })
+        : null;
       if (cmsResult?.synced && cmsResult.cmsEntryId && cmsResult.cmsUrl) {
         record =
           updateVideo(record.id, {
             cmsEntryId: cmsResult.cmsEntryId,
             cmsUrl: cmsResult.cmsUrl,
+            cmsSyncStatus: "synced",
           }) || record;
+        updateSubmissionCmsStatus(subRecord.submissionId, {
+          cmsSyncStatus: "synced",
+          cmsEntryId: cmsResult.cmsEntryId,
+          cmsUrl: cmsResult.cmsUrl,
+          transitionToPendingReview: true,
+        });
+      } else {
+        updateSubmissionCmsStatus(subRecord.submissionId, {
+          cmsSyncStatus:
+            cmsResult === null
+              ? "not_configured"
+              : (cmsResult.reason || "").includes("not configured")
+                ? "not_configured"
+                : "failed",
+          cmsSyncError: cmsResult?.reason,
+          transitionToPendingReview: true,
+        });
       }
       const sheetsResult = await syncVideoToGoogleSheets("upload", toSheetVideoPayload(record));
       if (autoTranscribe) {
         enqueueTranscriptionJob(videoId, { language: requestedLanguage });
+      }
+      if (record.assignmentId) {
+        const origin = new URL(request.url).origin;
+        void notifyOnSubmissionCreated(subRecord, origin).catch(() => {});
+        if (cmsResult?.synced && cmsResult.cmsUrl) {
+          void notifyOnCmsLinkGenerated(subRecord, origin).catch(() => {});
+        }
       }
 
       const playbackToken = generateSignedPlaybackToken(videoId);
@@ -1017,7 +1141,7 @@ export async function handleApiRequest(request: Request): Promise<Response> {
               videoId: targetVideo.id,
               startSec: Number(body["startSec"] || 0),
               endSec: Number(body["endSec"] || targetVideo.durationSec),
-              title: typeof body["title"] === "string" ? body["title"] : undefined,
+              ...(typeof body["title"] === "string" ? { title: body["title"] } : {}),
             },
         user,
       );
@@ -1291,6 +1415,9 @@ export async function handleApiRequest(request: Request): Promise<Response> {
   } catch (err) {
     if (err instanceof AuthenticationRequiredError) {
       return errorResponse("Authentication required.", 401);
+    }
+    if (err instanceof ForbiddenError) {
+      return errorResponse(err.message || "Forbidden: Insufficient permissions.", 403);
     }
     if (err instanceof SessionConfigurationError) {
       return errorResponse(
