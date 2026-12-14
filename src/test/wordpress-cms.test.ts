@@ -102,4 +102,37 @@ describe("private WordPress submission synchronization", () => {
     expect(result.reason).toContain("credentials are not configured");
     expect(fetchMock).not.toHaveBeenCalled();
   });
+
+  it("handles WordPress REST 400 rest_forbidden_status by reporting exact WP login failure details", async () => {
+    process.env["CMS_WORDPRESS_URL"] = "https://cms.govenics.com";
+    process.env["CMS_WORDPRESS_USERNAME"] = "campushire";
+    process.env["CMS_WORDPRESS_APP_PASSWORD"] = "wrong-password";
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            code: "rest_invalid_param",
+            data: { status: 400, details: { status: { code: "rest_forbidden_status" } } },
+          }),
+          { status: 400 },
+        ),
+      )
+      .mockResolvedValueOnce(new Response("", { status: 200 }))
+      .mockResolvedValueOnce(
+        new Response(
+          '<div class="notice notice-error" id="login_error"><p><strong>Error:</strong> The password you entered for the username <strong>campushire</strong> is incorrect.</p></div>',
+          { status: 200 },
+        ),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const result = await syncWordPressSubmission(video);
+
+    expect(result.synced).toBe(false);
+    expect(result.reason).toContain("WordPress CMS rejected the configured credentials");
+    expect(result.reason).not.toContain("campushire");
+    expect(result.reason).not.toContain("wrong-password");
+    expect(result.reason).not.toContain("HTTP 400");
+  });
 });

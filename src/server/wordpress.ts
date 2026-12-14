@@ -131,10 +131,11 @@ async function authenticateWordPressSession(
     const loggedIn = Array.from(jar.keys()).some((k) => k.startsWith("wordpress_logged_in"));
     if (!loggedIn) {
       const html = await loginRes.text().catch(() => "");
-      const errMatch = html.match(/<div id="login_error"[^>]*>([\s\S]*?)<\/div>/i);
+      const errMatch = html.match(/<div[^>]*\bid=["']login_error["'][^>]*>([\s\S]*?)<\/div>/i);
       const cleanMsg = errMatch?.[1]
         ? errMatch[1]
             .replace(/<[^>]+>/g, " ")
+            .replace(/Lost your password\?/gi, "")
             .replace(/\s+/g, " ")
             .trim()
         : `WordPress wp-login returned HTTP ${loginRes.status}`;
@@ -249,6 +250,17 @@ async function readPost(
   if ((response.status === 401 || response.status === 403) && !sessionAuth) {
     return { post: null, unauthorized: true };
   }
+  if (response.status === 400 && !sessionAuth) {
+    const errText = await response.text().catch(() => "");
+    if (
+      errText.includes("rest_forbidden_status") ||
+      errText.includes("rest_not_logged_in") ||
+      errText.includes("Status is forbidden")
+    ) {
+      return { post: null, unauthorized: true };
+    }
+    throw new Error(`WordPress lookup failed with HTTP 400.`);
+  }
   if (!response.ok) {
     throw new Error(`WordPress lookup failed with HTTP ${response.status}.`);
   }
@@ -361,7 +373,8 @@ export async function syncWordPressSubmission(
         if (!sessionRes.session) {
           return {
             synced: false,
-            reason: `WordPress REST auth returned HTTP 401 and login failed: ${sessionRes.error || "invalid credentials"}`,
+            reason:
+              "WordPress CMS rejected the configured credentials. Verify the WordPress user credentials and generate an Application Password in WordPress Admin -> Users -> Profile -> Application Passwords, then update server CMS environment variables.",
           };
         }
         sessionAuth = sessionRes.session;
