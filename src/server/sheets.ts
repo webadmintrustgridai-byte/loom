@@ -6,10 +6,15 @@ export const SHEET_SCHEMA = {
     "full_name",
     "email",
     "phone",
+    "year",
+    "semester",
+    "application_number",
     "organization",
     "designation",
     "role",
+    "account_status",
     "created_at",
+    "updated_at",
   ],
   Videos: [
     "video_id",
@@ -27,9 +32,16 @@ export const SHEET_SCHEMA = {
     "created_at",
     "author_name",
     "author_email",
+    "author_phone",
+    "application_number",
     "assignment_id",
     "assignment_title",
+    "submission_method",
     "cms_url",
+    "cms_entry_id",
+    "cms_media_id",
+    "cms_media_url",
+    "cms_sync_status",
     "review_status",
     "reviewer_id",
     "review_date",
@@ -48,6 +60,9 @@ export const SHEET_SCHEMA = {
     "semester",
     "application_number",
     "video_id",
+    "topic_id",
+    "title",
+    "submission_method",
     "file_name",
     "upload_timestamp",
     "duration_seconds",
@@ -55,6 +70,9 @@ export const SHEET_SCHEMA = {
     "storage_path",
     "cms_url",
     "cms_entry_id",
+    "cms_media_id",
+    "cms_media_url",
+    "cms_sync_status",
     "review_status",
     "reviewer_id",
     "review_date",
@@ -142,8 +160,14 @@ export type SheetVideoPayload = {
   authorName: string;
   authorEmail: string;
   authorPhone?: string | undefined;
+  year?: string | undefined;
+  semester?: string | undefined;
   applicationNumber?: string | undefined;
   cmsEntryId?: string | undefined;
+  cmsMediaId?: string | undefined;
+  cmsMediaUrl?: string | undefined;
+  cmsSyncStatus?: string | undefined;
+  submissionMethod?: "recorded" | "uploaded" | undefined;
   storageKey: string;
   mimeType: string;
   fileSize: number;
@@ -788,9 +812,9 @@ export async function testSheetsConnection(): Promise<SheetsConnectionStatus> {
   }
 }
 
-/** Syncs user registration/profile updates to Google Sheets (Users + ActivityLogs tabs) */
+/** Syncs user registration/profile updates or deletion to Google Sheets (Users + ActivityLogs tabs) */
 export async function syncUserToGoogleSheets(
-  action: "register" | "update_profile",
+  action: "register" | "update_profile" | "delete",
   user: SheetUserPayload,
 ): Promise<SheetSyncResult> {
   const webhookUrl = process.env["GOOGLE_SHEETS_WEBHOOK_URL"];
@@ -817,7 +841,9 @@ export async function syncUserToGoogleSheets(
   }
 
   try {
-    if (action === "register") {
+    if (action === "delete") {
+      await deleteRecord("Users", "user_id", user.id);
+    } else if (action === "register") {
       await insertRecord(
         "Users",
         {
@@ -825,10 +851,15 @@ export async function syncUserToGoogleSheets(
           full_name: user.name,
           email: user.email,
           phone: user.phone || "",
+          year: user.year || "",
+          semester: user.semester || "",
+          application_number: user.applicationNumber || "",
           organization: user.organization || "",
           designation: user.designation || "",
           role: user.role,
+          account_status: user.accountStatus || "active",
           created_at: user.createdAt || new Date().toISOString(),
+          updated_at: user.updatedAt || new Date().toISOString(),
         },
         ["email"],
       );
@@ -836,9 +867,14 @@ export async function syncUserToGoogleSheets(
       await updateRecord("Users", "user_id", user.id, {
         full_name: user.name,
         phone: user.phone || "",
+        year: user.year || "",
+        semester: user.semester || "",
+        application_number: user.applicationNumber || "",
         organization: user.organization || "",
         designation: user.designation || "",
         role: user.role,
+        account_status: user.accountStatus || "active",
+        updated_at: user.updatedAt || new Date().toISOString(),
       });
     }
 
@@ -865,6 +901,47 @@ export async function syncUserToGoogleSheets(
   }
 }
 
+/** Clears non-super-admin (or all) user rows in Google Sheets via Apps Script webhook or Sheets API */
+export async function clearUsersInGoogleSheets(options?: {
+  preserveSuperAdmins?: boolean | undefined;
+  actorEmail?: string | undefined;
+}): Promise<SheetSyncResult> {
+  const preserveSuperAdmins = options?.preserveSuperAdmins !== false;
+  const action = preserveSuperAdmins ? "clear_non_admin_users" : "clear_all_users";
+  const webhookUrl = process.env["GOOGLE_SHEETS_WEBHOOK_URL"];
+
+  if (isSheetsConfigured()) {
+    try {
+      const rows = await readRecords<Record<string, string>>("Users");
+      for (let i = rows.length - 1; i >= 0; i--) {
+        const row = rows[i];
+        if (!row) continue;
+        const role = (row["role"] || "").toLowerCase();
+        if (preserveSuperAdmins && role === "super_admin") continue;
+        if (row["user_id"]) {
+          await deleteRecord("Users", "user_id", row["user_id"]);
+        }
+      }
+    } catch {
+      // Fallback to webhook below if direct Sheets API cleanup fails
+    }
+  }
+
+  if (webhookUrl) {
+    return postWebhook({
+      entity: "Users",
+      action,
+      actorEmail: options?.actorEmail || "",
+      preserveSuperAdmins,
+    });
+  }
+
+  if (!isSheetsConfigured()) {
+    return { synced: false, reason: "Google Sheets environment variables not configured" };
+  }
+  return { synced: true, provider: "sheets-api" };
+}
+
 /** Syncs ONLY video metadata & storage_key reference to Google Sheets (never video binaries) */
 export async function syncVideoToGoogleSheets(
   action: "create" | "upload" | "update" | "delete",
@@ -878,6 +955,10 @@ export async function syncVideoToGoogleSheets(
     ownerId: video.ownerId,
     authorName: video.authorName,
     authorEmail: video.authorEmail,
+    authorPhone: video.authorPhone,
+    year: video.year,
+    semester: video.semester,
+    applicationNumber: video.applicationNumber,
     originalFilename: video.originalFilename,
     storageKey: video.storageKey,
     mimeType: video.mimeType,
@@ -888,8 +969,12 @@ export async function syncVideoToGoogleSheets(
     category: video.category,
     assignmentId: video.assignmentId,
     assignmentTitle: video.assignmentTitle,
+    submissionMethod: video.submissionMethod,
     cmsUrl: video.cmsUrl,
     cmsEntryId: video.cmsEntryId,
+    cmsMediaId: video.cmsMediaId,
+    cmsMediaUrl: video.cmsMediaUrl,
+    cmsSyncStatus: video.cmsSyncStatus,
     reviewStatus: video.reviewStatus,
     reviewerId: video.reviewerId,
     reviewDate: video.reviewDate,
@@ -918,6 +1003,8 @@ export async function syncVideoToGoogleSheets(
           owner_id: video.ownerId,
           author_name: video.authorName,
           author_email: video.authorEmail,
+          author_phone: video.authorPhone || "",
+          application_number: video.applicationNumber || "",
           original_filename: video.originalFilename || `${video.id}.webm`,
           storage_key: video.storageKey,
           file_size: video.fileSize,
@@ -928,7 +1015,12 @@ export async function syncVideoToGoogleSheets(
           status: video.status,
           assignment_id: video.assignmentId || "",
           assignment_title: video.assignmentTitle || "",
+          submission_method: video.submissionMethod || "recorded",
           cms_url: video.cmsUrl || "",
+          cms_entry_id: video.cmsEntryId || "",
+          cms_media_id: video.cmsMediaId || "",
+          cms_media_url: video.cmsMediaUrl || "",
+          cms_sync_status: video.cmsSyncStatus || "pending",
           review_status: video.reviewStatus || "Pending",
           reviewer_id: video.reviewerId || "",
           review_date: video.reviewDate || "",
@@ -948,8 +1040,13 @@ export async function syncVideoToGoogleSheets(
           student_name: video.authorName,
           student_email: video.authorEmail,
           student_phone: video.authorPhone || "",
+          year: video.year || "",
+          semester: video.semester || "",
           application_number: video.applicationNumber || "",
           video_id: video.id,
+          topic_id: video.assignmentId || "",
+          title: video.title,
+          submission_method: video.submissionMethod || "recorded",
           file_name: video.originalFilename || `${video.id}.webm`,
           upload_timestamp: video.createdAt,
           duration_seconds: video.durationSec,
@@ -957,6 +1054,9 @@ export async function syncVideoToGoogleSheets(
           storage_path: video.storageKey,
           cms_url: video.cmsUrl || "",
           cms_entry_id: video.cmsEntryId || "",
+          cms_media_id: video.cmsMediaId || "",
+          cms_media_url: video.cmsMediaUrl || "",
+          cms_sync_status: video.cmsSyncStatus || "pending",
           review_status: video.reviewStatus || "Pending",
           reviewer_id: video.reviewerId || "",
           review_date: video.reviewDate || "",
@@ -976,7 +1076,12 @@ export async function syncVideoToGoogleSheets(
         duration: video.durationSec,
         assignment_id: video.assignmentId || "",
         assignment_title: video.assignmentTitle || "",
+        submission_method: video.submissionMethod || "",
         cms_url: video.cmsUrl || "",
+        cms_entry_id: video.cmsEntryId || "",
+        cms_media_id: video.cmsMediaId || "",
+        cms_media_url: video.cmsMediaUrl || "",
+        cms_sync_status: video.cmsSyncStatus || "",
         review_status: video.reviewStatus || "",
         reviewer_id: video.reviewerId || "",
         review_date: video.reviewDate || "",
@@ -986,8 +1091,14 @@ export async function syncVideoToGoogleSheets(
         updated_at: video.updatedAt,
       });
       await updateRecord("Submissions", "submission_id", video.id, {
+        topic_id: video.assignmentId || "",
+        title: video.title,
+        submission_method: video.submissionMethod || "",
         cms_url: video.cmsUrl || "",
         cms_entry_id: video.cmsEntryId || "",
+        cms_media_id: video.cmsMediaId || "",
+        cms_media_url: video.cmsMediaUrl || "",
+        cms_sync_status: video.cmsSyncStatus || "",
         review_status: video.reviewStatus || "",
         reviewer_id: video.reviewerId || "",
         review_date: video.reviewDate || "",
@@ -1133,6 +1244,9 @@ export async function syncSubmissionToGoogleSheets(
     semester?: string | undefined;
     applicationNumber: string;
     videoId: string;
+    assignmentId?: string | undefined;
+    title?: string | undefined;
+    submissionMethod?: "recorded" | "uploaded" | undefined;
     fileName: string;
     uploadTimestamp: string;
     durationSec: number;
@@ -1140,6 +1254,9 @@ export async function syncSubmissionToGoogleSheets(
     storagePath: string;
     cmsUrl: string;
     cmsEntryId?: string | undefined;
+    cmsMediaId?: string | undefined;
+    cmsMediaUrl?: string | undefined;
+    cmsSyncStatus?: string | undefined;
     reviewStatus: string;
     reviewerId?: string | undefined;
     reviewDate?: string | undefined;
@@ -1158,6 +1275,9 @@ export async function syncSubmissionToGoogleSheets(
     semester: sub.semester || "",
     application_number: sub.applicationNumber,
     video_id: sub.videoId,
+    topic_id: sub.assignmentId || "",
+    title: sub.title || "",
+    submission_method: sub.submissionMethod || "",
     file_name: sub.fileName,
     upload_timestamp: sub.uploadTimestamp,
     duration_seconds: sub.durationSec,
@@ -1165,6 +1285,9 @@ export async function syncSubmissionToGoogleSheets(
     storage_path: sub.storagePath,
     cms_url: sub.cmsUrl,
     cms_entry_id: sub.cmsEntryId || "",
+    cms_media_id: sub.cmsMediaId || "",
+    cms_media_url: sub.cmsMediaUrl || "",
+    cms_sync_status: sub.cmsSyncStatus || "",
     review_status: sub.reviewStatus,
     reviewer_id: sub.reviewerId || "",
     review_date: sub.reviewDate || "",

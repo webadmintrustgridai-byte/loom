@@ -1,17 +1,23 @@
 /**
- * TRUSTGRID Google Sheets Database & Automation Engine (Google Apps Script)
+ * TRUSTGRID 5-Video Student Assessment & CMS Integration Engine (Google Apps Script v4)
  *
  * SETUP:
  * 1. Open your Google Sheet -> Extensions -> Apps Script -> paste this entire file.
  * 2. Project Settings -> Script Properties:
- *    - SPREADSHEET_ID: Your Google Spreadsheet ID (from its URL)
- *    - API_SHARED_SECRET: Strong random secret matching GOOGLE_SHEETS_WEBHOOK_SECRET
- *    - REVIEWER_EMAILS: Comma-separated reviewer & super admin emails
- *    - APPLICATION_BASE_URL: Your deployed app origin (e.g. https://app.example.com)
- * 3. Run `authorizeRequiredServices()` once to create all tabs and authorize MailApp.
- * 4. Optional: Run `installDailyReportTrigger()` once to automate daily 6:00 PM email summaries.
- * 5. Deploy -> New deployment -> Web app (Execute as: Me, Who has access: Anyone).
- * 6. Put the deployed `/exec` URL into server `.env` as GOOGLE_SHEETS_WEBHOOK_URL.
+ *    - SPREADSHEET_ID: 1nDA8i1eymSQcFS2ewXINIHNjB-8DM7KBUmGu2AXKbQk
+ *    - API_SHARED_SECRET: Strong random secret matching GOOGLE_SHEETS_WEBHOOK_SECRET in server `.env`
+ *    - REVIEWER_EMAILS: Comma-separated reviewer & super admin emails (e.g. poojasri@trustgrid.ai)
+ *    - APPLICATION_BASE_URL: Your deployed web app origin (e.g. https://app.example.com)
+ * 3. CLEAN EXISTING / REGISTERED USERS (one-click):
+ *    - Select `removeRegisteredAndExistingUsers` from the toolbar dropdown and click Run
+ *      to remove all registered & existing Student/Reviewer/legacy rows from `Users`
+ *      while keeping `super_admin`.
+ *    - Or select `removeAllUsersCompletely` to clear every user row (row 2+) in `Users`.
+ *    - Or select `resetPortalForCleanTesting` to also clear test rows in Videos/Submissions/Logs.
+ * 4. Run `authorizeRequiredServices()` once to create/update all 15 tabs, seed the 5 assessment topics, and authorize MailApp.
+ * 5. Optional: Run `installDailyReportTrigger()` once to schedule the 6:00 PM daily status report email.
+ * 6. Deploy -> Manage deployments (or New deployment) -> Web app (Execute as: Me, Who has access: Anyone).
+ * 7. Put the deployed `/exec` URL into server `.env` as GOOGLE_SHEETS_WEBHOOK_URL.
  *
  * SECURITY:
  * - Never stores password hashes in Google Sheets.
@@ -51,9 +57,16 @@ const SCHEMA = {
     "created_at",
     "author_name",
     "author_email",
+    "author_phone",
+    "application_number",
     "assignment_id",
     "assignment_title",
+    "submission_method",
     "cms_url",
+    "cms_entry_id",
+    "cms_media_id",
+    "cms_media_url",
+    "cms_sync_status",
     "review_status",
     "reviewer_id",
     "review_date",
@@ -72,6 +85,9 @@ const SCHEMA = {
     "semester",
     "application_number",
     "video_id",
+    "topic_id",
+    "title",
+    "submission_method",
     "file_name",
     "upload_timestamp",
     "duration_seconds",
@@ -79,12 +95,27 @@ const SCHEMA = {
     "storage_path",
     "cms_url",
     "cms_entry_id",
+    "cms_media_id",
+    "cms_media_url",
+    "cms_sync_status",
     "review_status",
     "reviewer_id",
     "review_date",
     "comments",
     "rejection_reason",
     "resubmission_count",
+  ],
+  AssessmentTopics: [
+    "topic_id",
+    "video_number",
+    "topic_title",
+    "focus_area",
+    "topic_description",
+    "guiding_questions",
+    "minimum_duration",
+    "maximum_duration",
+    "display_order",
+    "is_active",
   ],
   Reviews: [
     "review_id",
@@ -158,6 +189,79 @@ const SCHEMA = {
   ],
 };
 
+const DEFAULT_ASSESSMENT_TOPICS = [
+  {
+    topic_id: "assignment-1",
+    video_number: 1,
+    topic_title: "Personal Introduction & Core Strengths",
+    focus_area: "First impression, self-awareness and foundational skills.",
+    topic_description:
+      "Introduce your educational background, key skills, a defining college moment, and how your strengths align with an entry-level role.",
+    guiding_questions:
+      "1. Background & Identity (60s) | 2. Defining Moment (60s) | 3. Why This Role (60s)",
+    minimum_duration: 120,
+    maximum_duration: 180,
+    display_order: 1,
+    is_active: true,
+  },
+  {
+    topic_id: "assignment-2",
+    video_number: 2,
+    topic_title: "Technical / Academic Problem & Solution",
+    focus_area: "Analytical thinking, execution and ownership.",
+    topic_description:
+      "Walk through a difficult academic project, technical bug, or resource crunch, your step-by-step action plan, and the final outcome and takeaway.",
+    guiding_questions:
+      "1. The Problem (45s) | 2. Your Action Plan (75s) | 3. Result & Takeaway (60s)",
+    minimum_duration: 120,
+    maximum_duration: 180,
+    display_order: 2,
+    is_active: true,
+  },
+  {
+    topic_id: "assignment-3",
+    video_number: 3,
+    topic_title: "Personal / Team Adversity & Resilience",
+    focus_area: "Emotional intelligence, adaptability and handling failure.",
+    topic_description:
+      "Share a setback such as a failure, tight deadline, or team conflict, how you managed stress and recovered, and what it taught you.",
+    guiding_questions:
+      "1. The Setback (45s) | 2. Overcoming the Hurdle (90s) | 3. Growth & Mindset (45s)",
+    minimum_duration: 120,
+    maximum_duration: 180,
+    display_order: 3,
+    is_active: true,
+  },
+  {
+    topic_id: "assignment-4",
+    video_number: 4,
+    topic_title: "Long-Term Career Vision - 5, 10 & 20 Years",
+    focus_area: "Ambition, realism and long-term alignment.",
+    topic_description:
+      "Outline your 5-year mastery goals, 10-year leadership and impact vision, and 20-year legacy and purpose.",
+    guiding_questions:
+      "1. 5-Year Vision Mastery (60s) | 2. 10-Year Leadership & Impact (60s) | 3. 20-Year Legacy & Purpose (60s)",
+    minimum_duration: 120,
+    maximum_duration: 180,
+    display_order: 4,
+    is_active: true,
+  },
+  {
+    topic_id: "assignment-5",
+    video_number: 5,
+    topic_title: "Social Cause & Tech-Driven Impact",
+    focus_area: "Empathy, innovative thinking and practical application of technology.",
+    topic_description:
+      "Identify a real-world societal issue, propose a practical tech solution (AI, mobile, IoT, or data analytics), and explain how to overcome implementation barriers.",
+    guiding_questions:
+      "1. Social Cause & Why It Matters (45s) | 2. Proposed Tech Solution (90s) | 3. Challenges & Implementation (45s)",
+    minimum_duration: 120,
+    maximum_duration: 180,
+    display_order: 5,
+    is_active: true,
+  },
+];
+
 function getSpreadsheet() {
   const properties = PropertiesService.getScriptProperties();
   const spreadsheetId = properties.getProperty("SPREADSHEET_ID");
@@ -227,19 +331,102 @@ function getSheetHeaderOrder(sheet, tabName) {
   return row.length > 0 ? row : SCHEMA[tabName];
 }
 
+function seedAssessmentTopics(ss) {
+  const sheet = getOrCreateSheet(ss, "AssessmentTopics");
+  DEFAULT_ASSESSMENT_TOPICS.forEach(function (topic) {
+    upsertRow(sheet, "AssessmentTopics", "topic_id", topic);
+  });
+}
+
 function initializeSheets() {
   const ss = getSpreadsheet();
   Object.keys(SCHEMA).forEach(function (tab) {
     getOrCreateSheet(ss, tab);
   });
+  seedAssessmentTopics(ss);
   return Object.keys(SCHEMA);
 }
 
 function authorizeRequiredServices() {
   const tabs = initializeSheets();
   const quota = MailApp.getRemainingDailyQuota();
-  Logger.log("Initialized tabs: " + tabs.join(", ") + " | Mail quota: " + quota);
+  Logger.log("Initialized tabs (" + tabs.length + "): " + tabs.join(", ") + " | Mail quota: " + quota);
   return { tabs: tabs, emailQuotaRemaining: quota };
+}
+
+/**
+ * Removes ALL registered & existing non-super-admin users from the `Users` tab
+ * (deletes Student, Reviewer, legacy Alex Morgan / Aarav Sharma / pooja rows while keeping `super_admin`).
+ * Select and Run directly in Apps Script or invoke via webhook `action: "clear_non_admin_users"`.
+ */
+function removeRegisteredAndExistingUsers() {
+  const ss = getSpreadsheet();
+  const sheet = getOrCreateSheet(ss, "Users");
+  const headers = getSheetHeaderOrder(sheet, "Users");
+  const roleIdx = headers.indexOf("role");
+  const values = sheet.getDataRange().getValues();
+
+  let removedCount = 0;
+  for (let r = values.length - 1; r >= 1; r--) {
+    const roleVal = roleIdx >= 0 ? String(values[r][roleIdx] || "").trim().toLowerCase() : "";
+    if (roleVal !== "super_admin") {
+      if (sheet.getMaxRows() <= Math.max(sheet.getFrozenRows(), 1) + 1) {
+        sheet.insertRowAfter(sheet.getMaxRows());
+      }
+      sheet.deleteRow(r + 1);
+      removedCount++;
+    }
+  }
+
+  const remainingCount = Math.max(0, sheet.getLastRow() - 1);
+  Logger.log(
+    "removeRegisteredAndExistingUsers: removed " +
+      removedCount +
+      " users; kept " +
+      remainingCount +
+      " super_admin rows.",
+  );
+  return { removedCount: removedCount, remainingCount: remainingCount };
+}
+
+/**
+ * Removes EVERY data row in the `Users` tab (row 2 downward), leaving only the header row.
+ */
+function removeAllUsersCompletely() {
+  const ss = getSpreadsheet();
+  const sheet = getOrCreateSheet(ss, "Users");
+  const rowCount = Math.max(0, sheet.getLastRow() - 1);
+  if (rowCount > 0) {
+    sheet.getRange(2, 1, rowCount, Math.max(sheet.getLastColumn(), 1)).clearContent();
+  }
+  Logger.log("removeAllUsersCompletely: cleared " + rowCount + " rows from Users.");
+  return { removedCount: rowCount, remainingCount: 0 };
+}
+
+/**
+ * Clears all registered/existing non-admin users AND test submissions/videos/reviews/logs
+ * so you can verify a fresh end-to-end 5-video student flow from zero.
+ */
+function resetPortalForCleanTesting() {
+  const ss = getSpreadsheet();
+  const userResult = removeRegisteredAndExistingUsers();
+  const tabsToClear = ["Videos", "Submissions", "Reviews", "Notifications", "ActivityLogs"];
+  const cleared = {};
+
+  tabsToClear.forEach(function (tabName) {
+    const sheet = getOrCreateSheet(ss, tabName);
+    const dataRows = Math.max(0, sheet.getLastRow() - 1);
+    if (dataRows > 0) {
+      sheet.getRange(2, 1, dataRows, Math.max(sheet.getLastColumn(), 1)).clearContent();
+    }
+    cleared[tabName] = dataRows;
+  });
+
+  Logger.log(
+    "resetPortalForCleanTesting complete: " +
+      JSON.stringify({ users: userResult, cleared: cleared }),
+  );
+  return { users: userResult, cleared: cleared };
 }
 
 function installDailyReportTrigger() {
@@ -394,10 +581,12 @@ function notifyReviewers(video) {
   const dashboardUrl = properties.getProperty("APPLICATION_BASE_URL") || "";
   const timestamp = new Date().toISOString();
   const submissionId = video.video_id;
-  const cmsUrl = video.cms_url || "";
+  const cmsUrl = video.cms_media_url || video.cms_url || "";
   const message = [
-    "A new student video submission is ready for review.",
+    "A new student assessment video submission is ready for review.",
     "Student: " + (video.author_name || "Not provided"),
+    "Topic: " + (video.assignment_title || video.title || submissionId),
+    "Submission Method: " + (video.submission_method || "recorded"),
     "Submission ID: " + submissionId,
     "Submitted: " + timestamp,
     "CMS Link: " + (cmsUrl || "Pending generation"),
@@ -439,7 +628,7 @@ function notifyStudent(video) {
     video.rejection_reason ? "Reason: " + video.rejection_reason : "",
     "Student Portal: " +
       (dashboardUrl
-        ? dashboardUrl.replace(/\/$/, "") + "/student/submissions"
+        ? dashboardUrl.replace(/\/$/, "") + "/student/dashboard"
         : "Sign in to your Student Portal."),
   ]
     .filter(Boolean)
@@ -450,7 +639,7 @@ function notifyStudent(video) {
     template[1] + ": " + video.video_id,
     message,
     video.video_id,
-    video.cms_url || "",
+    video.cms_media_url || video.cms_url || "",
   );
 }
 
@@ -479,7 +668,7 @@ function sendDailyStatusReport() {
     else if (st === "in review") inProgress++;
     else if (st === "reupload required" || st === "resubmission required") reupload++;
     else pending++;
-    if (r.cms_url) cmsLinks++;
+    if (r.cms_media_url || r.cms_url) cmsLinks++;
   });
 
   const report = {
@@ -554,7 +743,7 @@ function doGet() {
   return jsonResponse({
     ok: true,
     service: "trustgrid-sheets-db",
-    version: 3,
+    version: 4,
     tabs: Object.keys(SCHEMA),
   });
 }
@@ -583,6 +772,28 @@ function doPost(e) {
       lock.waitLock(10000);
       const report = sendDailyStatusReport();
       return jsonResponse({ synced: true, report: report });
+    }
+
+    if (action === "clear_non_admin_users") {
+      lock.waitLock(10000);
+      const res = removeRegisteredAndExistingUsers();
+      return jsonResponse({
+        synced: true,
+        tab: "Users",
+        removedCount: res.removedCount,
+        remainingCount: res.remainingCount,
+      });
+    }
+
+    if (action === "clear_all_users") {
+      lock.waitLock(10000);
+      const res = removeAllUsersCompletely();
+      return jsonResponse({
+        synced: true,
+        tab: "Users",
+        removedCount: res.removedCount,
+        remainingCount: 0,
+      });
     }
 
     if (body.entity === "EmailDispatch" && action === "send_email" && body.email) {
@@ -639,6 +850,8 @@ function doPost(e) {
         owner_id: video.ownerId,
         author_name: video.authorName || "",
         author_email: video.authorEmail || "",
+        author_phone: video.authorPhone || "",
+        application_number: video.applicationNumber || "",
         original_filename: video.originalFilename || "",
         storage_key: video.storageKey || "",
         file_size: video.fileSize || 0,
@@ -649,7 +862,12 @@ function doPost(e) {
         status: video.status || "Published",
         assignment_id: video.assignmentId || "",
         assignment_title: video.assignmentTitle || "",
+        submission_method: video.submissionMethod || "recorded",
         cms_url: video.cmsUrl || "",
+        cms_entry_id: video.cmsEntryId || "",
+        cms_media_id: video.cmsMediaId || "",
+        cms_media_url: video.cmsMediaUrl || "",
+        cms_sync_status: video.cmsSyncStatus || "pending",
         review_status: video.reviewStatus || "Pending Review",
         reviewer_id: video.reviewerId || "",
         review_date: video.reviewDate || "",
@@ -715,7 +933,12 @@ function doPost(e) {
         : null;
 
     if (action === "delete") {
-      deleteRowById(sheet, tab, idColumn, record[idColumn]);
+      if (record[idColumn]) {
+        deleteRowById(sheet, tab, idColumn, record[idColumn]);
+      }
+      if (body.entity === "user" && record.email) {
+        deleteRowById(sheet, "Users", "email", record.email);
+      }
     } else {
       upsertRow(sheet, tab, idColumn, record);
     }
@@ -729,7 +952,7 @@ function doPost(e) {
       );
     }
 
-    if (body.entity === "video" && (action === "upload" || action === "create")) {
+    if (body.entity === "video" && (action === "upload" || action === "create" || action === "update")) {
       const video = body.video;
       const submission = {
         submission_id: record.video_id,
@@ -737,8 +960,13 @@ function doPost(e) {
         student_name: record.author_name,
         student_email: record.author_email,
         student_phone: video.authorPhone || "",
+        year: video.year || "",
+        semester: video.semester || "",
         application_number: video.applicationNumber || "",
         video_id: record.video_id,
+        topic_id: video.assignmentId || "",
+        title: record.title,
+        submission_method: video.submissionMethod || "recorded",
         file_name: record.original_filename,
         upload_timestamp: record.created_at,
         duration_seconds: record.duration,
@@ -746,12 +974,15 @@ function doPost(e) {
         storage_path: record.storage_key,
         cms_url: record.cms_url,
         cms_entry_id: video.cmsEntryId || "",
+        cms_media_id: video.cmsMediaId || "",
+        cms_media_url: video.cmsMediaUrl || "",
+        cms_sync_status: video.cmsSyncStatus || "",
         review_status: record.review_status,
-        reviewer_id: "",
-        review_date: "",
-        comments: "",
-        rejection_reason: "",
-        resubmission_count: 0,
+        reviewer_id: video.reviewerId || "",
+        review_date: video.reviewDate || "",
+        comments: video.reviewComments || "",
+        rejection_reason: video.rejectionReason || "",
+        resubmission_count: video.resubmissionCount || 0,
       };
       upsertRow(getOrCreateSheet(ss, "Submissions"), "Submissions", "submission_id", submission);
     }

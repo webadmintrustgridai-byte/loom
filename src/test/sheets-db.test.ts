@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import {
+  clearUsersInGoogleSheets,
   generateUniqueId,
   SHEET_SCHEMA,
   syncUserToGoogleSheets,
@@ -215,6 +216,38 @@ describe("Google Sheets Metadata Database & Modular Adapter", () => {
       if (fs.existsSync(tmpFile)) {
         fs.unlinkSync(tmpFile);
       }
+    }
+  });
+
+  it("dispatches clear_non_admin_users webhook payload via clearUsersInGoogleSheets", async () => {
+    const previousUrl = process.env["GOOGLE_SHEETS_WEBHOOK_URL"];
+    const previousSecret = process.env["GOOGLE_SHEETS_WEBHOOK_SECRET"];
+    const fetchMock = vi.fn<typeof fetch>(
+      async () =>
+        new Response(JSON.stringify({ synced: true, removedCount: 3, remainingCount: 1 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+    );
+    process.env["GOOGLE_SHEETS_WEBHOOK_URL"] = "https://script.google.com/macros/s/test/exec";
+    process.env["GOOGLE_SHEETS_WEBHOOK_SECRET"] = "test-shared-secret";
+    vi.stubGlobal("fetch", fetchMock);
+
+    try {
+      const result = await clearUsersInGoogleSheets({
+        preserveSuperAdmins: true,
+        actorEmail: "admin@example.test",
+      });
+      expect(result.synced).toBe(true);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      const bodyStr = String(fetchMock.mock.calls[0]?.[1]?.body || "");
+      expect(bodyStr).toContain('"action":"clear_non_admin_users"');
+    } finally {
+      vi.unstubAllGlobals();
+      if (previousUrl === undefined) delete process.env["GOOGLE_SHEETS_WEBHOOK_URL"];
+      else process.env["GOOGLE_SHEETS_WEBHOOK_URL"] = previousUrl;
+      if (previousSecret === undefined) delete process.env["GOOGLE_SHEETS_WEBHOOK_SECRET"];
+      else process.env["GOOGLE_SHEETS_WEBHOOK_SECRET"] = previousSecret;
     }
   });
 });

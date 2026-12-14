@@ -880,5 +880,48 @@ describe("Production Platform Complete Verification Suite", () => {
       }
     }
     expect(hit429).toBe(true);
+
+    // 10. Super Admin can delete non-admin users and clear registered/existing student users
+    const usersBeforeCleanupRes = await api("/api/admin/users", { method: "GET" }, superJar);
+    expect(usersBeforeCleanupRes.status).toBe(200);
+    const usersBeforeCleanup = (await usersBeforeCleanupRes.json()) as {
+      users: Array<{ id: string; role: string; portalRole: string }>;
+    };
+    const superAdminRecord = usersBeforeCleanup.users.find((u) => u.portalRole === "super_admin");
+    const reviewerRecord = usersBeforeCleanup.users.find((u) => u.portalRole === "reviewer");
+    expect(superAdminRecord).toBeDefined();
+    expect(reviewerRecord).toBeDefined();
+
+    // Protected Super Admin cannot be deleted
+    const selfDelRes = await api(
+      `/api/admin/users/${superAdminRecord!.id}`,
+      { method: "DELETE" },
+      superJar,
+    );
+    expect(selfDelRes.status).toBe(400);
+
+    // Reviewer can be removed individually
+    const revDelRes = await api(
+      `/api/admin/users/${reviewerRecord!.id}`,
+      { method: "DELETE" },
+      superJar,
+    );
+    expect(revDelRes.status).toBe(200);
+
+    // Bulk clear removes remaining student accounts while preserving Super Admin
+    const bulkClearRes = await api(
+      "/api/admin/users/clear-non-admin",
+      { method: "POST" },
+      superJar,
+    );
+    expect(bulkClearRes.status).toBe(200);
+    const bulkClearJson = (await bulkClearRes.json()) as {
+      success: boolean;
+      removedCount: number;
+      remainingCount: number;
+    };
+    expect(bulkClearJson.success).toBe(true);
+    expect(bulkClearJson.removedCount).toBeGreaterThanOrEqual(1);
+    expect(bulkClearJson.remainingCount).toBe(1);
   }, 20_000);
 });

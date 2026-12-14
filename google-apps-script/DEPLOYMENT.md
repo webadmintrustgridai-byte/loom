@@ -13,19 +13,20 @@ This application uses **Google Sheets + Google Apps Script** as its synchronized
 
 In Apps Script, open **Project Settings (gear icon) → Script Properties** and add:
 
-| Property | Value |
-| --- | --- |
-| `SPREADSHEET_ID` | Your Google Spreadsheet ID |
-| `API_SHARED_SECRET` | A long random secret (e.g., 48+ chars) matching `GOOGLE_SHEETS_WEBHOOK_SECRET` in your server `.env` |
-| `REVIEWER_EMAILS` | Comma-separated email addresses of Reviewers and Super Admins |
-| `APPLICATION_BASE_URL` | Public HTTPS URL of your deployed web app (e.g., `https://portal.govenics.com`) |
+| Property               | Value                                                                                                |
+| ---------------------- | ---------------------------------------------------------------------------------------------------- |
+| `SPREADSHEET_ID`       | Your Google Spreadsheet ID                                                                           |
+| `API_SHARED_SECRET`    | A long random secret (e.g., 48+ chars) matching `GOOGLE_SHEETS_WEBHOOK_SECRET` in your server `.env` |
+| `REVIEWER_EMAILS`      | Comma-separated email addresses of Reviewers and Super Admins                                        |
+| `APPLICATION_BASE_URL` | Public HTTPS URL of your deployed web app (e.g., `https://portal.govenics.com`)                      |
 
-## 3. Initialize Tabs & Triggers
+## 3. Clean Existing / Registered Users & Initialize Tabs
 
-1. In the Apps Script editor toolbar, select **`authorizeRequiredServices`** and click **Run**.
-2. Grant Spreadsheet and Mail permissions when prompted. This automatically creates all **14 database tabs**:
-   `Users`, `Videos`, `Submissions`, `Reviews`, `Notifications`, `Categories`, `Tags`, `VideoTags`, `Channels`, `Groups`, `Folders`, `VideoTranscripts`, `ActivityLogs`, `DailyReports`.
-3. Select **`installDailyReportTrigger`** and click **Run** to schedule the automated daily status report email at 6:00 PM every day.
+1. To remove all previously registered and existing Student/Reviewer rows from `Users` while keeping your Super Admin row (`poojasri@trustgrid.ai`), select **`removeRegisteredAndExistingUsers`** and click **Run** (or **`resetPortalForCleanTesting`** to also clear test `Videos`, `Submissions`, `Reviews`, `Notifications`, and `ActivityLogs` rows).
+2. In the Apps Script editor toolbar, select **`authorizeRequiredServices`** and click **Run**.
+3. Grant Spreadsheet and Mail permissions when prompted. This automatically creates/updates all **15 database tabs** (including `AssessmentTopics` seeded with the 5 assessment topics):
+   `Users`, `Videos`, `Submissions`, `AssessmentTopics`, `Reviews`, `Notifications`, `Categories`, `Tags`, `VideoTags`, `Channels`, `Groups`, `Folders`, `VideoTranscripts`, `ActivityLogs`, `DailyReports`.
+4. Select **`installDailyReportTrigger`** and click **Run** to schedule the automated daily status report email at 6:00 PM every day.
 
 ## 4. Deploy as Web App
 
@@ -46,6 +47,7 @@ GOOGLE_SHEETS_WEBHOOK_SECRET=<same-secret-as-API_SHARED_SECRET>
 ```
 
 Optionally, for direct Service Account read/write via Google Sheets v4 API as well:
+
 ```env
 GOOGLE_SERVICE_ACCOUNT_EMAIL=<service-account>@<project>.iam.gserviceaccount.com
 GOOGLE_PRIVATE_KEY="-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY-----\n"

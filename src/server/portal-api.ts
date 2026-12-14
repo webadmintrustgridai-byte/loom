@@ -50,6 +50,7 @@ import {
   sanitizePlainText,
 } from "./security";
 import {
+  clearUsersInGoogleSheets,
   ensureSpreadsheetSchema,
   querySheetsViaAppsScript,
   syncUserToGoogleSheets,
@@ -77,7 +78,9 @@ import {
 import { enqueueTranscriptionJob, getDefaultTranscriptionLanguage } from "./transcription";
 import type { EnterpriseRole, VideoRecord } from "./types";
 import {
+  clearRegisteredUsers,
   createRegisteredUser,
+  deleteRegisteredUser,
   findUserByEmail,
   findUserById,
   getEffectivePortalRole,
@@ -163,6 +166,8 @@ function toSheetPayload(v: VideoRecord) {
     authorName: v.author.name,
     authorEmail: v.author.email,
     authorPhone: v.studentPhone || v.author.phone,
+    year: v.year || v.author.year,
+    semester: v.semester || v.author.semester,
     applicationNumber: v.applicationNumber || v.author.applicationNumber,
     originalFilename: v.originalFilename,
     storageKey: v.storageKey,
@@ -175,8 +180,12 @@ function toSheetPayload(v: VideoRecord) {
     tags: v.tags,
     ...(v.assignmentId ? { assignmentId: v.assignmentId } : {}),
     ...(v.assignmentTitle ? { assignmentTitle: v.assignmentTitle } : {}),
+    ...(v.submissionMethod ? { submissionMethod: v.submissionMethod } : {}),
     ...(v.cmsUrl ? { cmsUrl: v.cmsUrl } : {}),
     ...(v.cmsEntryId ? { cmsEntryId: v.cmsEntryId } : {}),
+    ...(v.cmsMediaId ? { cmsMediaId: v.cmsMediaId } : {}),
+    ...(v.cmsMediaUrl ? { cmsMediaUrl: v.cmsMediaUrl } : {}),
+    ...(v.cmsSyncStatus ? { cmsSyncStatus: v.cmsSyncStatus } : {}),
     reviewStatus: v.submissionStatus || v.moderationStatus,
     reviewerId: v.reviewerId,
     reviewDate: v.reviewDate,
@@ -1970,6 +1979,69 @@ export async function handlePortalApiRequest(
     return json({
       success: true,
       user: { ...updated, portalRole: getEffectivePortalRole(updated) },
+    });
+  }
+
+  if (adminUserPatchMatch && adminUserPatchMatch[1] && method === "DELETE") {
+    const actor = requireAdminPortalUser(request, ["super_admin"]);
+    const targetId = adminUserPatchMatch[1];
+    const target = findUserById(targetId);
+    if (!target) return err("User not found.", 404);
+    if (
+      target.id === actor.id ||
+      target.id === "usr-super-admin" ||
+      getEffectivePortalRole(target) === "super_admin"
+    ) {
+      return err("Protected Super Admin accounts cannot be deleted here.", 400);
+    }
+
+    const removed = deleteRegisteredUser(targetId);
+    if (!removed) return err("User not found.", 404);
+
+    const sheetsResult = await syncUserToGoogleSheets("delete", removed);
+    writeAuditLog({
+      userId: actor.id,
+      userName: actor.name,
+      userEmail: actor.email,
+      userRole: "super_admin",
+      ipAddress,
+      action: "admin.user_deleted",
+      result: "success",
+      entityType: "Users",
+      entityId: targetId,
+      details: `Removed user ${removed.email} (${removed.role}); Sheets sync=${sheetsResult.synced}`,
+    });
+
+    return json({ success: true, removed, sheetsSync: sheetsResult });
+  }
+
+  if (pathname === "/api/admin/users/clear-non-admin" && method === "POST") {
+    const actor = requireAdminPortalUser(request, ["super_admin"]);
+    const removed = clearRegisteredUsers({ preserveSuperAdmins: true });
+    const sheetsSync = await clearUsersInGoogleSheets({
+      preserveSuperAdmins: true,
+      actorEmail: actor.email,
+    });
+    const remainingCount = listRegisteredUsers().length;
+
+    writeAuditLog({
+      userId: actor.id,
+      userName: actor.name,
+      userEmail: actor.email,
+      userRole: "super_admin",
+      ipAddress,
+      action: "admin.users_cleared",
+      result: "success",
+      entityType: "Users",
+      entityId: actor.id,
+      details: `Removed ${removed.length} non-admin users (kept ${remainingCount} Super Admin); Sheets sync=${sheetsSync.synced}`,
+    });
+
+    return json({
+      success: true,
+      removedCount: removed.length,
+      remainingCount,
+      sheetsSync,
     });
   }
 

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { createFileRoute } from "@tanstack/react-router";
-import { ShieldAlert, UserPlus } from "lucide-react";
+import { ShieldAlert, Trash2, UserPlus } from "lucide-react";
 import { toast } from "sonner";
 import { useAdminStore } from "../lib/admin-store";
 import { apiFetch } from "../lib/csrf-fetch";
@@ -36,6 +36,7 @@ function AdminUsersPage() {
   const [password, setPassword] = useState("");
   const [newRole, setNewRole] = useState<"reviewer" | "super_admin" | "student">("reviewer");
   const [creating, setCreating] = useState(false);
+  const [clearing, setClearing] = useState(false);
 
   const loadUsers = useCallback(async () => {
     if (!isSuperAdmin) {
@@ -126,17 +127,76 @@ function AdminUsersPage() {
     }
   };
 
+  const removeUser = async (user: ManagedUser) => {
+    if (!window.confirm(`Remove user "${user.name}" (${user.email})?`)) return;
+    const res = await apiFetch(`/api/admin/users/${encodeURIComponent(user.id)}`, {
+      method: "DELETE",
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      success?: boolean;
+      error?: string;
+    };
+    if (res.ok && data.success) {
+      toast.success(`Removed ${user.email}.`);
+      await loadUsers();
+    } else {
+      toast.error(data.error || "Failed to remove user.");
+    }
+  };
+
+  const clearNonAdminUsers = async () => {
+    if (
+      !window.confirm(
+        "Remove all registered and existing non-admin users (Students & Reviewers) while keeping your Super Admin account?",
+      )
+    ) {
+      return;
+    }
+    setClearing(true);
+    try {
+      const res = await apiFetch("/api/admin/users/clear-non-admin", {
+        method: "POST",
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        success?: boolean;
+        removedCount?: number;
+        sheetsSync?: { synced?: boolean };
+        error?: string;
+      };
+      if (res.ok && data.success) {
+        const sheetsMsg = data.sheetsSync?.synced ? " and synced to Google Sheets" : "";
+        toast.success(`Removed ${data.removedCount ?? 0} non-admin users${sheetsMsg}.`);
+        await loadUsers();
+      } else {
+        toast.error(data.error || "Failed to clear users.");
+      }
+    } finally {
+      setClearing(false);
+    }
+  };
+
   const filtered = users.filter((u) => roleFilter === "all" || u.portalRole === roleFilter);
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold tracking-tight text-slate-900">
-          Users &amp; RBAC Management
-        </h1>
-        <p className="mt-1 text-sm text-slate-600">
-          Provision Reviewer, Super Admin, and Student accounts and enforce access policies.
-        </p>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-bold tracking-tight text-slate-900">
+            Users &amp; RBAC Management
+          </h1>
+          <p className="mt-1 text-sm text-slate-600">
+            Provision Reviewer, Super Admin, and Student accounts and enforce access policies.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => void clearNonAdminUsers()}
+          disabled={clearing || users.every((u) => u.portalRole === "super_admin")}
+          className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-50"
+        >
+          <Trash2 className="h-3.5 w-3.5" />
+          {clearing ? "Removing..." : "Remove Non-Admin Users"}
+        </button>
       </div>
 
       {/* Create Staff / Student Form */}
@@ -283,17 +343,29 @@ function AdminUsersPage() {
                       </span>
                     </td>
                     <td className="px-5 py-3 text-right">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          void patchUser(u.id, {
-                            accountStatus: u.accountStatus === "active" ? "suspended" : "active",
-                          })
-                        }
-                        className="rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-                      >
-                        {u.accountStatus === "active" ? "Suspend" : "Activate"}
-                      </button>
+                      <div className="inline-flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void patchUser(u.id, {
+                              accountStatus: u.accountStatus === "active" ? "suspended" : "active",
+                            })
+                          }
+                          className="rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                        >
+                          {u.accountStatus === "active" ? "Suspend" : "Activate"}
+                        </button>
+                        {u.portalRole !== "super_admin" && (
+                          <button
+                            type="button"
+                            onClick={() => void removeUser(u)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-rose-200 px-2.5 py-1 text-xs font-semibold text-rose-700 hover:bg-rose-50"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                            Remove
+                          </button>
+                        )}
+                      </div>
                     </td>
                   </tr>
                 ))

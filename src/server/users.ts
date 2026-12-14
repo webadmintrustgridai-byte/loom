@@ -405,3 +405,40 @@ export function updateRegisteredUser(
   saveUsersDb();
   return toSafeUser(updated);
 }
+
+/** Remove a single registered user record by ID. Returns the deleted safe profile or null. */
+export function deleteRegisteredUser(id: string): SafeUserProfile | null {
+  loadUsersDb();
+  const idx = memoryUsers.findIndex((u) => u.id === id);
+  if (idx === -1) return null;
+  const [removed] = memoryUsers.splice(idx, 1);
+  if (!removed) return null;
+  saveUsersDb();
+  return toSafeUser(removed);
+}
+
+/**
+ * Remove registered/existing users (by default preserving Super Admin accounts so admin portal stays accessible).
+ */
+export function clearRegisteredUsers(options?: {
+  preserveSuperAdmins?: boolean | undefined;
+}): SafeUserProfile[] {
+  loadUsersDb();
+  const preserveSuperAdmins = options?.preserveSuperAdmins !== false;
+  const removed: SafeUserProfile[] = [];
+  const kept: RegisteredUserRecord[] = [];
+
+  for (const user of memoryUsers) {
+    if (preserveSuperAdmins && getEffectivePortalRole(user) === "super_admin") {
+      kept.push(user);
+    } else {
+      removed.push(toSafeUser(user));
+    }
+  }
+
+  if (removed.length > 0) {
+    memoryUsers = kept;
+    saveUsersDb();
+  }
+  return removed;
+}
