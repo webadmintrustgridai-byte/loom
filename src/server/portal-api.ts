@@ -1,9 +1,12 @@
+import crypto from "node:crypto";
 import { SCREENING_ASSIGNMENTS, getAssignmentById } from "../lib/assignments";
 import {
+  validateAcademicYear,
   validateApplicationNumber,
   validateEmail,
   validateFullName,
   validatePhone,
+  validateSemester,
   validateVideoSubmissionFile,
 } from "../lib/validation";
 import { writeAuditLog, queryAuditLogs, formatAuditLogsCsv } from "./audit-logs";
@@ -220,8 +223,120 @@ export async function handlePortalApiRequest(
   }
 
   // =========================================================================
-  // 2. STUDENT PORTAL AUTH & PROFILE (/api/student/auth/*, /api/student/profile)
+  // 2. STUDENT PORTAL CHECK-IN, AUTH & PROFILE (/api/student/*)
   // =========================================================================
+  if (pathname === "/api/student/session/start" && method === "POST") {
+    const rl = checkRateLimit(request, "student_checkin", 40, 60_000);
+    if (!rl.allowed) {
+      return err("Too many check-in attempts. Please wait a moment.", 429);
+    }
+
+    const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
+    if (!body) return err("Invalid request payload.", 400);
+
+    const nameRes = validateFullName(String(body["name"] || ""));
+    const emailRes = validateEmail(String(body["email"] || ""));
+    const phoneRes = validatePhone(String(body["phone"] || ""));
+    const yearRes = validateAcademicYear(String(body["year"] || ""));
+    const semesterRes = validateSemester(String(body["semester"] || ""));
+    const rawAppNum = sanitizePlainText(body["applicationNumber"], 32).toUpperCase();
+
+    const fieldErrors: Record<string, string> = {};
+    if (!nameRes.valid && nameRes.error) fieldErrors["name"] = nameRes.error;
+    if (!emailRes.valid && emailRes.error) fieldErrors["email"] = emailRes.error;
+    if (!phoneRes.valid && phoneRes.error) fieldErrors["phone"] = phoneRes.error;
+    if (!yearRes.valid && yearRes.error) fieldErrors["year"] = yearRes.error;
+    if (!semesterRes.valid && semesterRes.error) fieldErrors["semester"] = semesterRes.error;
+    if (rawAppNum) {
+      const appCheck = validateApplicationNumber(rawAppNum);
+      if (!appCheck.valid && appCheck.error) fieldErrors["applicationNumber"] = appCheck.error;
+    }
+
+    if (Object.keys(fieldErrors).length > 0) {
+      const firstError =
+        Object.values(fieldErrors)[0] || "Please fill in all required student details.";
+      return json({ success: false, error: firstError, fieldErrors }, 400);
+    }
+
+    const existing = findUserByEmail(emailRes.normalized);
+    if (existing && isAdminOrReviewerRole(existing)) {
+      return err(
+        "Administrator accounts must sign in through the dedicated Admin Portal at /admin/login.",
+        403,
+      );
+    }
+    if (existing && existing.accountStatus === "suspended") {
+      return err("This student account has been suspended. Please contact support.", 403);
+    }
+
+    const generatedAppNumber =
+      rawAppNum || existing?.applicationNumber || `STU-${Date.now().toString().slice(-6)}`;
+
+    let safeUser: ReturnType<typeof createRegisteredUser>;
+    let syncAction: "register" | "update_profile" = "register";
+
+    if (existing) {
+      syncAction = "update_profile";
+      safeUser = updateRegisteredUser(existing.id, {
+        name: nameRes.normalized,
+        phone: phoneRes.normalized,
+        year: yearRes.normalized,
+        semester: semesterRes.normalized,
+        applicationNumber: generatedAppNumber,
+        ...(typeof body["organization"] === "string" && body["organization"].trim()
+          ? { organization: sanitizePlainText(body["organization"], 120) }
+          : {}),
+      }) || { ...existing, name: nameRes.normalized, phone: phoneRes.normalized };
+    } else {
+      safeUser = createRegisteredUser({
+        name: nameRes.normalized,
+        email: emailRes.normalized,
+        phone: phoneRes.normalized,
+        year: yearRes.normalized,
+        semester: semesterRes.normalized,
+        applicationNumber: generatedAppNumber,
+        organization: sanitizePlainText(body["organization"], 120) || "Student Candidate",
+        designation: `${yearRes.normalized} · ${semesterRes.normalized}`,
+        password: crypto.randomBytes(24).toString("hex"),
+        role: "student",
+        userCategory: "student",
+      });
+    }
+
+    const sheetsRes = await syncUserToGoogleSheets(syncAction, safeUser);
+    writeAuditLog({
+      userId: safeUser.id,
+      userName: safeUser.name,
+      userEmail: safeUser.email,
+      userRole: "student",
+      ipAddress,
+      action: "student.checkin",
+      result: "success",
+      entityType: "Users",
+      entityId: safeUser.id,
+      details: `Passwordless check-in (${yearRes.normalized}, ${semesterRes.normalized})`,
+    });
+
+    const cookie = createSessionCookieHeader(safeUser.id, "student", request);
+    const csrfCookie = createCsrfCookieHeader(createCsrfToken(), request);
+    const headers = new Headers({
+      "Content-Type": "application/json",
+      "Cache-Control": "no-store",
+    });
+    headers.append("Set-Cookie", cookie);
+    headers.append("Set-Cookie", csrfCookie);
+
+    return new Response(
+      JSON.stringify({
+        success: true,
+        user: { ...safeUser, portalRole: "student" },
+        sheetsSynced: sheetsRes.synced,
+        message: "Student session started successfully.",
+      }),
+      { status: 200, headers },
+    );
+  }
+
   if (pathname === "/api/student/auth/register" && method === "POST") {
     const rl = checkRateLimit(request, "student_register", 30, 60_000);
     if (!rl.allowed) {
@@ -476,9 +591,22 @@ export async function handlePortalApiRequest(
       updates.phone = p.normalized;
     }
     if (body["applicationNumber"] !== undefined) {
-      const a = validateApplicationNumber(String(body["applicationNumber"]));
-      if (!a.valid) return err(a.error || "Invalid application number.", 400);
-      updates.applicationNumber = a.normalized;
+      const rawApp = String(body["applicationNumber"]).trim();
+      if (rawApp) {
+        const a = validateApplicationNumber(rawApp);
+        if (!a.valid) return err(a.error || "Invalid application number.", 400);
+        updates.applicationNumber = a.normalized;
+      }
+    }
+    if (body["year"] !== undefined) {
+      const y = validateAcademicYear(String(body["year"]));
+      if (!y.valid) return err(y.error || "Invalid academic year.", 400);
+      updates.year = y.normalized;
+    }
+    if (body["semester"] !== undefined) {
+      const sem = validateSemester(String(body["semester"]));
+      if (!sem.valid) return err(sem.error || "Invalid semester.", 400);
+      updates.semester = sem.normalized;
     }
     if (typeof body["organization"] === "string") {
       updates.organization = sanitizePlainText(body["organization"], 120);
@@ -573,13 +701,20 @@ export async function handlePortalApiRequest(
       (formData.get("studentPhone") as string) || dbProfile?.phone || user.phone || "",
       24,
     );
-    const applicationNumber = sanitizePlainText(
+    const year = sanitizePlainText((formData.get("year") as string) || dbProfile?.year || "", 40);
+    const semester = sanitizePlainText(
+      (formData.get("semester") as string) || dbProfile?.semester || "",
+      40,
+    );
+    const rawAppInput = sanitizePlainText(
       (formData.get("applicationNumber") as string) ||
         dbProfile?.applicationNumber ||
         user.applicationNumber ||
         "",
       32,
     ).toUpperCase();
+    const applicationNumber =
+      rawAppInput || (year && semester ? `STU-${Date.now().toString().slice(-6)}` : "");
 
     const fieldErrors: Record<string, string> = {};
     const nameCheck = validateFullName(studentName);
@@ -588,6 +723,24 @@ export async function handlePortalApiRequest(
     if (!emailCheck.valid && emailCheck.error) fieldErrors["studentEmail"] = emailCheck.error;
     const phoneCheck = validatePhone(studentPhone);
     if (!phoneCheck.valid && phoneCheck.error) fieldErrors["studentPhone"] = phoneCheck.error;
+
+    let normalizedYear = dbProfile?.year || "";
+    let normalizedSemester = dbProfile?.semester || "";
+    if (year) {
+      const yearCheck = validateAcademicYear(year);
+      if (!yearCheck.valid && yearCheck.error) fieldErrors["year"] = yearCheck.error;
+      else normalizedYear = yearCheck.normalized;
+    } else if (!rawAppInput) {
+      fieldErrors["year"] = "Academic year is required.";
+    }
+    if (semester) {
+      const semCheck = validateSemester(semester);
+      if (!semCheck.valid && semCheck.error) fieldErrors["semester"] = semCheck.error;
+      else normalizedSemester = semCheck.normalized;
+    } else if (!rawAppInput) {
+      fieldErrors["semester"] = "Semester is required.";
+    }
+
     const appCheck = validateApplicationNumber(applicationNumber);
     if (!appCheck.valid && appCheck.error) fieldErrors["applicationNumber"] = appCheck.error;
 
@@ -613,14 +766,18 @@ export async function handlePortalApiRequest(
       return json({ success: false, error: firstErr, fieldErrors: combinedErrors }, 400);
     }
 
-    // Persist updated student phone / applicationNumber on user profile if changed
+    // Persist updated student phone / year / semester / applicationNumber on user profile if changed
     if (
       dbProfile &&
       (phoneCheck.normalized !== dbProfile.phone ||
+        normalizedYear !== (dbProfile.year || "") ||
+        normalizedSemester !== (dbProfile.semester || "") ||
         appCheck.normalized !== dbProfile.applicationNumber)
     ) {
       updateRegisteredUser(user.id, {
         phone: phoneCheck.normalized,
+        ...(normalizedYear ? { year: normalizedYear } : {}),
+        ...(normalizedSemester ? { semester: normalizedSemester } : {}),
         applicationNumber: appCheck.normalized,
       });
     }
@@ -661,6 +818,8 @@ export async function handlePortalApiRequest(
         name: nameCheck.normalized,
         email: emailCheck.normalized,
         phone: phoneCheck.normalized,
+        ...(normalizedYear ? { year: normalizedYear } : {}),
+        ...(normalizedSemester ? { semester: normalizedSemester } : {}),
         applicationNumber: appCheck.normalized,
       },
       originalFilename: fileObj.name || storageKey,
@@ -682,6 +841,8 @@ export async function handlePortalApiRequest(
       category: assignmentTitle || "Student Submission",
       ...(assignmentId ? { assignmentId } : {}),
       ...(assignmentTitle ? { assignmentTitle } : {}),
+      ...(normalizedYear ? { year: normalizedYear } : {}),
+      ...(normalizedSemester ? { semester: normalizedSemester } : {}),
       applicationNumber: appCheck.normalized,
       studentPhone: phoneCheck.normalized,
       cmsUrl: `/videos/${videoId}`,
@@ -700,6 +861,8 @@ export async function handlePortalApiRequest(
       submissionId,
       video: videoRecord,
       studentPhone: phoneCheck.normalized,
+      ...(normalizedYear ? { year: normalizedYear } : {}),
+      ...(normalizedSemester ? { semester: normalizedSemester } : {}),
       applicationNumber: appCheck.normalized,
       initialStatus: "Submitted",
     });

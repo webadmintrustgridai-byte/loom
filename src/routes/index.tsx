@@ -1,5 +1,5 @@
 import { Navigate, createFileRoute } from "@tanstack/react-router";
 
 export const Route = createFileRoute("/")({
-  component: () => <Navigate to="/student/dashboard" />,
+  component: () => <Navigate to="/student/record" />,
 });

@@ -25,6 +25,8 @@ const SCHEMA = {
     "full_name",
     "email",
     "phone",
+    "year",
+    "semester",
     "application_number",
     "organization",
     "designation",
@@ -66,6 +68,8 @@ const SCHEMA = {
     "student_name",
     "student_email",
     "student_phone",
+    "year",
+    "semester",
     "application_number",
     "video_id",
     "file_name",
@@ -188,7 +192,9 @@ function getOrCreateSheet(ss, tabName) {
     existingHeaders.forEach(function (header, index) {
       if (header === "password_hash") obsoleteColumns.push(index + 1);
     });
-    obsoleteColumns.sort(function (a, b) { return b - a; });
+    obsoleteColumns.sort(function (a, b) {
+      return b - a;
+    });
     obsoleteColumns.forEach(function (column) {
       sheet.deleteColumn(column);
     });
@@ -243,11 +249,7 @@ function installDailyReportTrigger() {
       ScriptApp.deleteTrigger(trigger);
     }
   });
-  ScriptApp.newTrigger("sendDailyStatusReport")
-    .timeBased()
-    .everyDays(1)
-    .atHour(18)
-    .create();
+  ScriptApp.newTrigger("sendDailyStatusReport").timeBased().everyDays(1).atHour(18).create();
   return "Daily report trigger scheduled for 6:00 PM daily.";
 }
 
@@ -333,8 +335,12 @@ function getReviewerEmails() {
   const properties = PropertiesService.getScriptProperties();
   return (properties.getProperty("REVIEWER_EMAILS") || "")
     .split(",")
-    .map(function (email) { return email.trim().toLowerCase(); })
-    .filter(function (email) { return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email); });
+    .map(function (email) {
+      return email.trim().toLowerCase();
+    })
+    .filter(function (email) {
+      return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
+    });
 }
 
 function saveNotification(notification) {
@@ -342,7 +348,15 @@ function saveNotification(notification) {
   upsertRow(sheet, "Notifications", "notification_id", notification);
 }
 
-function sendNotificationEmail(recipient, eventType, subject, message, submissionId, cmsUrl, htmlOverride) {
+function sendNotificationEmail(
+  recipient,
+  eventType,
+  subject,
+  message,
+  submissionId,
+  cmsUrl,
+  htmlOverride,
+) {
   const notification = {
     notification_id: Utilities.getUuid(),
     user_id: "",
@@ -387,7 +401,10 @@ function notifyReviewers(video) {
     "Submission ID: " + submissionId,
     "Submitted: " + timestamp,
     "CMS Link: " + (cmsUrl || "Pending generation"),
-    "Review Dashboard: " + (dashboardUrl ? dashboardUrl.replace(/\/$/, "") + "/admin/reviews/" + submissionId : "Open Super Admin Portal"),
+    "Review Dashboard: " +
+      (dashboardUrl
+        ? dashboardUrl.replace(/\/$/, "") + "/admin/reviews/" + submissionId
+        : "Open Super Admin Portal"),
   ].join("\n");
   recipients.forEach(function (recipient) {
     sendNotificationEmail(
@@ -412,15 +429,21 @@ function notifyStudent(video) {
   const template = templates[status];
   if (!template || !video.author_email) return;
 
-  const dashboardUrl = PropertiesService.getScriptProperties().getProperty("APPLICATION_BASE_URL") || "";
+  const dashboardUrl =
+    PropertiesService.getScriptProperties().getProperty("APPLICATION_BASE_URL") || "";
   const message = [
     "Your video submission review status has been updated.",
     "Submission ID: " + video.video_id,
     "Status: " + video.review_status,
     video.review_comments ? "Reviewer feedback: " + video.review_comments : "",
     video.rejection_reason ? "Reason: " + video.rejection_reason : "",
-    "Student Portal: " + (dashboardUrl ? dashboardUrl.replace(/\/$/, "") + "/student/submissions" : "Sign in to your Student Portal."),
-  ].filter(Boolean).join("\n");
+    "Student Portal: " +
+      (dashboardUrl
+        ? dashboardUrl.replace(/\/$/, "") + "/student/submissions"
+        : "Sign in to your Student Portal."),
+  ]
+    .filter(Boolean)
+    .join("\n");
   sendNotificationEmail(
     video.author_email,
     template[0],
@@ -515,15 +538,16 @@ function constantTimeEquals(a, b) {
   let difference = a.length ^ b.length;
   const length = Math.max(a.length, b.length);
   for (let i = 0; i < length; i++) {
-    difference |= (a.charCodeAt(i % (a.length || 1)) || 0) ^
-      (b.charCodeAt(i % (b.length || 1)) || 0);
+    difference |=
+      (a.charCodeAt(i % (a.length || 1)) || 0) ^ (b.charCodeAt(i % (b.length || 1)) || 0);
   }
   return difference === 0;
 }
 
 function jsonResponse(data) {
-  return ContentService.createTextOutput(JSON.stringify(data))
-    .setMimeType(ContentService.MimeType.JSON);
+  return ContentService.createTextOutput(JSON.stringify(data)).setMimeType(
+    ContentService.MimeType.JSON,
+  );
 }
 
 function doGet() {
@@ -539,7 +563,8 @@ function doPost(e) {
   const lock = LockService.getScriptLock();
   try {
     const raw = e && e.postData && e.postData.contents;
-    if (!raw || raw.length > 2000000) return jsonResponse({ synced: false, error: "Invalid request." });
+    if (!raw || raw.length > 2000000)
+      return jsonResponse({ synced: false, error: "Invalid request." });
     const body = JSON.parse(raw);
     const expectedSecret = PropertiesService.getScriptProperties().getProperty("API_SHARED_SECRET");
     if (!expectedSecret || !constantTimeEquals(body.apiSecret, expectedSecret)) {
@@ -593,6 +618,8 @@ function doPost(e) {
         full_name: user.name,
         email: user.email,
         phone: user.phone || "",
+        year: user.year || "",
+        semester: user.semester || "",
         application_number: user.applicationNumber || "",
         organization: user.organization || "",
         designation: user.designation || "",
@@ -652,7 +679,11 @@ function doPost(e) {
           const expected = String(body.filters[k] || "").toLowerCase();
           if (expected) {
             rows = rows.filter(function (r) {
-              return String(r[k] || "").toLowerCase().indexOf(expected) !== -1;
+              return (
+                String(r[k] || "")
+                  .toLowerCase()
+                  .indexOf(expected) !== -1
+              );
             });
           }
         });
@@ -722,12 +753,7 @@ function doPost(e) {
         rejection_reason: "",
         resubmission_count: 0,
       };
-      upsertRow(
-        getOrCreateSheet(ss, "Submissions"),
-        "Submissions",
-        "submission_id",
-        submission,
-      );
+      upsertRow(getOrCreateSheet(ss, "Submissions"), "Submissions", "submission_id", submission);
     }
 
     if (body.entity === "video" && action === "upload") notifyReviewers(record);

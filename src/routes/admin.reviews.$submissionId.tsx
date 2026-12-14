@@ -35,6 +35,8 @@ type AdminSubmissionDetail = {
   studentName: string;
   studentEmail: string;
   studentPhone: string;
+  year?: string;
+  semester?: string;
   applicationNumber: string;
   title: string;
   description: string;
@@ -307,7 +309,8 @@ function AdminSubmissionReviewDetailPage() {
               </div>
               <div className="flex items-center gap-2 text-slate-700">
                 <Hash className="h-4 w-4 text-slate-400" />
-                Application #{sub.applicationNumber} · Resubmissions: {sub.resubmissionCount}
+                {sub.year && sub.semester ? `${sub.year} · ${sub.semester} · ` : ""}
+                Ref #{sub.applicationNumber} · Resubmissions: {sub.resubmissionCount}
               </div>
               <div className="flex items-center gap-2 text-slate-700">
                 <Mail className="h-4 w-4 text-slate-400" />

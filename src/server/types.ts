@@ -59,6 +59,8 @@ export type VideoAuthor = {
   name: string;
   email: string;
   phone?: string | undefined;
+  year?: string | undefined;
+  semester?: string | undefined;
   applicationNumber?: string | undefined;
   avatar?: string | undefined;
   role?: string | undefined;
@@ -96,6 +98,8 @@ export type VideoRecord = {
   assignmentTitle?: string | undefined;
   applicationNumber?: string | undefined;
   studentPhone?: string | undefined;
+  year?: string | undefined;
+  semester?: string | undefined;
   cmsUrl?: string | undefined;
   cmsEntryId?: string | undefined;
   cmsMediaId?: string | undefined;
@@ -167,6 +171,8 @@ export type SubmissionRecord = {
   studentName: string;
   studentEmail: string;
   studentPhone: string;
+  year?: string | undefined;
+  semester?: string | undefined;
   applicationNumber: string;
   assignmentId?: string | undefined;
   assignmentTitle?: string | undefined;

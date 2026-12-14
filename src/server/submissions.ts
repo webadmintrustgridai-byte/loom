@@ -157,6 +157,8 @@ export function createSubmissionRecord(input: {
   submissionId?: string | undefined;
   video: VideoRecord;
   studentPhone?: string | undefined;
+  year?: string | undefined;
+  semester?: string | undefined;
   applicationNumber?: string | undefined;
   initialStatus?: SubmissionWorkflowStatus | undefined;
 }): SubmissionRecord {
@@ -172,6 +174,12 @@ export function createSubmissionRecord(input: {
     studentName: input.video.author.name,
     studentEmail: input.video.author.email,
     studentPhone: input.studentPhone || input.video.studentPhone || input.video.author.phone || "",
+    ...(input.year || input.video.year || input.video.author.year
+      ? { year: input.year || input.video.year || input.video.author.year }
+      : {}),
+    ...(input.semester || input.video.semester || input.video.author.semester
+      ? { semester: input.semester || input.video.semester || input.video.author.semester }
+      : {}),
     applicationNumber:
       input.applicationNumber ||
       input.video.applicationNumber ||

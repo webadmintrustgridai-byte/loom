@@ -226,6 +226,36 @@ export function validateFullName(raw: string): {
   return { valid: true, normalized };
 }
 
+export function validateAcademicYear(raw: string): {
+  valid: boolean;
+  normalized: string;
+  error?: string;
+} {
+  const normalized = (raw || "").trim().replace(/\s+/g, " ");
+  if (!normalized) {
+    return { valid: false, normalized, error: "Academic year is required." };
+  }
+  if (normalized.length > 40) {
+    return { valid: false, normalized, error: "Academic year cannot exceed 40 characters." };
+  }
+  return { valid: true, normalized };
+}
+
+export function validateSemester(raw: string): {
+  valid: boolean;
+  normalized: string;
+  error?: string;
+} {
+  const normalized = (raw || "").trim().replace(/\s+/g, " ");
+  if (!normalized) {
+    return { valid: false, normalized, error: "Semester is required." };
+  }
+  if (normalized.length > 40) {
+    return { valid: false, normalized, error: "Semester cannot exceed 40 characters." };
+  }
+  return { valid: true, normalized };
+}
+
 export type StudentFormValidationResult = {
   valid: boolean;
   errors: Record<string, string>;
@@ -236,7 +266,9 @@ export function validateStudentSubmissionFields(input: {
   name: string;
   email: string;
   phone: string;
-  applicationNumber: string;
+  year?: string | undefined;
+  semester?: string | undefined;
+  applicationNumber?: string | undefined;
 }): StudentFormValidationResult {
   const errors: Record<string, string> = {};
   const nameRes = validateFullName(input.name);
@@ -248,8 +280,24 @@ export function validateStudentSubmissionFields(input: {
   const phoneRes = validatePhone(input.phone);
   if (!phoneRes.valid && phoneRes.error) errors["phone"] = phoneRes.error;
 
-  const appRes = validateApplicationNumber(input.applicationNumber);
-  if (!appRes.valid && appRes.error) errors["applicationNumber"] = appRes.error;
+  if (input.year !== undefined) {
+    const yearRes = validateAcademicYear(input.year);
+    if (!yearRes.valid && yearRes.error) errors["year"] = yearRes.error;
+  } else if (!input.applicationNumber?.trim()) {
+    errors["year"] = "Academic year is required.";
+  }
+
+  if (input.semester !== undefined) {
+    const semRes = validateSemester(input.semester);
+    if (!semRes.valid && semRes.error) errors["semester"] = semRes.error;
+  } else if (!input.applicationNumber?.trim()) {
+    errors["semester"] = "Semester is required.";
+  }
+
+  if (input.applicationNumber?.trim()) {
+    const appRes = validateApplicationNumber(input.applicationNumber);
+    if (!appRes.valid && appRes.error) errors["applicationNumber"] = appRes.error;
+  }
 
   return {
     valid: Object.keys(errors).length === 0,

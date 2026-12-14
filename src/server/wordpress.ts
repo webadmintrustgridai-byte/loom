@@ -25,6 +25,8 @@ function getWordPressConfig(): {
   apiUrl: string;
   mediaApiUrl: string;
   meApiUrl: string;
+  username: string;
+  rawPassword: string;
   authorization: string;
   appUrl: string;
   uploadMedia: boolean;
@@ -57,6 +59,8 @@ function getWordPressConfig(): {
     apiUrl: `${parsedUrl.origin}/wp-json/wp/v2/${postType}`,
     mediaApiUrl: `${parsedUrl.origin}/wp-json/wp/v2/media`,
     meApiUrl: `${parsedUrl.origin}/wp-json/wp/v2/users/me`,
+    username,
+    rawPassword: appPassword,
     authorization: `Basic ${Buffer.from(`${username}:${appPassword.replace(/\s/g, "")}`).toString(
       "base64",
     )}`,
@@ -67,21 +71,115 @@ function getWordPressConfig(): {
   };
 }
 
+type WordPressSessionAuth = {
+  cookieHeader: string;
+  nonce: string;
+};
+
+async function authenticateWordPressSession(
+  origin: string,
+  username: string,
+  password: string,
+): Promise<{ session?: WordPressSessionAuth; error?: string }> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 15_000);
+  try {
+    const jar = new Map<string, string>();
+    const collectCookies = (res: Response) => {
+      const fn = (res.headers as unknown as { getSetCookie?: () => string[] }).getSetCookie;
+      const list = typeof fn === "function" ? fn.call(res.headers) : [];
+      for (const line of list) {
+        const pair = line.split(";")[0] || "";
+        const eqIdx = pair.indexOf("=");
+        if (eqIdx > 0) {
+          jar.set(pair.slice(0, eqIdx).trim(), pair.slice(eqIdx + 1).trim());
+        }
+      }
+    };
+    const buildCookieHeader = () =>
+      Array.from(jar.entries())
+        .map(([k, v]) => `${k}=${v}`)
+        .join("; ");
+
+    const pre = await fetch(`${origin}/wp-login.php`, {
+      method: "GET",
+      redirect: "manual",
+      signal: controller.signal,
+    }).catch(() => null);
+    if (pre) collectCookies(pre);
+
+    const form = new URLSearchParams({
+      log: username,
+      pwd: password,
+      "wp-submit": "Log In",
+      redirect_to: `${origin}/wp-admin/`,
+      testcookie: "1",
+    });
+
+    const loginRes = await fetch(`${origin}/wp-login.php`, {
+      method: "POST",
+      redirect: "manual",
+      signal: controller.signal,
+      headers: {
+        "Content-Type": "application/x-www-form-urlencoded",
+        Cookie: buildCookieHeader() || "wordpress_test_cookie=WP%20Cookie%20check",
+      },
+      body: form.toString(),
+    });
+    collectCookies(loginRes);
+
+    const loggedIn = Array.from(jar.keys()).some((k) => k.startsWith("wordpress_logged_in"));
+    if (!loggedIn) {
+      const html = await loginRes.text().catch(() => "");
+      const errMatch = html.match(/<div id="login_error"[^>]*>([\s\S]*?)<\/div>/i);
+      const cleanMsg = errMatch?.[1]
+        ? errMatch[1]
+            .replace(/<[^>]+>/g, " ")
+            .replace(/\s+/g, " ")
+            .trim()
+        : `WordPress wp-login returned HTTP ${loginRes.status}`;
+      return { error: cleanMsg };
+    }
+
+    const nonceRes = await fetch(`${origin}/wp-admin/admin-ajax.php?action=rest-nonce`, {
+      method: "GET",
+      signal: controller.signal,
+      headers: { Cookie: buildCookieHeader() },
+    });
+    const nonce = (await nonceRes.text()).trim();
+    if (!nonceRes.ok || !nonce || nonce === "0" || nonce === "-1") {
+      return { error: "Could not obtain WordPress REST session nonce after login." };
+    }
+
+    return { session: { cookieHeader: buildCookieHeader(), nonce } };
+  } catch (err) {
+    return {
+      error: err instanceof Error ? err.message : "WordPress cookie login failed.",
+    };
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
 async function wordpressFetch(
   url: string,
   authorization: string,
   init: RequestInit,
   timeoutMs = 15_000,
+  sessionAuth?: WordPressSessionAuth | null,
 ): Promise<Response> {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), timeoutMs);
   try {
+    const authHeaders: Record<string, string> = sessionAuth
+      ? { Cookie: sessionAuth.cookieHeader, "X-WP-Nonce": sessionAuth.nonce }
+      : { Authorization: authorization };
     return await fetch(url, {
       ...init,
       signal: controller.signal,
       redirect: "error",
       headers: {
-        Authorization: authorization,
+        ...authHeaders,
         ...init.headers,
       },
     });
@@ -113,9 +211,9 @@ function postContent(
     `<p>Submission ID: ${escapeHtml(video.id)}</p>`,
     `<p>Student: ${escapeHtml(video.author.name)}</p>`,
     `<p>Student email: ${escapeHtml(video.author.email)}</p>`,
-    video.applicationNumber
-      ? `<p>Application number: ${escapeHtml(video.applicationNumber)}</p>`
-      : "",
+    video.year ? `<p>Year: ${escapeHtml(video.year)}</p>` : "",
+    video.semester ? `<p>Semester: ${escapeHtml(video.semester)}</p>` : "",
+    video.applicationNumber ? `<p>Reference ID: ${escapeHtml(video.applicationNumber)}</p>` : "",
     `<p>Assignment: ${escapeHtml(video.assignmentTitle || video.category)}</p>`,
     `<p>Review status: ${escapeHtml(video.submissionStatus || video.moderationStatus)}</p>`,
     video.reviewComments ? `<p>Reviewer comments: ${escapeHtml(video.reviewComments)}</p>` : "",
@@ -135,17 +233,27 @@ async function readPost(
   apiUrl: string,
   authorization: string,
   slug: string,
-): Promise<WordPressPost | null> {
+  sessionAuth?: WordPressSessionAuth | null,
+): Promise<{ post: WordPressPost | null; unauthorized?: boolean }> {
   const searchUrl = new URL(apiUrl);
   searchUrl.searchParams.set("slug", slug);
   searchUrl.searchParams.set("status", "private");
   searchUrl.searchParams.set("_fields", "id,link");
-  const response = await wordpressFetch(searchUrl.toString(), authorization, { method: "GET" });
+  const response = await wordpressFetch(
+    searchUrl.toString(),
+    authorization,
+    { method: "GET" },
+    15_000,
+    sessionAuth,
+  );
+  if ((response.status === 401 || response.status === 403) && !sessionAuth) {
+    return { post: null, unauthorized: true };
+  }
   if (!response.ok) {
     throw new Error(`WordPress lookup failed with HTTP ${response.status}.`);
   }
   const posts = (await response.json()) as WordPressPost[];
-  return posts[0] || null;
+  return { post: posts[0] || null };
 }
 
 export async function uploadMediaToWordPress(
@@ -153,6 +261,7 @@ export async function uploadMediaToWordPress(
   authorization: string,
   video: VideoRecord,
   fileBuffer: Buffer,
+  sessionAuth?: WordPressSessionAuth | null,
 ): Promise<WordPressMedia | null> {
   const safeFilename = (video.originalFilename || `${video.id}.webm`).replace(
     /[^a-zA-Z0-9._-]/g,
@@ -170,6 +279,7 @@ export async function uploadMediaToWordPress(
       body: new Uint8Array(fileBuffer),
     },
     60_000,
+    sessionAuth,
   );
   if (!response.ok) {
     throw new Error(`WordPress Media upload failed with HTTP ${response.status}.`);
@@ -218,48 +328,101 @@ export async function syncWordPressSubmission(
     return { synced: false, reason: "WordPress application credentials are not configured." };
   }
 
-  let mediaInfo: WordPressMedia | null = null;
-  if (config.uploadMedia && options?.fileBuffer && !video.cmsMediaId) {
-    try {
-      mediaInfo = await uploadMediaToWordPress(
-        config.mediaApiUrl,
-        config.authorization,
-        video,
-        options.fileBuffer,
-      );
-    } catch (err) {
-      return {
-        synced: false,
-        reason: err instanceof Error ? err.message : "WordPress media upload failed.",
-      };
-    }
-  }
-
   const slug = `video-submission-${video.id}`.toLowerCase().replace(/[^a-z0-9-]/g, "-");
-  const payload = {
+  const buildPayload = (uploadedMedia: WordPressMedia | null) => ({
     title: `Video submission ${video.id}`,
     slug,
     status: "private",
     content: postContent(
       video,
       config.appUrl,
-      mediaInfo ? { id: mediaInfo.id, sourceUrl: mediaInfo.source_url } : undefined,
+      uploadedMedia ? { id: uploadedMedia.id, sourceUrl: uploadedMedia.source_url } : undefined,
     ),
     comment_status: "closed",
     ping_status: "closed",
-    ...(mediaInfo ? { featured_media: mediaInfo.id } : {}),
-  };
+    ...(uploadedMedia ? { featured_media: uploadedMedia.id } : {}),
+  });
 
   try {
-    const existing = video.cmsEntryId
-      ? { id: Number(video.cmsEntryId), link: video.cmsUrl || "" }
-      : await readPost(config.apiUrl, config.authorization, slug);
+    let mediaInfo: WordPressMedia | null = null;
+    let sessionAuth: WordPressSessionAuth | null = null;
+    let existing: WordPressPost | null = null;
+
+    if (video.cmsEntryId) {
+      existing = { id: Number(video.cmsEntryId), link: video.cmsUrl || "" };
+    } else {
+      const firstLookup = await readPost(config.apiUrl, config.authorization, slug);
+      if (firstLookup.unauthorized) {
+        const sessionRes = await authenticateWordPressSession(
+          config.origin,
+          config.username,
+          config.rawPassword,
+        );
+        if (!sessionRes.session) {
+          return {
+            synced: false,
+            reason: `WordPress REST auth returned HTTP 401 and login failed: ${sessionRes.error || "invalid credentials"}`,
+          };
+        }
+        sessionAuth = sessionRes.session;
+        const retryLookup = await readPost(config.apiUrl, config.authorization, slug, sessionAuth);
+        existing = retryLookup.post;
+      } else {
+        existing = firstLookup.post;
+      }
+    }
+
+    if (config.uploadMedia && options?.fileBuffer && !video.cmsMediaId) {
+      try {
+        mediaInfo = await uploadMediaToWordPress(
+          config.mediaApiUrl,
+          config.authorization,
+          video,
+          options.fileBuffer,
+          sessionAuth,
+        );
+      } catch (err) {
+        return {
+          synced: false,
+          reason: err instanceof Error ? err.message : "WordPress media upload failed.",
+        };
+      }
+    }
+
+    const payload = buildPayload(mediaInfo);
     const endpoint = existing ? `${config.apiUrl}/${existing.id}` : config.apiUrl;
-    const response = await wordpressFetch(endpoint, config.authorization, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    });
+    let response = await wordpressFetch(
+      endpoint,
+      config.authorization,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      },
+      15_000,
+      sessionAuth,
+    );
+    if ((response.status === 401 || response.status === 403) && !sessionAuth) {
+      const sessionRes = await authenticateWordPressSession(
+        config.origin,
+        config.username,
+        config.rawPassword,
+      );
+      if (sessionRes.session) {
+        sessionAuth = sessionRes.session;
+        response = await wordpressFetch(
+          endpoint,
+          config.authorization,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(payload),
+          },
+          15_000,
+          sessionAuth,
+        );
+      }
+    }
     if (!response.ok) {
       return {
         synced: false,
@@ -335,12 +498,37 @@ export async function testWordPressConnection(): Promise<{
   }
 
   try {
-    const res = await wordpressFetch(
+    let res = await wordpressFetch(
       config.meApiUrl,
       config.authorization,
       { method: "GET" },
       10_000,
     );
+    if (res.status === 401 || res.status === 403) {
+      const sessionAttempt = await authenticateWordPressSession(
+        config.origin,
+        config.username,
+        config.rawPassword,
+      );
+      if (sessionAttempt.session) {
+        res = await wordpressFetch(
+          config.meApiUrl,
+          config.authorization,
+          { method: "GET" },
+          10_000,
+          sessionAttempt.session,
+        );
+      } else if (sessionAttempt.error) {
+        return {
+          configured: true,
+          connected: false,
+          cmsOrigin: config.origin,
+          postType,
+          mediaUploadEnabled,
+          error: `WordPress REST auth returned HTTP ${res.status} and wp-login failed: ${sessionAttempt.error}. Verify Application Password or reset password for '${config.username}' in WP Admin.`,
+        };
+      }
+    }
     if (!res.ok) {
       return {
         configured: true,
@@ -348,7 +536,7 @@ export async function testWordPressConnection(): Promise<{
         cmsOrigin: config.origin,
         postType,
         mediaUploadEnabled,
-        error: `WordPress REST authentication returned HTTP ${res.status}. Verify Application Password is enabled for this WordPress user.`,
+        error: `WordPress REST authentication returned HTTP ${res.status}. Verify Application Password is enabled for '${config.username}'.`,
       };
     }
     const me = (await res.json()) as { name?: string; slug?: string };

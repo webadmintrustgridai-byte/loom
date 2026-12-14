@@ -52,7 +52,9 @@ function StudentDashboardPage() {
         <div className="flex flex-col gap-6 md:flex-row md:items-center md:justify-between">
           <div>
             <span className="inline-flex items-center rounded-full bg-white/15 px-3 py-1 text-xs font-semibold backdrop-blur">
-              Application #{user?.applicationNumber || "Pending"}
+              {user?.year && user?.semester
+                ? `${user.year} · ${user.semester}`
+                : user?.applicationNumber || "Student Session"}
             </span>
             <h1 className="mt-3 text-2xl sm:text-3xl font-bold tracking-tight">
               Hello, {user?.name || "Student"}

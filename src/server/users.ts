@@ -8,6 +8,8 @@ export type RegisteredUserRecord = {
   name: string;
   email: string;
   phone: string;
+  year?: string | undefined;
+  semester?: string | undefined;
   applicationNumber?: string | undefined;
   organization: string;
   organizationId?: string | undefined;
@@ -121,6 +123,8 @@ function upsertSeededEnvAccount(cfg: {
   password: string;
   name: string;
   phone?: string;
+  year?: string;
+  semester?: string;
   applicationNumber?: string;
   organization: string;
   designation: string;
@@ -140,6 +144,8 @@ function upsertSeededEnvAccount(cfg: {
         accountStatus: "active",
         passwordHash: hashPassword(cfg.password),
         ...(cfg.phone ? { phone: cfg.phone } : {}),
+        ...(cfg.year ? { year: cfg.year } : {}),
+        ...(cfg.semester ? { semester: cfg.semester } : {}),
         ...(cfg.applicationNumber ? { applicationNumber: cfg.applicationNumber } : {}),
         updatedAt: now,
       };
@@ -153,6 +159,8 @@ function upsertSeededEnvAccount(cfg: {
     name: cfg.name,
     email: normalizedEmail,
     phone: cfg.phone || "",
+    ...(cfg.year ? { year: cfg.year } : {}),
+    ...(cfg.semester ? { semester: cfg.semester } : {}),
     ...(cfg.applicationNumber ? { applicationNumber: cfg.applicationNumber } : {}),
     organization: cfg.organization,
     designation: cfg.designation,
@@ -170,6 +178,7 @@ function upsertSeededEnvAccount(cfg: {
 function seedEnvConfiguredAdminUsers(): void {
   let dirty = false;
 
+  // Keep only a single configured Administrator (Super Admin)
   const superEmail = process.env["SUPER_ADMIN_EMAIL"]?.trim();
   const superPass = process.env["SUPER_ADMIN_PASSWORD"]?.trim();
   const superName = process.env["SUPER_ADMIN_NAME"]?.trim() || "Super Administrator";
@@ -186,22 +195,6 @@ function seedEnvConfiguredAdminUsers(): void {
       }) || dirty;
   }
 
-  const revEmail = process.env["REVIEWER_ADMIN_EMAIL"]?.trim();
-  const revPass = process.env["REVIEWER_ADMIN_PASSWORD"]?.trim();
-  const revName = process.env["REVIEWER_ADMIN_NAME"]?.trim() || "Lead Reviewer";
-  if (revEmail && revPass) {
-    dirty =
-      upsertSeededEnvAccount({
-        id: "usr-lead-reviewer",
-        email: revEmail,
-        password: revPass,
-        name: revName,
-        organization: "TRUSTGRID Review Team",
-        designation: "Reviewer",
-        role: "reviewer",
-      }) || dirty;
-  }
-
   const demoStudentEmail = process.env["DEMO_STUDENT_EMAIL"]?.trim();
   const demoStudentPass = process.env["DEMO_STUDENT_PASSWORD"]?.trim();
   const demoStudentName = process.env["DEMO_STUDENT_NAME"]?.trim() || "Aarav Sharma";
@@ -215,9 +208,11 @@ function seedEnvConfiguredAdminUsers(): void {
         password: demoStudentPass,
         name: demoStudentName,
         phone: demoStudentPhone,
+        year: "3rd Year",
+        semester: "Semester 6",
         applicationNumber: demoStudentApp,
         organization: "TRUSTGRID Candidate",
-        designation: "Student Applicant",
+        designation: "Student",
         role: "student",
       }) || dirty;
   }
@@ -301,6 +296,8 @@ export function createRegisteredUser(input: {
   name: string;
   email: string;
   phone: string;
+  year?: string | undefined;
+  semester?: string | undefined;
   applicationNumber?: string | undefined;
   organization: string;
   organizationId?: string | undefined;
@@ -333,6 +330,8 @@ export function createRegisteredUser(input: {
     name: input.name.trim(),
     email: normalizedEmail,
     phone: input.phone.trim(),
+    ...(input.year?.trim() ? { year: input.year.trim() } : {}),
+    ...(input.semester?.trim() ? { semester: input.semester.trim() } : {}),
     ...(input.applicationNumber?.trim()
       ? { applicationNumber: input.applicationNumber.trim().toUpperCase() }
       : {}),
@@ -359,6 +358,8 @@ export function updateRegisteredUser(
   updates: {
     name?: string | undefined;
     phone?: string | undefined;
+    year?: string | undefined;
+    semester?: string | undefined;
     applicationNumber?: string | undefined;
     organization?: string | undefined;
     organizationId?: string | undefined;
@@ -382,6 +383,8 @@ export function updateRegisteredUser(
     ...existing,
     ...(updates.name !== undefined ? { name: updates.name.trim() } : {}),
     ...(updates.phone !== undefined ? { phone: updates.phone.trim() } : {}),
+    ...(updates.year !== undefined ? { year: updates.year.trim() } : {}),
+    ...(updates.semester !== undefined ? { semester: updates.semester.trim() } : {}),
     ...(updates.applicationNumber !== undefined
       ? { applicationNumber: updates.applicationNumber.trim().toUpperCase() }
       : {}),

@@ -179,7 +179,9 @@ export function StudentShell({ children }: { children: ReactNode }) {
               <div className="leading-tight">
                 <p className="text-xs font-semibold text-slate-900">{user?.name || "Student"}</p>
                 <p className="text-[11px] text-slate-500">
-                  {user?.applicationNumber || user?.email || ""}
+                  {user?.year && user?.semester
+                    ? `${user.year} · ${user.semester}`
+                    : user?.applicationNumber || user?.email || ""}
                 </p>
               </div>
             </div>
@@ -190,7 +192,7 @@ export function StudentShell({ children }: { children: ReactNode }) {
               className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-rose-50 hover:text-rose-700 hover:border-rose-200 transition-colors"
             >
               <LogOut className="h-4 w-4" />
-              <span className="hidden sm:inline">Sign Out</span>
+              <span className="hidden sm:inline">Switch Student</span>
             </button>
           </div>
         </div>
@@ -236,10 +238,12 @@ export function StudentShell({ children }: { children: ReactNode }) {
 
             <div className="rounded-2xl border border-indigo-100 bg-gradient-to-br from-indigo-50 to-white p-4">
               <p className="text-xs font-bold uppercase tracking-wide text-indigo-700">
-                Application Profile
+                Active Student Session
               </p>
               <p className="mt-1.5 text-sm font-semibold text-slate-900">
-                {user?.applicationNumber || "Complete Profile"}
+                {user?.year && user?.semester
+                  ? `${user.year} · ${user.semester}`
+                  : user?.applicationNumber || "Student Session"}
               </p>
               <p className="mt-0.5 text-xs text-slate-600 truncate">{user?.email}</p>
               <Link

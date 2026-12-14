@@ -607,7 +607,56 @@ describe("Production Platform Complete Verification Suite", () => {
     expect(logsJson.logs.some((l) => l.action === "review.reupload_requested")).toBe(true);
     expect(logsJson.logs.every((l) => Boolean(l.ipAddress))).toBe(true);
 
-    // 8. Demo Student & Removed Supabase Verification
+    // 8. Passwordless Student Check-In (Name + Email + Mobile + Year + Semester, No Password Required)
+    const guestJar: Record<string, string> = {};
+    await api("/api/csrf", { method: "GET" }, guestJar);
+    const checkinRes = await api(
+      "/api/student/session/start",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: "Priya Menon",
+          email: "priya.menon@college.edu",
+          phone: "+91 98450 11223",
+          year: "2nd Year",
+          semester: "Semester 4",
+        }),
+      },
+      guestJar,
+    );
+    expect(checkinRes.status).toBe(200);
+    const checkinJson = (await checkinRes.json()) as {
+      user: { name: string; year: string; semester: string };
+    };
+    expect(checkinJson.user.year).toBe("2nd Year");
+    expect(checkinJson.user.semester).toBe("Semester 4");
+
+    // Passwordless checked-in student is still strictly blocked (403) from Admin endpoints
+    const guestOnAdmin = await api("/api/admin/dashboard", { method: "GET" }, guestJar);
+    expect(guestOnAdmin.status).toBe(403);
+
+    // Checked-in student can submit video directly with Year & Semester without Application Number
+    const quickForm = new FormData();
+    quickForm.append(
+      "file",
+      new File([buildValidMp4Bytes().buffer as ArrayBuffer], "quick.mp4", { type: "video/mp4" }),
+    );
+    quickForm.append("title", "Quick Check-In Intro");
+    quickForm.append("durationSec", "45");
+    const quickSubmit = await api(
+      "/api/student/submissions",
+      { method: "POST", body: quickForm },
+      guestJar,
+    );
+    expect(quickSubmit.status).toBe(201);
+    const quickSubmitJson = (await quickSubmit.json()) as {
+      submission: { year?: string; semester?: string };
+    };
+    expect(quickSubmitJson.submission.year).toBe("2nd Year");
+    expect(quickSubmitJson.submission.semester).toBe("Semester 4");
+
+    // 9. Demo Student & Removed Supabase Verification
     const demoStudentLogin = await api(
       "/api/student/auth/login",
       {

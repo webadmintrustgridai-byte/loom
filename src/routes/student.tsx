@@ -1,11 +1,6 @@
 import { useEffect } from "react";
-import {
-  Navigate,
-  Outlet,
-  createFileRoute,
-  useRouterState,
-  useNavigate,
-} from "@tanstack/react-router";
+import { Outlet, createFileRoute, useRouterState, useNavigate } from "@tanstack/react-router";
+import { StudentCheckIn } from "../components/student-checkin";
 import { StudentShell } from "../components/student-shell";
 import { StudentStoreProvider, useStudentStore } from "../lib/student-store";
 
@@ -26,14 +21,14 @@ function StudentGuard() {
   const pathname = useRouterState({ select: (s) => s.location.pathname });
   const navigate = useNavigate();
 
-  const isAuthPage = pathname === "/student/login" || pathname === "/student/signup";
+  const isLegacyAuthPage = pathname === "/student/login" || pathname === "/student/signup";
 
   useEffect(() => {
     if (!authReady) return;
-    if (user && isAuthPage) {
-      void navigate({ to: "/student/dashboard" });
+    if (user && isLegacyAuthPage) {
+      void navigate({ to: "/student/record" });
     }
-  }, [authReady, user, isAuthPage, navigate]);
+  }, [authReady, user, isLegacyAuthPage, navigate]);
 
   if (!authReady) {
     return (
@@ -46,12 +41,9 @@ function StudentGuard() {
     );
   }
 
-  if (isAuthPage) {
-    return <Outlet />;
-  }
-
+  // Students never need a password or login wall; present basic check-in in-place
   if (!user) {
-    return <Navigate to="/student/login" />;
+    return <StudentCheckIn />;
   }
 
   return (

@@ -44,6 +44,8 @@ export const SHEET_SCHEMA = {
     "student_name",
     "student_email",
     "student_phone",
+    "year",
+    "semester",
     "application_number",
     "video_id",
     "file_name",
@@ -120,6 +122,8 @@ export type SheetUserPayload = {
   name: string;
   email: string;
   phone?: string | undefined;
+  year?: string | undefined;
+  semester?: string | undefined;
   applicationNumber?: string | undefined;
   organization?: string | undefined;
   designation?: string | undefined;
@@ -795,6 +799,8 @@ export async function syncUserToGoogleSheets(
     name: user.name,
     email: user.email,
     phone: user.phone,
+    year: user.year,
+    semester: user.semester,
     applicationNumber: user.applicationNumber,
     organization: user.organization,
     designation: user.designation,
@@ -1123,6 +1129,8 @@ export async function syncSubmissionToGoogleSheets(
     studentName: string;
     studentEmail: string;
     studentPhone: string;
+    year?: string | undefined;
+    semester?: string | undefined;
     applicationNumber: string;
     videoId: string;
     fileName: string;
@@ -1146,6 +1154,8 @@ export async function syncSubmissionToGoogleSheets(
     student_name: sub.studentName,
     student_email: sub.studentEmail,
     student_phone: sub.studentPhone,
+    year: sub.year || "",
+    semester: sub.semester || "",
     application_number: sub.applicationNumber,
     video_id: sub.videoId,
     file_name: sub.fileName,

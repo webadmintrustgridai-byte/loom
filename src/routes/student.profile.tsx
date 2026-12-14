@@ -17,6 +17,8 @@ function StudentProfilePage() {
 
   const [name, setName] = useState(user?.name || "");
   const [phone, setPhone] = useState(user?.phone || "");
+  const [year, setYear] = useState(user?.year || "1st Year");
+  const [semester, setSemester] = useState(user?.semester || "Semester 1");
   const [applicationNumber, setApplicationNumber] = useState(user?.applicationNumber || "");
   const [organization, setOrganization] = useState(user?.organization || "");
   const [designation, setDesignation] = useState(user?.designation || "");
@@ -35,8 +37,10 @@ function StudentProfilePage() {
     if (!nCheck.valid && nCheck.error) errors["name"] = nCheck.error;
     const pCheck = validatePhone(phone);
     if (!pCheck.valid && pCheck.error) errors["phone"] = pCheck.error;
-    const aCheck = validateApplicationNumber(applicationNumber);
-    if (!aCheck.valid && aCheck.error) errors["applicationNumber"] = aCheck.error;
+    if (applicationNumber.trim()) {
+      const aCheck = validateApplicationNumber(applicationNumber);
+      if (!aCheck.valid && aCheck.error) errors["applicationNumber"] = aCheck.error;
+    }
 
     if (Object.keys(errors).length > 0) {
       setFieldErrors(errors);
@@ -49,7 +53,11 @@ function StudentProfilePage() {
     const res = await updateProfile({
       name: name.trim(),
       phone: phone.trim(),
-      applicationNumber: applicationNumber.trim().toUpperCase(),
+      year: year.trim(),
+      semester: semester.trim(),
+      ...(applicationNumber.trim()
+        ? { applicationNumber: applicationNumber.trim().toUpperCase() }
+        : {}),
       organization: organization.trim(),
       designation: designation.trim(),
       bio: bio.trim(),
@@ -132,8 +140,47 @@ function StudentProfilePage() {
           </div>
 
           <div>
+            <label className="block text-xs font-semibold text-slate-700">Year *</label>
+            <select
+              value={year}
+              onChange={(e) => setYear(e.target.value)}
+              className="mt-1.5 w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm outline-none focus:border-indigo-500"
+            >
+              {["1st Year", "2nd Year", "3rd Year", "4th Year", "Postgraduate"].map((y) => (
+                <option key={y} value={y}>
+                  {y}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-slate-700">Semester *</label>
+            <select
+              value={semester}
+              onChange={(e) => setSemester(e.target.value)}
+              className="mt-1.5 w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm outline-none focus:border-indigo-500"
+            >
+              {[
+                "Semester 1",
+                "Semester 2",
+                "Semester 3",
+                "Semester 4",
+                "Semester 5",
+                "Semester 6",
+                "Semester 7",
+                "Semester 8",
+              ].map((s) => (
+                <option key={s} value={s}>
+                  {s}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
             <label className="block text-xs font-semibold text-slate-700">
-              Application Number *
+              Reference / Roll Number
             </label>
             <input
               type="text"

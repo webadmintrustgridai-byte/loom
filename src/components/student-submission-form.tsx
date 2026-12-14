@@ -64,6 +64,8 @@ export function StudentSubmissionForm({
   const [studentName, setStudentName] = useState(user?.name || "");
   const [studentEmail, setStudentEmail] = useState(user?.email || "");
   const [studentPhone, setStudentPhone] = useState(user?.phone || "");
+  const [year, setYear] = useState(user?.year || "1st Year");
+  const [semester, setSemester] = useState(user?.semester || "Semester 1");
   const [applicationNumber, setApplicationNumber] = useState(user?.applicationNumber || "");
   const [language, setLanguage] = useState("English");
   const [autoTranscribe, setAutoTranscribe] = useState(true);
@@ -83,9 +85,11 @@ export function StudentSubmissionForm({
       if (!studentName) setStudentName(user.name || "");
       if (!studentEmail) setStudentEmail(user.email || "");
       if (!studentPhone) setStudentPhone(user.phone || "");
+      if (!year && user.year) setYear(user.year);
+      if (!semester && user.semester) setSemester(user.semester);
       if (!applicationNumber) setApplicationNumber(user.applicationNumber || "");
     }
-  }, [user, studentName, studentEmail, studentPhone, applicationNumber]);
+  }, [user, studentName, studentEmail, studentPhone, year, semester, applicationNumber]);
 
   useEffect(() => {
     if (defaultAssignmentId && !title) {
@@ -134,7 +138,9 @@ export function StudentSubmissionForm({
       name: studentName,
       email: studentEmail,
       phone: studentPhone,
-      applicationNumber,
+      year,
+      semester,
+      ...(applicationNumber.trim() ? { applicationNumber } : {}),
     });
     if (!fieldValidation.valid) {
       Object.assign(nextErrors, fieldValidation.errors);
@@ -165,7 +171,11 @@ export function StudentSubmissionForm({
       formData.append("studentName", studentName.trim());
       formData.append("studentEmail", studentEmail.trim());
       formData.append("studentPhone", studentPhone.trim());
-      formData.append("applicationNumber", applicationNumber.trim().toUpperCase());
+      formData.append("year", year.trim());
+      formData.append("semester", semester.trim());
+      if (applicationNumber.trim()) {
+        formData.append("applicationNumber", applicationNumber.trim().toUpperCase());
+      }
       formData.append("durationSec", String(Math.round(asset!.durationSec)));
       formData.append("language", language);
       formData.append("autoTranscribe", String(autoTranscribe));
@@ -377,15 +387,61 @@ export function StudentSubmissionForm({
         </div>
 
         <div>
-          <label className="block text-xs font-semibold text-slate-700">Application Number *</label>
+          <label className="block text-xs font-semibold text-slate-700">Year *</label>
+          <select
+            value={year}
+            onChange={(e) => setYear(e.target.value)}
+            className="mt-1.5 w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm outline-none focus:border-indigo-500"
+          >
+            {["1st Year", "2nd Year", "3rd Year", "4th Year", "Postgraduate"].map((y) => (
+              <option key={y} value={y}>
+                {y}
+              </option>
+            ))}
+          </select>
+          {fieldErrors["year"] && (
+            <p className="mt-1 text-xs text-rose-600">{fieldErrors["year"]}</p>
+          )}
+        </div>
+
+        <div>
+          <label className="block text-xs font-semibold text-slate-700">Semester *</label>
+          <select
+            value={semester}
+            onChange={(e) => setSemester(e.target.value)}
+            className="mt-1.5 w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm outline-none focus:border-indigo-500"
+          >
+            {[
+              "Semester 1",
+              "Semester 2",
+              "Semester 3",
+              "Semester 4",
+              "Semester 5",
+              "Semester 6",
+              "Semester 7",
+              "Semester 8",
+            ].map((s) => (
+              <option key={s} value={s}>
+                {s}
+              </option>
+            ))}
+          </select>
+          {fieldErrors["semester"] && (
+            <p className="mt-1 text-xs text-rose-600">{fieldErrors["semester"]}</p>
+          )}
+        </div>
+
+        <div>
+          <label className="block text-xs font-semibold text-slate-700">
+            Reference / Roll Number (Optional)
+          </label>
           <div className="relative mt-1.5">
             <Hash className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
             <input
               type="text"
-              required
               value={applicationNumber}
               onChange={(e) => setApplicationNumber(e.target.value.toUpperCase())}
-              placeholder="APP-2026-104"
+              placeholder="Auto-assigned if blank"
               className="w-full rounded-xl border border-slate-200 bg-white py-2.5 pl-9 pr-3 text-sm uppercase outline-none focus:border-indigo-500"
             />
           </div>
@@ -484,23 +540,6 @@ export function StudentSubmissionForm({
             Generate speech transcript and pacing analysis
           </label>
         </div>
-      </div>
-
-      <div className="rounded-2xl border border-slate-100 bg-slate-50 px-4 py-3 text-xs text-slate-600 flex flex-wrap items-center justify-between gap-2">
-        <span>
-          {asset
-            ? `Ready: ${asset.fileName} · ${Math.round(asset.durationSec)}s · ${(asset.sizeBytes / (1024 * 1024)).toFixed(2)} MB`
-            : "No video attached yet — record or select a file above."}
-        </span>
-        <span className="font-medium text-indigo-700">
-          {stage === "validating"
-            ? "Step 1/3: Validating details..."
-            : stage === "uploading"
-              ? "Step 2/3: Uploading video file..."
-              : stage === "cms_sync"
-                ? "Step 3/3: Publishing to CMS & notifying reviewers..."
-                : "Pipeline: Preview -> Validate -> CMS Sync -> Review Queue"}
-        </span>
       </div>
 
       <button
