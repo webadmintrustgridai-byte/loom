@@ -1459,7 +1459,12 @@ export async function querySheetsViaAppsScript(
   const webhookUrl = process.env["GOOGLE_SHEETS_WEBHOOK_URL"]?.trim();
   const secret = process.env["GOOGLE_SHEETS_WEBHOOK_SECRET"]?.trim();
   if (!webhookUrl || !secret) {
-    return { ok: false, records: [], error: "Apps Script webhook URL or secret not configured." };
+    return {
+      ok: false,
+      records: [],
+      error:
+        "Apps Script webhook URL or GOOGLE_SHEETS_WEBHOOK_SECRET is not configured in server .env.",
+    };
   }
   try {
     const res = await fetch(webhookUrl, {

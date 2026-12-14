@@ -41,8 +41,10 @@ type FailedSubmission = {
 
 const SHEET_TABS = [
   "Submissions",
-  "Reviews",
+  "Videos",
   "Users",
+  "AssessmentTopics",
+  "Reviews",
   "Notifications",
   "ActivityLogs",
   "DailyReports",
@@ -53,6 +55,7 @@ function AdminCmsPage() {
   const [failedRows, setFailedRows] = useState<FailedSubmission[]>([]);
   const [selectedTab, setSelectedTab] = useState("Submissions");
   const [sheetRows, setSheetRows] = useState<Array<Record<string, unknown>>>([]);
+  const [sheetError, setSheetError] = useState<string | null>(null);
   const [loadingSheet, setLoadingSheet] = useState(false);
   const [busy, setBusy] = useState(false);
 
@@ -98,6 +101,7 @@ function AdminCmsPage() {
   const inspectSheetTab = async (tab: string) => {
     setSelectedTab(tab);
     setLoadingSheet(true);
+    setSheetError(null);
     try {
       const res = await fetch(`/api/admin/cms/sheets-query?tab=${encodeURIComponent(tab)}`, {
         credentials: "include",
@@ -107,7 +111,10 @@ function AdminCmsPage() {
           rows?: Array<Record<string, unknown>>;
           error?: string;
         };
-        if (data.error) toast.warning(data.error);
+        if (data.error) {
+          setSheetError(data.error);
+          toast.warning(data.error);
+        }
         setSheetRows(Array.isArray(data.rows) ? data.rows : []);
       }
     } finally {
@@ -198,9 +205,14 @@ function AdminCmsPage() {
                 <Database className="h-5 w-5 text-emerald-600" />
                 Google Sheets + Apps Script DB
               </div>
-              {status.googleSheets.webhookReachable || status.googleSheets.configured ? (
+              {(status.googleSheets.webhookConfigured && status.googleSheets.webhookReachable) ||
+              status.googleSheets.configured ? (
                 <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold text-emerald-700">
                   <CheckCircle2 className="h-3.5 w-3.5" /> Connected
+                </span>
+              ) : status.googleSheets.webhookReachable ? (
+                <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2.5 py-0.5 text-xs font-semibold text-amber-800">
+                  <XCircle className="h-3.5 w-3.5" /> Needs Webhook Secret
                 </span>
               ) : (
                 <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2.5 py-0.5 text-xs font-semibold text-amber-800">
@@ -211,8 +223,17 @@ function AdminCmsPage() {
             <p className="text-xs text-slate-600">
               Sheet ID: {status.googleSheets.spreadsheetIdMasked || "Not configured"} · Service
               Account: {status.googleSheets.configured ? "Yes" : "No"} · Apps Script Reachable:{" "}
-              {status.googleSheets.webhookReachable ? "Yes" : "No"}
+              {status.googleSheets.webhookReachable ? "Yes" : "No"} · Webhook Secret:{" "}
+              {status.googleSheets.webhookConfigured ? "Configured" : "Not configured"}
             </p>
+            {status.googleSheets.webhookReachable &&
+              !status.googleSheets.webhookConfigured &&
+              !status.googleSheets.configured && (
+                <p className="rounded-xl bg-amber-50 p-2.5 text-xs text-amber-800">
+                  Set <code>GOOGLE_SHEETS_WEBHOOK_SECRET</code> in server <code>.env</code> matching{" "}
+                  <code>API_SHARED_SECRET</code> in Google Apps Script Script Properties.
+                </p>
+              )}
             <button
               type="button"
               disabled={busy}
@@ -284,6 +305,11 @@ function AdminCmsPage() {
             ))}
           </div>
         </div>
+        {sheetError && (
+          <div className="rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-800">
+            {sheetError}
+          </div>
+        )}
         {loadingSheet ? (
           <p className="text-xs text-slate-500">Querying Apps Script database...</p>
         ) : sheetRows.length === 0 ? (

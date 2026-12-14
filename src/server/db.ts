@@ -190,6 +190,9 @@ export function updateVideo(id: string, updates: Partial<VideoRecord>): VideoRec
     ownerId: existing.ownerId, // Prevent client ownership tampering
     updatedAt: new Date().toISOString(),
   };
+  if (updates.cmsSyncStatus === "synced" && updates.cmsSyncError === undefined) {
+    delete updated.cmsSyncError;
+  }
 
   memoryVideos[index] = updated;
   saveDb();

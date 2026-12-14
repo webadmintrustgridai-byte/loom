@@ -272,6 +272,9 @@ export function updateSubmissionCmsStatus(
     reviewStatus: nextStatus,
     updatedAt: now,
   };
+  if (cms.cmsSyncStatus === "synced") {
+    delete updated.cmsSyncError;
+  }
 
   cachedSubmissions[idx] = updated;
   saveSubmissionsDb();
@@ -282,7 +285,11 @@ export function updateSubmissionCmsStatus(
     ...(cms.cmsMediaId ? { cmsMediaId: cms.cmsMediaId } : {}),
     ...(cms.cmsMediaUrl ? { cmsMediaUrl: cms.cmsMediaUrl } : {}),
     cmsSyncStatus: cms.cmsSyncStatus,
-    ...(cms.cmsSyncError !== undefined ? { cmsSyncError: cms.cmsSyncError } : {}),
+    ...(cms.cmsSyncStatus === "synced"
+      ? { cmsSyncError: undefined }
+      : cms.cmsSyncError !== undefined
+        ? { cmsSyncError: cms.cmsSyncError }
+        : {}),
     ...(cms.cmsSyncStatus === "synced" ? { cmsSyncedAt: now } : {}),
     submissionStatus: nextStatus,
     moderationStatus: mapWorkflowToModeration(nextStatus),
