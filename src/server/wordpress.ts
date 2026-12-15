@@ -1,4 +1,5 @@
 import type { VideoRecord } from "./types";
+import { findUserById, updateRegisteredUser } from "./users";
 
 type WordPressPost = {
   id: number;
@@ -23,6 +24,7 @@ export type WordPressSyncResult = {
 function getWordPressConfig(): {
   origin: string;
   apiUrl: string;
+  pagesApiUrl: string;
   mediaApiUrl: string;
   meApiUrl: string;
   username: string;
@@ -57,6 +59,7 @@ function getWordPressConfig(): {
   return {
     origin: parsedUrl.origin,
     apiUrl: `${parsedUrl.origin}/wp-json/wp/v2/${postType}`,
+    pagesApiUrl: `${parsedUrl.origin}/wp-json/wp/v2/pages`,
     mediaApiUrl: `${parsedUrl.origin}/wp-json/wp/v2/media`,
     meApiUrl: `${parsedUrl.origin}/wp-json/wp/v2/users/me`,
     username,
@@ -268,6 +271,74 @@ async function readPost(
   return { post: posts[0] || null };
 }
 
+type WordPressPage = {
+  id: number;
+  link: string;
+  content?: { raw?: string; rendered?: string };
+};
+
+async function readPage(
+  pagesApiUrl: string,
+  authorization: string,
+  slug: string,
+  sessionAuth?: WordPressSessionAuth | null,
+): Promise<WordPressPage | null> {
+  const searchUrl = new URL(pagesApiUrl);
+  searchUrl.searchParams.set("slug", slug);
+  searchUrl.searchParams.set("status", "private");
+  searchUrl.searchParams.set("_fields", "id,link,content");
+  const response = await wordpressFetch(
+    searchUrl.toString(),
+    authorization,
+    { method: "GET" },
+    15_000,
+    sessionAuth,
+  );
+  if (!response.ok) {
+    throw new Error(`WordPress page lookup failed with HTTP ${response.status}.`);
+  }
+  const pages = (await response.json()) as WordPressPage[];
+  return pages[0] || null;
+}
+
+function candidateSlug(video: VideoRecord): string {
+  const candidateId = video.applicationNumber || video.ownerId;
+  return `student-${candidateId}`.toLowerCase().replace(/[^a-z0-9-]/g, "-");
+}
+
+function candidatePageContent(
+  video: VideoRecord,
+  mediaInfo: WordPressMedia | null,
+  appUrl: string,
+): string {
+  const candidateId = escapeHtml(video.applicationNumber || video.ownerId);
+  const studentName = escapeHtml(video.author.name);
+  const mediaUrl = mediaInfo?.source_url || video.cmsMediaUrl;
+  const playerUrl = appUrl ? `${appUrl}/videos/${encodeURIComponent(video.id)}` : "";
+  const submissionMarker = `data-submission-id="${escapeHtml(video.id)}"`;
+  return [
+    `<h2>Student Profile</h2>`,
+    `<ul>`,
+    `<li><strong>Candidate ID:</strong> ${candidateId}</li>`,
+    `<li><strong>Student name:</strong> ${studentName}</li>`,
+    `<li><strong>Registration status:</strong> Active</li>`,
+    `<li><strong>Assessment status:</strong> In Progress</li>`,
+    `</ul>`,
+    `<h2>Video Assessments</h2>`,
+    `<section ${submissionMarker}>`,
+    `<h3>${escapeHtml(video.assignmentTitle || video.title)}</h3>`,
+    `<p>Submitted: ${escapeHtml(video.createdAt)}</p>`,
+    `<p>Submission ID: ${escapeHtml(video.id)}</p>`,
+    mediaUrl ? `<p><a href="${escapeHtml(mediaUrl)}">Open submitted video</a></p>` : "",
+    playerUrl
+      ? `<p><a href="${escapeHtml(playerUrl)}">Open authorized assessment review</a></p>`
+      : "",
+    `</section>`,
+  ]
+    .filter(Boolean)
+    .join("\n");
+}
+
 export async function uploadMediaToWordPress(
   mediaApiUrl: string,
   authorization: string,
@@ -340,56 +411,9 @@ export async function syncWordPressSubmission(
     return { synced: false, reason: "WordPress application credentials are not configured." };
   }
 
-  const slug = `video-submission-${video.id}`.toLowerCase().replace(/[^a-z0-9-]/g, "-");
-  const buildPayload = (uploadedMedia: WordPressMedia | null) => {
-    const resolvedMediaUrl = uploadedMedia?.source_url || video.cmsMediaUrl;
-    const mediaArg =
-      uploadedMedia || resolvedMediaUrl
-        ? {
-            ...(uploadedMedia ? { id: uploadedMedia.id } : {}),
-            ...(resolvedMediaUrl ? { sourceUrl: resolvedMediaUrl } : {}),
-          }
-        : undefined;
-    return {
-      title: `Video submission ${video.id}`,
-      slug,
-      status: "private",
-      content: postContent(video, config.appUrl, mediaArg),
-      comment_status: "closed",
-      ping_status: "closed",
-      ...(uploadedMedia ? { featured_media: uploadedMedia.id } : {}),
-    };
-  };
-
   try {
     let mediaInfo: WordPressMedia | null = null;
     let sessionAuth: WordPressSessionAuth | null = null;
-    let existing: WordPressPost | null = null;
-
-    if (video.cmsEntryId) {
-      existing = { id: Number(video.cmsEntryId), link: video.cmsUrl || "" };
-    } else {
-      const firstLookup = await readPost(config.apiUrl, config.authorization, slug);
-      if (firstLookup.unauthorized) {
-        const sessionRes = await authenticateWordPressSession(
-          config.origin,
-          config.username,
-          config.rawPassword,
-        );
-        if (!sessionRes.session) {
-          return {
-            synced: false,
-            reason:
-              "WordPress CMS rejected the configured credentials. Verify the WordPress user credentials and generate an Application Password in WordPress Admin -> Users -> Profile -> Application Passwords, then update server CMS environment variables.",
-          };
-        }
-        sessionAuth = sessionRes.session;
-        const retryLookup = await readPost(config.apiUrl, config.authorization, slug, sessionAuth);
-        existing = retryLookup.post;
-      } else {
-        existing = firstLookup.post;
-      }
-    }
 
     if (config.uploadMedia && options?.fileBuffer && !video.cmsMediaId) {
       try {
@@ -408,50 +432,145 @@ export async function syncWordPressSubmission(
       }
     }
 
-    const payload = buildPayload(mediaInfo);
-    const endpoint = existing ? `${config.apiUrl}/${existing.id}` : config.apiUrl;
-    let response = await wordpressFetch(
-      endpoint,
+    let pagesResponse = await wordpressFetch(
+      `${config.pagesApiUrl}?slug=student-video-assessment&status=private&_fields=id,link`,
       config.authorization,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-      },
+      { method: "GET" },
       15_000,
       sessionAuth,
     );
-    if ((response.status === 401 || response.status === 403) && !sessionAuth) {
+    if (pagesResponse.status === 400) {
+      const errorBody = await pagesResponse.text().catch(() => "");
+      if (
+        errorBody.includes("rest_forbidden_status") ||
+        errorBody.includes("Status is forbidden")
+      ) {
+        return {
+          synced: false,
+          reason:
+            "WordPress CMS rejected the configured credentials. Verify the WordPress user credentials and generate an Application Password.",
+        };
+      }
+    }
+    if ((pagesResponse.status === 401 || pagesResponse.status === 403) && !sessionAuth) {
       const sessionRes = await authenticateWordPressSession(
         config.origin,
         config.username,
         config.rawPassword,
       );
-      if (sessionRes.session) {
-        sessionAuth = sessionRes.session;
-        response = await wordpressFetch(
-          endpoint,
+      if (!sessionRes.session) {
+        return {
+          synced: false,
+          reason:
+            "WordPress CMS rejected the configured credentials. Verify the WordPress user credentials and generate an Application Password.",
+        };
+      }
+      sessionAuth = sessionRes.session;
+      pagesResponse = await wordpressFetch(
+        `${config.pagesApiUrl}?slug=student-video-assessment&status=private&_fields=id,link`,
+        config.authorization,
+        { method: "GET" },
+        15_000,
+        sessionAuth,
+      );
+    }
+    if (!pagesResponse.ok) {
+      return { synced: false, reason: `WordPress parent page lookup failed with HTTP ${pagesResponse.status}.` };
+    }
+    const parentPages = (await pagesResponse.json()) as WordPressPage[];
+    let parentPage = parentPages[0] || null;
+    if (!parentPage) {
+      const createParent = await wordpressFetch(
+        config.pagesApiUrl,
+        config.authorization,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            title: "Student Video Assessment",
+            slug: "student-video-assessment",
+            status: "private",
+            comment_status: "closed",
+            ping_status: "closed",
+          }),
+        },
+        15_000,
+        sessionAuth,
+      );
+      if (!createParent.ok) {
+        return { synced: false, reason: `WordPress parent page creation failed with HTTP ${createParent.status}.` };
+      }
+      parentPage = (await createParent.json()) as WordPressPage;
+    }
+
+    const profile = findUserById(video.ownerId);
+    const candidateId = video.applicationNumber || profile?.applicationNumber || video.ownerId;
+    const slug = candidateSlug({ ...video, applicationNumber: candidateId });
+    let studentPage = await readPage(config.pagesApiUrl, config.authorization, slug, sessionAuth);
+    let pageId = studentPage?.id;
+    let pageUrl = studentPage?.link;
+
+    if (!studentPage) {
+      const createPage = await wordpressFetch(
+        config.pagesApiUrl,
+        config.authorization,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            title: `Student ${candidateId} – ${video.author.name}`,
+            slug,
+            status: "private",
+            parent: parentPage.id,
+            content: candidatePageContent(video, mediaInfo, config.appUrl),
+            comment_status: "closed",
+            ping_status: "closed",
+          }),
+        },
+        15_000,
+        sessionAuth,
+      );
+      if (!createPage.ok) {
+        return { synced: false, reason: `WordPress student page creation failed with HTTP ${createPage.status}.` };
+      }
+      studentPage = (await createPage.json()) as WordPressPage;
+      pageId = studentPage.id;
+      pageUrl = studentPage.link;
+    } else {
+      const marker = `data-submission-id="${video.id}"`;
+      const existingRaw = studentPage.content?.raw || "";
+      if (!existingRaw.includes(marker)) {
+        const updatedContent = `${existingRaw}\n${candidatePageContent(video, mediaInfo, config.appUrl)}`;
+        const updatePage = await wordpressFetch(
+          `${config.pagesApiUrl}/${studentPage.id}`,
           config.authorization,
           {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(payload),
+            body: JSON.stringify({ content: updatedContent }),
           },
           15_000,
           sessionAuth,
         );
+        if (!updatePage.ok) {
+          return { synced: false, reason: `WordPress student page update failed with HTTP ${updatePage.status}.` };
+        }
+        studentPage = (await updatePage.json()) as WordPressPage;
+        pageUrl = studentPage.link || pageUrl;
       }
     }
-    if (!response.ok) {
-      return {
-        synced: false,
-        reason: `WordPress submission sync failed with HTTP ${response.status}.`,
-      };
+
+    if (!pageId || !pageUrl) {
+      return { synced: false, reason: "WordPress returned an invalid student page record." };
     }
 
-    const post = (await response.json()) as WordPressPost;
-    if (!Number.isInteger(post.id) || !post.link) {
-      return { synced: false, reason: "WordPress returned an invalid submission record." };
+    if (profile) {
+      updateRegisteredUser(profile.id, {
+        applicationNumber: candidateId,
+        wordpressPageId: String(pageId),
+        wordpressPageUrl: pageUrl,
+        cmsSyncStatus: "synced",
+      });
     }
 
     const resolvedMediaId = mediaInfo ? String(mediaInfo.id) : video.cmsMediaId;
@@ -460,8 +579,8 @@ export async function syncWordPressSubmission(
     await notifyCmsWebhook(config.webhookUrl, config.webhookSecret, {
       event: "cms.submission_synced",
       submissionId: video.id,
-      cmsEntryId: String(post.id),
-      cmsUrl: post.link,
+      cmsEntryId: String(pageId),
+      cmsUrl: pageUrl,
       ...(resolvedMediaId ? { cmsMediaId: resolvedMediaId } : {}),
       ...(resolvedMediaUrl ? { cmsMediaUrl: resolvedMediaUrl } : {}),
       studentEmail: video.author.email,
@@ -470,8 +589,8 @@ export async function syncWordPressSubmission(
 
     return {
       synced: true,
-      cmsEntryId: String(post.id),
-      cmsUrl: post.link,
+      cmsEntryId: String(pageId),
+      cmsUrl: pageUrl,
       ...(resolvedMediaId ? { cmsMediaId: resolvedMediaId } : {}),
       ...(resolvedMediaUrl ? { cmsMediaUrl: resolvedMediaUrl } : {}),
     };

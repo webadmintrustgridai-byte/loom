@@ -62,7 +62,14 @@ describe("private WordPress submission synchronization", () => {
       .fn<typeof fetch>()
       .mockResolvedValueOnce(new Response(JSON.stringify([]), { status: 200 }))
       .mockResolvedValueOnce(
-        new Response(JSON.stringify({ id: 45, link: "https://cms.govenics.com/?p=45" }), {
+        new Response(
+          JSON.stringify({ id: 40, link: "https://cms.govenics.com/student-video-assessment/" }),
+          { status: 201 },
+        ),
+      )
+      .mockResolvedValueOnce(new Response(JSON.stringify([]), { status: 200 }))
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ id: 45, link: "https://cms.govenics.com/student/stu-test/" }), {
           status: 201,
         }),
       );
@@ -73,17 +80,17 @@ describe("private WordPress submission synchronization", () => {
     expect(result).toEqual({
       synced: true,
       cmsEntryId: "45",
-      cmsUrl: "https://cms.govenics.com/?p=45",
+      cmsUrl: "https://cms.govenics.com/student/stu-test/",
     });
-    expect(fetchMock).toHaveBeenCalledTimes(2);
-    const postRequest = fetchMock.mock.calls[1]?.[1];
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+    const postRequest = fetchMock.mock.calls[3]?.[1];
     const postBody = JSON.parse(String(postRequest?.body)) as {
       status: string;
       slug: string;
       content: string;
     };
     expect(postBody.status).toBe("private");
-    expect(postBody.slug).toBe("video-submission-vid-test-123");
+    expect(postBody.slug).toBe("student-student-123");
     expect(postBody.content).toContain("Student &lt;One&gt;");
     expect(postRequest?.headers).toHaveProperty("Authorization");
     expect(postBody.content).not.toContain("submission.webm");
@@ -140,15 +147,40 @@ describe("private WordPress submission synchronization", () => {
     process.env["CMS_WORDPRESS_URL"] = "https://cms.govenics.com";
     process.env["CMS_WORDPRESS_USERNAME"] = "reviewer";
     process.env["CMS_WORDPRESS_APP_PASSWORD"] = "app pass";
-    const fetchMock = vi.fn<typeof fetch>().mockResolvedValueOnce(
-      new Response(
-        JSON.stringify({
-          id: 372,
-          link: "https://cms.govenics.com/2026/12/14/video-submission-vid-test-123/",
-        }),
-        { status: 200 },
-      ),
-    );
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify([
+            {
+              id: 40,
+              link: "https://cms.govenics.com/student-video-assessment/",
+            },
+          ]),
+          { status: 200 },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify([
+            {
+              id: 372,
+              link: "https://cms.govenics.com/2026/12/14/student-student-123/",
+              content: { raw: `<!-- existing page -->` },
+            },
+          ]),
+          { status: 200 },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            id: 372,
+            link: "https://cms.govenics.com/2026/12/14/student-student-123/",
+          }),
+          { status: 200 },
+        ),
+      );
     vi.stubGlobal("fetch", fetchMock);
 
     const result = await syncWordPressSubmission(
@@ -164,12 +196,12 @@ describe("private WordPress submission synchronization", () => {
     expect(result).toEqual({
       synced: true,
       cmsEntryId: "372",
-      cmsUrl: "https://cms.govenics.com/2026/12/14/video-submission-vid-test-123/",
+      cmsUrl: "https://cms.govenics.com/2026/12/14/student-student-123/",
       cmsMediaId: "371",
       cmsMediaUrl: "https://cms.govenics.com/wp-content/uploads/2026/12/sample.mp4",
     });
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    const body = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body)) as { content: string };
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    const body = JSON.parse(String(fetchMock.mock.calls[2]?.[1]?.body)) as { content: string };
     expect(body.content).toContain(
       "https://cms.govenics.com/wp-content/uploads/2026/12/sample.mp4",
     );

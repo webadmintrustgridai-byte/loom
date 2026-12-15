@@ -9,6 +9,9 @@ export type RegisteredUserRecord = {
   name: string;
   email: string;
   phone: string;
+  wordpressPageId?: string | undefined;
+  wordpressPageUrl?: string | undefined;
+  cmsSyncStatus?: "pending" | "synced" | "failed" | "not_configured" | undefined;
   year?: string | undefined;
   semester?: string | undefined;
   applicationNumber?: string | undefined;
@@ -360,6 +363,9 @@ export function updateRegisteredUser(
   updates: {
     name?: string | undefined;
     phone?: string | undefined;
+    wordpressPageId?: string | undefined;
+    wordpressPageUrl?: string | undefined;
+    cmsSyncStatus?: "pending" | "synced" | "failed" | "not_configured" | undefined;
     year?: string | undefined;
     semester?: string | undefined;
     applicationNumber?: string | undefined;
@@ -385,6 +391,13 @@ export function updateRegisteredUser(
     ...existing,
     ...(updates.name !== undefined ? { name: updates.name.trim() } : {}),
     ...(updates.phone !== undefined ? { phone: updates.phone.trim() } : {}),
+    ...(updates.wordpressPageId !== undefined
+      ? { wordpressPageId: updates.wordpressPageId }
+      : {}),
+    ...(updates.wordpressPageUrl !== undefined
+      ? { wordpressPageUrl: updates.wordpressPageUrl }
+      : {}),
+    ...(updates.cmsSyncStatus !== undefined ? { cmsSyncStatus: updates.cmsSyncStatus } : {}),
     ...(updates.year !== undefined ? { year: updates.year.trim() } : {}),
     ...(updates.semester !== undefined ? { semester: updates.semester.trim() } : {}),
     ...(updates.applicationNumber !== undefined

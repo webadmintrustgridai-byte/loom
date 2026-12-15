@@ -430,7 +430,11 @@ export function useRecorder(
     clearTimer();
     segmentStartMsRef.current = Date.now();
     timerIntervalRef.current = window.setInterval(() => {
-      syncElapsed();
+      const elapsedSec = syncElapsed();
+      if (elapsedSec >= 180 && recorderRef.current?.state !== "inactive") {
+        recorderRef.current.stop();
+        clearTimer();
+      }
     }, 250);
   }, [clearTimer, syncElapsed]);
 
