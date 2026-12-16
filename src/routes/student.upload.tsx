@@ -173,6 +173,11 @@ function StudentUploadPage() {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const previewVideoRef = useRef<HTMLVideoElement | null>(null);
 
+  const [selectedAssignmentId, setSelectedAssignmentId] = useState(assignmentId || "");
+  useEffect(() => {
+    if (assignmentId) setSelectedAssignmentId(assignmentId);
+  }, [assignmentId]);
+
   const [dragOver, setDragOver] = useState(false);
   const [checking, setChecking] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
@@ -194,7 +199,7 @@ function StudentUploadPage() {
       setPreviewUrl(null);
     }
 
-    const result = await probeVideoFile(file, assignmentId);
+    const result = await probeVideoFile(file, selectedAssignmentId);
     setChecking(false);
 
     if (!result.ok || !result.previewUrl || !result.durationSec) {
@@ -241,7 +246,7 @@ function StudentUploadPage() {
     }
   };
 
-  const selectedTopic = getAssignmentById(assignmentId);
+  const selectedTopic = getAssignmentById(selectedAssignmentId || assignmentId);
 
   return (
     <div className="space-y-6">
@@ -409,8 +414,9 @@ function StudentUploadPage() {
         <div className="lg:col-span-5">
           <StudentSubmissionForm
             asset={asset}
-            defaultAssignmentId={assignmentId}
+            defaultAssignmentId={selectedAssignmentId || assignmentId}
             resubmitSubmissionId={resubmit}
+            onAssignmentChange={setSelectedAssignmentId}
           />
         </div>
       </div>

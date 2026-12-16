@@ -797,6 +797,7 @@ export function StudentRecorderWorkspace({ assignmentId, resubmitSubmissionId }:
             asset={submittableAsset}
             defaultAssignmentId={assignmentId}
             resubmitSubmissionId={resubmitSubmissionId}
+            lockTopicSelection={Boolean(assignmentId)}
           />
         </div>
       </div>
