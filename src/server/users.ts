@@ -84,6 +84,11 @@ function normalizeUserRecord(raw: Partial<RegisteredUserRecord>): RegisteredUser
     name: raw.name || "User",
     email: (raw.email || "").toLowerCase(),
     phone: raw.phone || "",
+    ...(raw.wordpressPageId ? { wordpressPageId: raw.wordpressPageId } : {}),
+    ...(raw.wordpressPageUrl ? { wordpressPageUrl: raw.wordpressPageUrl } : {}),
+    ...(raw.cmsSyncStatus ? { cmsSyncStatus: raw.cmsSyncStatus } : {}),
+    ...(raw.year ? { year: raw.year } : {}),
+    ...(raw.semester ? { semester: raw.semester } : {}),
     ...(raw.applicationNumber ? { applicationNumber: raw.applicationNumber } : {}),
     organization: raw.organization || "Personal Workspace",
     ...(raw.organizationId ? { organizationId: raw.organizationId } : {}),
@@ -391,9 +396,7 @@ export function updateRegisteredUser(
     ...existing,
     ...(updates.name !== undefined ? { name: updates.name.trim() } : {}),
     ...(updates.phone !== undefined ? { phone: updates.phone.trim() } : {}),
-    ...(updates.wordpressPageId !== undefined
-      ? { wordpressPageId: updates.wordpressPageId }
-      : {}),
+    ...(updates.wordpressPageId !== undefined ? { wordpressPageId: updates.wordpressPageId } : {}),
     ...(updates.wordpressPageUrl !== undefined
       ? { wordpressPageUrl: updates.wordpressPageUrl }
       : {}),

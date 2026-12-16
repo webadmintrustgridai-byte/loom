@@ -90,7 +90,11 @@ import {
   updateRegisteredUser,
   verifyPassword,
 } from "./users";
-import { syncWordPressSubmission, testWordPressConnection } from "./wordpress";
+import {
+  ensureStudentWordPressPage,
+  syncWordPressSubmission,
+  testWordPressConnection,
+} from "./wordpress";
 
 function json(data: unknown, status = 200, extraHeaders?: Record<string, string>): Response {
   return new Response(JSON.stringify(data), {
@@ -156,6 +160,22 @@ function sanitizeThumbnailDataUrl(raw: unknown): string | undefined {
   return /^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(trimmed)
     ? trimmed
     : undefined;
+}
+
+function sanitizeUserForStudent<T extends object>(
+  user: T,
+): Omit<T, "wordpressPageId" | "wordpressPageUrl" | "cmsSyncStatus"> {
+  const {
+    wordpressPageId: _wpId,
+    wordpressPageUrl: _wpUrl,
+    cmsSyncStatus: _wpStatus,
+    ...publicStudentFields
+  } = user as T & {
+    wordpressPageId?: string | undefined;
+    wordpressPageUrl?: string | undefined;
+    cmsSyncStatus?: string | undefined;
+  };
+  return publicStudentFields;
 }
 
 export async function handlePortalApiRequest(
@@ -452,7 +472,12 @@ export async function handlePortalApiRequest(
       details: `Registered student ${safeUser.email} (Application #${appRes.normalized})`,
     });
 
-    const sheetsRes = await syncUserToGoogleSheets("register", safeUser);
+    const wpPageRes = await ensureStudentWordPressPage(safeUser, getAppOrigin(request)).catch(
+      () => null,
+    );
+    const updatedUser = findUserById(safeUser.id);
+    const persistedUser = updatedUser ? toSafeUser(updatedUser) : safeUser;
+    const sheetsRes = await syncUserToGoogleSheets("register", persistedUser);
     const cookie = createSessionCookieHeader(safeUser.id, safeUser.role, request);
     const csrfCookie = createCsrfCookieHeader(createCsrfToken(), request);
     const headers = new Headers({
@@ -462,10 +487,25 @@ export async function handlePortalApiRequest(
     headers.append("Set-Cookie", cookie);
     headers.append("Set-Cookie", csrfCookie);
 
+    if (wpPageRes?.synced && wpPageRes.cmsUrl) {
+      writeAuditLog({
+        userId: safeUser.id,
+        userName: safeUser.name,
+        userEmail: safeUser.email,
+        userRole: "student",
+        ipAddress,
+        action: "cms.student_page_created",
+        result: "success",
+        entityType: "CMS",
+        entityId: safeUser.id,
+        details: `Created WordPress page ${wpPageRes.cmsEntryId || ""}: ${wpPageRes.cmsUrl}`,
+      });
+    }
+
     return new Response(
       JSON.stringify({
         success: true,
-        user: { ...safeUser, portalRole: "student" },
+        user: { ...sanitizeUserForStudent(persistedUser), portalRole: "student" },
         sheetsSynced: sheetsRes.synced,
         message: "Student account registered successfully.",
       }),
@@ -624,7 +664,7 @@ export async function handlePortalApiRequest(
     return new Response(
       JSON.stringify({
         success: true,
-        user: { ...safeUser, portalRole: "student" },
+        user: { ...sanitizeUserForStudent(safeUser), portalRole: "student" },
         message: "Signed in successfully.",
       }),
       { status: 200, headers },
@@ -677,7 +717,7 @@ export async function handlePortalApiRequest(
     return new Response(
       JSON.stringify({
         success: true,
-        user: { ...safeStudent, portalRole: "student" },
+        user: { ...sanitizeUserForStudent(safeStudent), portalRole: "student" },
       }),
       { status: 200, headers },
     );
@@ -688,7 +728,10 @@ export async function handlePortalApiRequest(
     if (!profile || isAdminOrReviewerRole(profile)) {
       return json({ authenticated: false, user: null }, 200);
     }
-    return json({ authenticated: true, user: { ...profile, portalRole: "student" } }, 200);
+    return json(
+      { authenticated: true, user: { ...sanitizeUserForStudent(profile), portalRole: "student" } },
+      200,
+    );
   }
 
   if (pathname === "/api/student/profile" && method === "PATCH") {
@@ -755,7 +798,11 @@ export async function handlePortalApiRequest(
     });
 
     const sheetsRes = await syncUserToGoogleSheets("update_profile", updated);
-    return json({ success: true, user: updated, sheetsSynced: sheetsRes.synced });
+    return json({
+      success: true,
+      user: sanitizeUserForStudent(updated),
+      sheetsSynced: sheetsRes.synced,
+    });
   }
 
   // =========================================================================
@@ -1929,6 +1976,92 @@ export async function handlePortalApiRequest(
     const tab = sanitizePlainText(url.searchParams.get("tab") || "Submissions", 40);
     const result = await querySheetsViaAppsScript(tab);
     return json({ tab, ...result });
+  }
+
+  if (pathname === "/api/admin/cms/sync-student-pages" && method === "POST") {
+    const actor = requireAdminPortalUser(request, ["super_admin"]);
+    const origin = getAppOrigin(request);
+    const studentUsers = listRegisteredUsers().filter(
+      (u) => getEffectivePortalRole(u) === "student",
+    );
+    const results: Array<{
+      studentId: string;
+      name: string;
+      applicationNumber?: string;
+      synced: boolean;
+      wordpressPageId?: string;
+      wordpressPageUrl?: string;
+      videosSynced: number;
+      error?: string;
+    }> = [];
+
+    for (const student of studentUsers) {
+      const pageRes = await ensureStudentWordPressPage(student, origin);
+      const studentVideos = searchAndFilterSubmissions({ studentId: student.id })
+        .map((sub) => getVideoById(sub.videoId))
+        .filter((v): v is VideoRecord => Boolean(v && !v.isSample))
+        .sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime());
+
+      let videosSynced = 0;
+      let latestPageId = pageRes.cmsEntryId;
+      let latestPageUrl = pageRes.cmsUrl;
+      let lastError = pageRes.reason;
+
+      for (const vid of studentVideos) {
+        const buffer =
+          !vid.cmsMediaId && videoFileExists(vid.storageKey)
+            ? await readFile(getVideoStoragePath(vid.storageKey))
+            : undefined;
+        const vidRes = await syncWordPressSubmission(
+          vid,
+          buffer ? { fileBuffer: buffer } : undefined,
+        );
+        if (vidRes.synced && vidRes.cmsUrl && vidRes.cmsEntryId) {
+          latestPageId = vidRes.cmsEntryId;
+          latestPageUrl = vidRes.cmsUrl;
+          updateSubmissionCmsStatus(vid.id, {
+            cmsSyncStatus: "synced",
+            cmsUrl: vidRes.cmsUrl,
+            cmsEntryId: vidRes.cmsEntryId,
+            ...(vidRes.cmsMediaId ? { cmsMediaId: vidRes.cmsMediaId } : {}),
+            ...(vidRes.cmsMediaUrl ? { cmsMediaUrl: vidRes.cmsMediaUrl } : {}),
+          });
+          const refreshed = getVideoById(vid.id);
+          if (refreshed) {
+            await syncVideoToGoogleSheets("update", buildSheetVideoPayload(refreshed, origin));
+          }
+          videosSynced++;
+        } else {
+          lastError = vidRes.reason || lastError;
+        }
+      }
+
+      results.push({
+        studentId: student.id,
+        name: student.name,
+        ...(student.applicationNumber ? { applicationNumber: student.applicationNumber } : {}),
+        synced: Boolean(latestPageId && latestPageUrl),
+        ...(latestPageId ? { wordpressPageId: latestPageId } : {}),
+        ...(latestPageUrl ? { wordpressPageUrl: latestPageUrl } : {}),
+        videosSynced,
+        ...(lastError && !latestPageUrl ? { error: lastError } : {}),
+      });
+    }
+
+    writeAuditLog({
+      userId: actor.id,
+      userName: actor.name,
+      userEmail: actor.email,
+      userRole: "super_admin",
+      ipAddress,
+      action: "cms.sync_student_pages",
+      result: "success",
+      entityType: "CMS",
+      entityId: "student-pages",
+      details: `Synchronized ${results.length} candidate WordPress pages`,
+    });
+
+    return json({ success: true, totalStudents: results.length, results });
   }
 
   // Strictly Super Admin ONLY: User & Role Management

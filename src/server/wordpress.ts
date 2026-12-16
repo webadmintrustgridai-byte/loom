@@ -1,15 +1,19 @@
 import type { VideoRecord } from "./types";
-import { findUserById, updateRegisteredUser } from "./users";
-
-type WordPressPost = {
-  id: number;
-  link: string;
-};
+import { findUserById, updateRegisteredUser, type SafeUserProfile } from "./users";
 
 type WordPressMedia = {
   id: number;
   source_url: string;
   link?: string;
+};
+
+type WordPressPage = {
+  id: number;
+  link: string;
+  slug?: string;
+  status?: string;
+  parent?: number;
+  content?: { raw?: string; rendered?: string };
 };
 
 export type WordPressSyncResult = {
@@ -21,12 +25,14 @@ export type WordPressSyncResult = {
   reason?: string | undefined;
 };
 
-function getWordPressConfig(): {
+type WordPressConfig = {
   origin: string;
   apiUrl: string;
   pagesApiUrl: string;
   mediaApiUrl: string;
   meApiUrl: string;
+  parentSlug: string;
+  parentTitle: string;
   username: string;
   rawPassword: string;
   authorization: string;
@@ -34,7 +40,9 @@ function getWordPressConfig(): {
   uploadMedia: boolean;
   webhookUrl: string;
   webhookSecret: string;
-} | null {
+};
+
+function getWordPressConfig(): WordPressConfig | null {
   const cmsUrl = process.env["CMS_WORDPRESS_URL"]?.trim();
   const username = process.env["CMS_WORDPRESS_USERNAME"]?.trim();
   const appPassword = process.env["CMS_WORDPRESS_APP_PASSWORD"]?.trim();
@@ -55,6 +63,11 @@ function getWordPressConfig(): {
     "",
   );
   const postType = rawPostType || "posts";
+  const parentSlug =
+    (process.env["CMS_PARENT_PAGE_SLUG"]?.trim() || "student-video-assessment")
+      .toLowerCase()
+      .replace(/[^a-z0-9-]/g, "-") || "student-video-assessment";
+  const parentTitle = process.env["CMS_PARENT_PAGE_TITLE"]?.trim() || "Student Video Assessment";
 
   return {
     origin: parsedUrl.origin,
@@ -62,6 +75,8 @@ function getWordPressConfig(): {
     pagesApiUrl: `${parsedUrl.origin}/wp-json/wp/v2/pages`,
     mediaApiUrl: `${parsedUrl.origin}/wp-json/wp/v2/media`,
     meApiUrl: `${parsedUrl.origin}/wp-json/wp/v2/users/me`,
+    parentSlug,
+    parentTitle,
     username,
     rawPassword: appPassword,
     authorization: `Basic ${Buffer.from(`${username}:${appPassword.replace(/\s/g, "")}`).toString(
@@ -78,6 +93,13 @@ type WordPressSessionAuth = {
   cookieHeader: string;
   nonce: string;
 };
+
+type SessionRef = {
+  current: WordPressSessionAuth | null;
+};
+
+const REJECTED_CREDENTIALS_MSG =
+  "WordPress CMS rejected the configured credentials. Verify the WordPress user credentials and generate an Application Password.";
 
 async function authenticateWordPressSession(
   origin: string,
@@ -192,6 +214,53 @@ async function wordpressFetch(
   }
 }
 
+async function isAuthFailureResponse(response: Response): Promise<boolean> {
+  if (response.status === 401 || response.status === 403) return true;
+  if (response.status !== 400) return false;
+  const errText = await response
+    .clone()
+    .text()
+    .catch(() => "");
+  return (
+    errText.includes("rest_forbidden_status") ||
+    errText.includes("rest_forbidden_context") ||
+    errText.includes("rest_not_logged_in") ||
+    errText.includes("Status is forbidden")
+  );
+}
+
+async function wordpressRequest(
+  config: WordPressConfig,
+  url: string,
+  init: RequestInit,
+  timeoutMs: number,
+  sessionRef: SessionRef,
+): Promise<{ response?: Response; errorReason?: string }> {
+  let response = await wordpressFetch(
+    url,
+    config.authorization,
+    init,
+    timeoutMs,
+    sessionRef.current,
+  );
+  if (!sessionRef.current && (await isAuthFailureResponse(response))) {
+    const sessionRes = await authenticateWordPressSession(
+      config.origin,
+      config.username,
+      config.rawPassword,
+    );
+    if (!sessionRes.session) {
+      return { errorReason: REJECTED_CREDENTIALS_MSG };
+    }
+    sessionRef.current = sessionRes.session;
+    response = await wordpressFetch(url, config.authorization, init, timeoutMs, sessionRef.current);
+    if (await isAuthFailureResponse(response)) {
+      return { errorReason: REJECTED_CREDENTIALS_MSG };
+    }
+  }
+  return { response };
+}
+
 function escapeHtml(text: string): string {
   return text.replace(/[&<>"']/g, (char) => {
     const entities: Record<string, string> = {
@@ -205,138 +274,327 @@ function escapeHtml(text: string): string {
   });
 }
 
-function postContent(
-  video: VideoRecord,
-  appUrl: string,
-  mediaInfo?: { id?: number; sourceUrl?: string },
-): string {
-  const playerUrl = appUrl ? `${appUrl}/videos/${encodeURIComponent(video.id)}` : "";
-  return [
-    `<p>Submission ID: ${escapeHtml(video.id)}</p>`,
-    `<p>Student: ${escapeHtml(video.author.name)}</p>`,
-    `<p>Student email: ${escapeHtml(video.author.email)}</p>`,
-    video.year ? `<p>Year: ${escapeHtml(video.year)}</p>` : "",
-    video.semester ? `<p>Semester: ${escapeHtml(video.semester)}</p>` : "",
-    video.applicationNumber ? `<p>Reference ID: ${escapeHtml(video.applicationNumber)}</p>` : "",
-    `<p>Assignment: ${escapeHtml(video.assignmentTitle || video.category)}</p>`,
-    `<p>Review status: ${escapeHtml(video.submissionStatus || video.moderationStatus)}</p>`,
-    video.reviewComments ? `<p>Reviewer comments: ${escapeHtml(video.reviewComments)}</p>` : "",
-    video.rejectionReason ? `<p>Rejection reason: ${escapeHtml(video.rejectionReason)}</p>` : "",
-    mediaInfo?.sourceUrl
-      ? `<p><a href="${escapeHtml(mediaInfo.sourceUrl)}">CMS Media Video Asset</a></p>`
-      : "",
-    playerUrl
-      ? `<p><a href="${escapeHtml(playerUrl)}">Open the authenticated video review page</a></p>`
-      : "",
-  ]
-    .filter(Boolean)
-    .join("\n");
+function formatDurationLabel(seconds?: number): string {
+  if (!seconds || !Number.isFinite(seconds) || seconds <= 0) return "Pending";
+  const mins = Math.floor(seconds / 60);
+  const secs = Math.round(seconds % 60);
+  return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
 }
 
-async function readPost(
-  apiUrl: string,
-  authorization: string,
-  slug: string,
-  sessionAuth?: WordPressSessionAuth | null,
-): Promise<{ post: WordPressPost | null; unauthorized?: boolean }> {
-  const searchUrl = new URL(apiUrl);
-  searchUrl.searchParams.set("slug", slug);
-  searchUrl.searchParams.set("status", "private");
-  searchUrl.searchParams.set("_fields", "id,link");
-  const response = await wordpressFetch(
-    searchUrl.toString(),
-    authorization,
-    { method: "GET" },
-    15_000,
-    sessionAuth,
+export function candidatePageSlug(candidateId: string): string {
+  return (
+    `student-${candidateId}`
+      .toLowerCase()
+      .replace(/[^a-z0-9-]/g, "-")
+      .replace(/-+/g, "-")
+      .replace(/^-|-$/g, "") || "student-candidate"
   );
-  if ((response.status === 401 || response.status === 403) && !sessionAuth) {
-    return { post: null, unauthorized: true };
-  }
-  if (response.status === 400 && !sessionAuth) {
-    const errText = await response.text().catch(() => "");
-    if (
-      errText.includes("rest_forbidden_status") ||
-      errText.includes("rest_not_logged_in") ||
-      errText.includes("Status is forbidden")
-    ) {
-      return { post: null, unauthorized: true };
-    }
-    throw new Error(`WordPress lookup failed with HTTP 400.`);
-  }
-  if (!response.ok) {
-    throw new Error(`WordPress lookup failed with HTTP ${response.status}.`);
-  }
-  const posts = (await response.json()) as WordPressPost[];
-  return { post: posts[0] || null };
 }
 
-type WordPressPage = {
-  id: number;
-  link: string;
-  content?: { raw?: string; rendered?: string };
-};
-
-async function readPage(
-  pagesApiUrl: string,
-  authorization: string,
-  slug: string,
-  sessionAuth?: WordPressSessionAuth | null,
-): Promise<WordPressPage | null> {
-  const searchUrl = new URL(pagesApiUrl);
-  searchUrl.searchParams.set("slug", slug);
-  searchUrl.searchParams.set("status", "private");
-  searchUrl.searchParams.set("_fields", "id,link,content");
-  const response = await wordpressFetch(
-    searchUrl.toString(),
-    authorization,
-    { method: "GET" },
-    15_000,
-    sessionAuth,
-  );
-  if (!response.ok) {
-    throw new Error(`WordPress page lookup failed with HTTP ${response.status}.`);
-  }
-  const pages = (await response.json()) as WordPressPage[];
-  return pages[0] || null;
+function assignmentSortOrder(assignmentId?: string, title?: string): number {
+  const explicit = `${assignmentId || ""} ${title || ""}`.match(/(?:assignment|video)[-_ ]?(\d+)/i);
+  if (explicit?.[1]) return Number(explicit[1]);
+  const lower = `${title || ""}`.toLowerCase();
+  if (lower.includes("personal introduction")) return 1;
+  if (lower.includes("technical") || lower.includes("academic problem")) return 2;
+  if (lower.includes("adversity") || lower.includes("resilience")) return 3;
+  if (lower.includes("career vision")) return 4;
+  if (lower.includes("social cause")) return 5;
+  return 99;
 }
 
-function candidateSlug(video: VideoRecord): string {
-  const candidateId = video.applicationNumber || video.ownerId;
-  return `student-${candidateId}`.toLowerCase().replace(/[^a-z0-9-]/g, "-");
+const PROFILE_START = "<!-- trustgrid-student-profile:start -->";
+const PROFILE_END = "<!-- trustgrid-student-profile:end -->";
+const VIDEOS_HEADER_MARKER = "<!-- trustgrid-videos:header -->";
+const ASSIGNMENTS_MARKER = "<!-- trustgrid-assignments:section -->";
+const EVALUATION_MARKER = "<!-- trustgrid-evaluation:section -->";
+
+function buildProfileSectionHtml(input: {
+  candidateId: string;
+  studentName: string;
+  organization?: string | undefined;
+  year?: string | undefined;
+  semester?: string | undefined;
+  registeredAt?: string | undefined;
+  assessmentStatus: string;
+}): string {
+  const lines = [
+    PROFILE_START,
+    `<section class="trustgrid-student-profile" data-candidate-id="${escapeHtml(input.candidateId)}">`,
+    `<h2>Student Profile</h2>`,
+    `<ul>`,
+    `<li><strong>Candidate ID:</strong> ${escapeHtml(input.candidateId)}</li>`,
+    `<li><strong>Student Name:</strong> ${escapeHtml(input.studentName)}</li>`,
+    input.organization &&
+    input.organization !== "Student Portal" &&
+    input.organization !== "Personal Workspace"
+      ? `<li><strong>Institution / Department:</strong> ${escapeHtml(input.organization)}</li>`
+      : "",
+    input.year ? `<li><strong>Academic Year:</strong> ${escapeHtml(input.year)}</li>` : "",
+    input.semester ? `<li><strong>Semester:</strong> ${escapeHtml(input.semester)}</li>` : "",
+    input.registeredAt
+      ? `<li><strong>Registration Date:</strong> ${escapeHtml(input.registeredAt.slice(0, 10))}</li>`
+      : "",
+    `<li><strong>Registration Status:</strong> Active</li>`,
+    `<li><strong>Assessment Status:</strong> ${escapeHtml(input.assessmentStatus)}</li>`,
+    `</ul>`,
+    `</section>`,
+    PROFILE_END,
+  ].filter(Boolean);
+  return lines.join("\n");
 }
 
-function candidatePageContent(
+function videoMarkerStart(videoId: string): string {
+  return `<!-- trustgrid-video-item:start:${videoId} -->`;
+}
+
+function videoMarkerEnd(videoId: string): string {
+  return `<!-- trustgrid-video-item:end:${videoId} -->`;
+}
+
+function buildVideoItemHtml(
   video: VideoRecord,
   mediaInfo: WordPressMedia | null,
   appUrl: string,
 ): string {
-  const candidateId = escapeHtml(video.applicationNumber || video.ownerId);
-  const studentName = escapeHtml(video.author.name);
+  const order = assignmentSortOrder(video.assignmentId, video.assignmentTitle || video.title);
+  const topicTitle = video.assignmentTitle || video.title;
+  const heading =
+    order >= 1 && order <= 5 && !/^video\s+\d+/i.test(topicTitle)
+      ? `Video ${order} – ${topicTitle}`
+      : topicTitle;
   const mediaUrl = mediaInfo?.source_url || video.cmsMediaUrl;
+  const mediaId = mediaInfo ? String(mediaInfo.id) : video.cmsMediaId;
   const playerUrl = appUrl ? `${appUrl}/videos/${encodeURIComponent(video.id)}` : "";
-  const submissionMarker = `data-submission-id="${escapeHtml(video.id)}"`;
+  const reviewStatus = video.submissionStatus || video.moderationStatus || "Pending Review";
+  const resubLabel =
+    video.resubmissionCount && video.resubmissionCount > 0
+      ? ` | <strong>Resubmission #${video.resubmissionCount}</strong>`
+      : "";
+
   return [
-    `<h2>Student Profile</h2>`,
-    `<ul>`,
-    `<li><strong>Candidate ID:</strong> ${candidateId}</li>`,
-    `<li><strong>Student name:</strong> ${studentName}</li>`,
-    `<li><strong>Registration status:</strong> Active</li>`,
-    `<li><strong>Assessment status:</strong> In Progress</li>`,
-    `</ul>`,
-    `<h2>Video Assessments</h2>`,
-    `<section ${submissionMarker}>`,
-    `<h3>${escapeHtml(video.assignmentTitle || video.title)}</h3>`,
-    `<p>Submitted: ${escapeHtml(video.createdAt)}</p>`,
-    `<p>Submission ID: ${escapeHtml(video.id)}</p>`,
-    mediaUrl ? `<p><a href="${escapeHtml(mediaUrl)}">Open submitted video</a></p>` : "",
+    videoMarkerStart(video.id),
+    `<section class="trustgrid-video-assessment" data-submission-id="${escapeHtml(video.id)}" data-assignment-id="${escapeHtml(video.assignmentId || "")}" data-assignment-order="${order}">`,
+    `<h3>${escapeHtml(heading)}</h3>`,
+    `<p><strong>Submitted:</strong> ${escapeHtml(video.createdAt)} | <strong>Duration:</strong> ${escapeHtml(formatDurationLabel(video.durationSec))} | <strong>Method:</strong> ${escapeHtml(video.submissionMethod || "recorded")}${resubLabel}</p>`,
+    `<p><strong>Submission ID:</strong> ${escapeHtml(video.id)}${mediaId ? ` | <strong>CMS Media ID:</strong> ${escapeHtml(mediaId)}` : ""} | <strong>Review Status:</strong> ${escapeHtml(reviewStatus)}</p>`,
+    mediaUrl
+      ? `<figure class="wp-block-video"><video controls playsinline preload="metadata" style="width:100%;max-width:720px;border-radius:10px;background:#0f172a;" src="${escapeHtml(mediaUrl)}"></video><figcaption><a href="${escapeHtml(mediaUrl)}">Open submitted video</a></figcaption></figure>`
+      : "",
     playerUrl
       ? `<p><a href="${escapeHtml(playerUrl)}">Open authorized assessment review</a></p>`
       : "",
+    video.reviewComments
+      ? `<p><strong>Reviewer Feedback:</strong> ${escapeHtml(video.reviewComments)}</p>`
+      : "",
     `</section>`,
+    videoMarkerEnd(video.id),
   ]
     .filter(Boolean)
     .join("\n");
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function extractVideoBlocks(rawContent: string): Array<{
+  id: string;
+  order: number;
+  html: string;
+}> {
+  const blocks: Array<{ id: string; order: number; html: string }> = [];
+  const seenIds = new Set<string>();
+
+  const markedRegex =
+    /<!-- trustgrid-video-item:start:([^>\s]+) -->[\s\S]*?<!-- trustgrid-video-item:end:\1 -->/g;
+  for (const match of rawContent.matchAll(markedRegex)) {
+    const id = match[1];
+    if (!id || seenIds.has(id)) continue;
+    seenIds.add(id);
+    const orderMatch = match[0].match(/data-assignment-order="(\d+)"/);
+    const assignMatch = match[0].match(/data-assignment-id="([^"]*)"/);
+    blocks.push({
+      id,
+      order: orderMatch?.[1] ? Number(orderMatch[1]) : assignmentSortOrder(assignMatch?.[1]),
+      html: match[0],
+    });
+  }
+
+  // Legacy c93240a section pattern (before comment wrappers existed)
+  const legacyRegex = /<section\b[^>]*data-submission-id="([^"]+)"[^>]*>[\s\S]*?<\/section>/g;
+  for (const match of rawContent.matchAll(legacyRegex)) {
+    const id = match[1];
+    if (!id || seenIds.has(id)) continue;
+    seenIds.add(id);
+    blocks.push({
+      id,
+      order: 99,
+      html: `${videoMarkerStart(id)}\n${match[0]}\n${videoMarkerEnd(id)}`,
+    });
+  }
+
+  return blocks;
+}
+
+function mergeStudentPageContent(
+  existingRaw: string,
+  profileHtml: string,
+  newVideo?: { id: string; order: number; html: string },
+): string {
+  const existingBlocks = existingRaw ? extractVideoBlocks(existingRaw) : [];
+
+  if (newVideo) {
+    const idx = existingBlocks.findIndex((b) => b.id === newVideo.id);
+    if (idx !== -1) {
+      existingBlocks[idx] = newVideo;
+    } else {
+      existingBlocks.push(newVideo);
+    }
+  }
+
+  existingBlocks.sort((a, b) => a.order - b.order);
+
+  // Extract Assignments & Evaluation blocks if customized externally
+  const assignmentsMatch = existingRaw.match(
+    new RegExp(
+      `${escapeRegExp(ASSIGNMENTS_MARKER)}[\\s\\S]*?(?=${escapeRegExp(EVALUATION_MARKER)}|$)`,
+    ),
+  );
+  const evaluationMatch = existingRaw.match(
+    new RegExp(`${escapeRegExp(EVALUATION_MARKER)}[\\s\\S]*$`),
+  );
+
+  const videosSection = [
+    VIDEOS_HEADER_MARKER,
+    `<h2>Video Assessments</h2>`,
+    existingBlocks.length > 0
+      ? existingBlocks.map((b) => b.html).join("\n")
+      : `<p>No assessment videos submitted yet.</p>`,
+  ].join("\n");
+
+  const assignmentsSection = assignmentsMatch
+    ? assignmentsMatch[0].trim()
+    : [
+        ASSIGNMENTS_MARKER,
+        `<section class="trustgrid-assignments">`,
+        `<h2>Assignments &amp; Presentations</h2>`,
+        `<p>Submitted assessment artifacts and presentations appear here.</p>`,
+        `</section>`,
+      ].join("\n");
+
+  const evaluationSection = evaluationMatch
+    ? evaluationMatch[0].trim()
+    : [
+        EVALUATION_MARKER,
+        `<section class="trustgrid-evaluation">`,
+        `<h2>Reviewer Evaluation Summary</h2>`,
+        `<p>Restricted to authorized TRUSTGRID reviewers and administrators.</p>`,
+        `</section>`,
+      ].join("\n");
+
+  return [profileHtml, videosSection, assignmentsSection, evaluationSection].join("\n\n");
+}
+
+async function ensureParentPage(
+  config: WordPressConfig,
+  sessionRef: SessionRef,
+): Promise<{ parentPage?: WordPressPage; errorReason?: string }> {
+  const lookup = await wordpressRequest(
+    config,
+    `${config.pagesApiUrl}?slug=${encodeURIComponent(config.parentSlug)}&status=any&context=edit&_fields=id,link,status`,
+    { method: "GET" },
+    15_000,
+    sessionRef,
+  );
+  if (lookup.errorReason) return { errorReason: lookup.errorReason };
+  if (!lookup.response?.ok) {
+    return {
+      errorReason: `WordPress parent page lookup failed with HTTP ${lookup.response?.status ?? 502}.`,
+    };
+  }
+
+  const parentPages = (await lookup.response.json()) as WordPressPage[];
+  if (Array.isArray(parentPages) && parentPages[0]) {
+    return { parentPage: parentPages[0] };
+  }
+
+  const created = await wordpressRequest(
+    config,
+    config.pagesApiUrl,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        title: config.parentTitle,
+        slug: config.parentSlug,
+        status: "private",
+        content: "<p>Dedicated per-candidate assessment workspace managed by TRUSTGRID.</p>",
+        comment_status: "closed",
+        ping_status: "closed",
+      }),
+    },
+    15_000,
+    sessionRef,
+  );
+  if (created.errorReason) return { errorReason: created.errorReason };
+  if (!created.response?.ok) {
+    return {
+      errorReason: `WordPress parent page creation failed with HTTP ${created.response?.status ?? 502}.`,
+    };
+  }
+  const parentPage = (await created.response.json()) as WordPressPage;
+  return { parentPage };
+}
+
+async function readStudentPage(
+  config: WordPressConfig,
+  slug: string,
+  storedPageId: string | undefined,
+  sessionRef: SessionRef,
+): Promise<{ page?: WordPressPage | null; errorReason?: string }> {
+  const searchUrl = new URL(config.pagesApiUrl);
+  searchUrl.searchParams.set("slug", slug);
+  searchUrl.searchParams.set("status", "any");
+  searchUrl.searchParams.set("context", "edit");
+  searchUrl.searchParams.set("_fields", "id,link,slug,status,parent,content");
+
+  const bySlug = await wordpressRequest(
+    config,
+    searchUrl.toString(),
+    { method: "GET" },
+    15_000,
+    sessionRef,
+  );
+  if (bySlug.errorReason) return { errorReason: bySlug.errorReason };
+  if (!bySlug.response?.ok) {
+    return {
+      errorReason: `WordPress page lookup failed with HTTP ${bySlug.response?.status ?? 502}.`,
+    };
+  }
+
+  const pages = (await bySlug.response.json()) as WordPressPage[];
+  if (Array.isArray(pages) && pages[0]) {
+    return { page: pages[0] };
+  }
+
+  if (storedPageId && /^\d+$/.test(storedPageId.trim())) {
+    const byId = await wordpressRequest(
+      config,
+      `${config.pagesApiUrl}/${storedPageId.trim()}?context=edit&_fields=id,link,slug,status,parent,content`,
+      { method: "GET" },
+      15_000,
+      sessionRef,
+    );
+    if (byId.response?.ok) {
+      const candidate = (await byId.response.json()) as WordPressPage | WordPressPage[];
+      if (candidate && !Array.isArray(candidate) && typeof candidate.id === "number") {
+        return { page: candidate };
+      }
+    }
+  }
+
+  return { page: null };
 }
 
 export async function uploadMediaToWordPress(
@@ -394,11 +652,126 @@ async function notifyCmsWebhook(
   }
 }
 
+export async function ensureStudentWordPressPage(
+  user: Pick<
+    SafeUserProfile,
+    | "id"
+    | "name"
+    | "applicationNumber"
+    | "organization"
+    | "year"
+    | "semester"
+    | "createdAt"
+    | "wordpressPageId"
+  >,
+  appOrigin?: string,
+): Promise<WordPressSyncResult> {
+  let config: WordPressConfig | null;
+  try {
+    config = getWordPressConfig();
+  } catch (error) {
+    return {
+      synced: false,
+      reason: error instanceof Error ? error.message : "Invalid WordPress configuration.",
+    };
+  }
+  if (!config) {
+    return { synced: false, reason: "WordPress application credentials are not configured." };
+  }
+  const effectiveConfig: WordPressConfig = appOrigin
+    ? { ...config, appUrl: appOrigin.replace(/\/$/, "") }
+    : config;
+
+  const sessionRef: SessionRef = { current: null };
+  try {
+    const parentRes = await ensureParentPage(effectiveConfig, sessionRef);
+    if (parentRes.errorReason || !parentRes.parentPage) {
+      return { synced: false, reason: parentRes.errorReason || "Unable to resolve parent page." };
+    }
+
+    const candidateId = user.applicationNumber || user.id;
+    const slug = candidatePageSlug(candidateId);
+    const pageLookup = await readStudentPage(
+      effectiveConfig,
+      slug,
+      user.wordpressPageId,
+      sessionRef,
+    );
+    if (pageLookup.errorReason) {
+      return { synced: false, reason: pageLookup.errorReason };
+    }
+
+    let studentPage = pageLookup.page || null;
+    if (!studentPage) {
+      const profileHtml = buildProfileSectionHtml({
+        candidateId,
+        studentName: user.name,
+        organization: user.organization,
+        year: user.year,
+        semester: user.semester,
+        registeredAt: user.createdAt,
+        assessmentStatus: "Registered",
+      });
+      const initialContent = mergeStudentPageContent("", profileHtml);
+
+      const created = await wordpressRequest(
+        effectiveConfig,
+        effectiveConfig.pagesApiUrl,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            title: `Student ${candidateId} – ${user.name}`,
+            slug,
+            status: "private",
+            parent: parentRes.parentPage.id,
+            content: initialContent,
+            comment_status: "closed",
+            ping_status: "closed",
+          }),
+        },
+        15_000,
+        sessionRef,
+      );
+      if (created.errorReason) return { synced: false, reason: created.errorReason };
+      if (!created.response?.ok) {
+        return {
+          synced: false,
+          reason: `WordPress student page creation failed with HTTP ${created.response?.status ?? 502}.`,
+        };
+      }
+      studentPage = (await created.response.json()) as WordPressPage;
+    }
+
+    if (!studentPage.id || !studentPage.link) {
+      return { synced: false, reason: "WordPress returned an invalid student page record." };
+    }
+
+    updateRegisteredUser(user.id, {
+      applicationNumber: candidateId,
+      wordpressPageId: String(studentPage.id),
+      wordpressPageUrl: studentPage.link,
+      cmsSyncStatus: "synced",
+    });
+
+    return {
+      synced: true,
+      cmsEntryId: String(studentPage.id),
+      cmsUrl: studentPage.link,
+    };
+  } catch (error) {
+    return {
+      synced: false,
+      reason: error instanceof Error ? error.message : "WordPress student page sync failed.",
+    };
+  }
+}
+
 export async function syncWordPressSubmission(
   video: VideoRecord,
   options?: { fileBuffer?: Buffer | undefined },
 ): Promise<WordPressSyncResult> {
-  let config: ReturnType<typeof getWordPressConfig>;
+  let config: WordPressConfig | null;
   try {
     config = getWordPressConfig();
   } catch (error) {
@@ -411,153 +784,146 @@ export async function syncWordPressSubmission(
     return { synced: false, reason: "WordPress application credentials are not configured." };
   }
 
+  const sessionRef: SessionRef = { current: null };
   try {
     let mediaInfo: WordPressMedia | null = null;
-    let sessionAuth: WordPressSessionAuth | null = null;
 
     if (config.uploadMedia && options?.fileBuffer && !video.cmsMediaId) {
-      try {
-        mediaInfo = await uploadMediaToWordPress(
-          config.mediaApiUrl,
-          config.authorization,
-          video,
-          options.fileBuffer,
-          sessionAuth,
-        );
-      } catch (err) {
-        return {
-          synced: false,
-          reason: err instanceof Error ? err.message : "WordPress media upload failed.",
-        };
-      }
-    }
-
-    let pagesResponse = await wordpressFetch(
-      `${config.pagesApiUrl}?slug=student-video-assessment&status=private&_fields=id,link`,
-      config.authorization,
-      { method: "GET" },
-      15_000,
-      sessionAuth,
-    );
-    if (pagesResponse.status === 400) {
-      const errorBody = await pagesResponse.text().catch(() => "");
-      if (
-        errorBody.includes("rest_forbidden_status") ||
-        errorBody.includes("Status is forbidden")
-      ) {
-        return {
-          synced: false,
-          reason:
-            "WordPress CMS rejected the configured credentials. Verify the WordPress user credentials and generate an Application Password.",
-        };
-      }
-    }
-    if ((pagesResponse.status === 401 || pagesResponse.status === 403) && !sessionAuth) {
-      const sessionRes = await authenticateWordPressSession(
-        config.origin,
-        config.username,
-        config.rawPassword,
+      const safeFilename = (video.originalFilename || `${video.id}.webm`).replace(
+        /[^a-zA-Z0-9._-]/g,
+        "_",
       );
-      if (!sessionRes.session) {
-        return {
-          synced: false,
-          reason:
-            "WordPress CMS rejected the configured credentials. Verify the WordPress user credentials and generate an Application Password.",
-        };
-      }
-      sessionAuth = sessionRes.session;
-      pagesResponse = await wordpressFetch(
-        `${config.pagesApiUrl}?slug=student-video-assessment&status=private&_fields=id,link`,
-        config.authorization,
-        { method: "GET" },
-        15_000,
-        sessionAuth,
-      );
-    }
-    if (!pagesResponse.ok) {
-      return { synced: false, reason: `WordPress parent page lookup failed with HTTP ${pagesResponse.status}.` };
-    }
-    const parentPages = (await pagesResponse.json()) as WordPressPage[];
-    let parentPage = parentPages[0] || null;
-    if (!parentPage) {
-      const createParent = await wordpressFetch(
-        config.pagesApiUrl,
-        config.authorization,
+      const mediaUpload = await wordpressRequest(
+        config,
+        config.mediaApiUrl,
         {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            title: "Student Video Assessment",
-            slug: "student-video-assessment",
-            status: "private",
-            comment_status: "closed",
-            ping_status: "closed",
-          }),
+          headers: {
+            "Content-Disposition": `attachment; filename="${safeFilename}"`,
+            "Content-Type": video.mimeType || "video/webm",
+          },
+          body: new Uint8Array(options.fileBuffer),
         },
-        15_000,
-        sessionAuth,
+        60_000,
+        sessionRef,
       );
-      if (!createParent.ok) {
-        return { synced: false, reason: `WordPress parent page creation failed with HTTP ${createParent.status}.` };
+      if (mediaUpload.errorReason) {
+        return { synced: false, reason: mediaUpload.errorReason };
       }
-      parentPage = (await createParent.json()) as WordPressPage;
+      if (!mediaUpload.response?.ok) {
+        return {
+          synced: false,
+          reason: `WordPress Media upload failed with HTTP ${mediaUpload.response?.status ?? 502}.`,
+        };
+      }
+      const parsedMedia = (await mediaUpload.response.json()) as WordPressMedia;
+      if (!Number.isInteger(parsedMedia.id) || !parsedMedia.source_url) {
+        return {
+          synced: false,
+          reason: "WordPress Media API returned an invalid response.",
+        };
+      }
+      mediaInfo = parsedMedia;
+    }
+
+    const parentRes = await ensureParentPage(config, sessionRef);
+    if (parentRes.errorReason || !parentRes.parentPage) {
+      return {
+        synced: false,
+        reason: parentRes.errorReason || "WordPress parent page resolution failed.",
+      };
     }
 
     const profile = findUserById(video.ownerId);
     const candidateId = video.applicationNumber || profile?.applicationNumber || video.ownerId;
-    const slug = candidateSlug({ ...video, applicationNumber: candidateId });
-    let studentPage = await readPage(config.pagesApiUrl, config.authorization, slug, sessionAuth);
+    const slug = candidatePageSlug(candidateId);
+    const pageLookup = await readStudentPage(config, slug, profile?.wordpressPageId, sessionRef);
+    if (pageLookup.errorReason) {
+      return { synced: false, reason: pageLookup.errorReason };
+    }
+
+    let studentPage = pageLookup.page || null;
+    const existingRaw = studentPage
+      ? studentPage.content?.raw || studentPage.content?.rendered || ""
+      : "";
+    const existingBlocks = existingRaw ? extractVideoBlocks(existingRaw) : [];
+    const projectedCount = existingBlocks.some((b) => b.id === video.id)
+      ? existingBlocks.length
+      : existingBlocks.length + 1;
+
+    const profileHtml = buildProfileSectionHtml({
+      candidateId,
+      studentName: profile?.name || video.author.name,
+      organization: profile?.organization || video.author.organizationName,
+      year: profile?.year || video.year || video.author.year,
+      semester: profile?.semester || video.semester || video.author.semester,
+      registeredAt: profile?.createdAt || video.createdAt,
+      assessmentStatus:
+        projectedCount >= 5
+          ? `Completed (${projectedCount}/5 videos)`
+          : `In Progress (${projectedCount}/5 videos)`,
+    });
+    const videoSectionHtml = buildVideoItemHtml(video, mediaInfo, config.appUrl);
+    const nextContent = mergeStudentPageContent(existingRaw, profileHtml, {
+      id: video.id,
+      order: assignmentSortOrder(video.assignmentId, video.assignmentTitle || video.title),
+      html: videoSectionHtml,
+    });
+
     let pageId = studentPage?.id;
     let pageUrl = studentPage?.link;
 
     if (!studentPage) {
-      const createPage = await wordpressFetch(
+      const createPage = await wordpressRequest(
+        config,
         config.pagesApiUrl,
-        config.authorization,
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            title: `Student ${candidateId} – ${video.author.name}`,
+            title: `Student ${candidateId} – ${profile?.name || video.author.name}`,
             slug,
             status: "private",
-            parent: parentPage.id,
-            content: candidatePageContent(video, mediaInfo, config.appUrl),
+            parent: parentRes.parentPage.id,
+            content: nextContent,
             comment_status: "closed",
             ping_status: "closed",
           }),
         },
         15_000,
-        sessionAuth,
+        sessionRef,
       );
-      if (!createPage.ok) {
-        return { synced: false, reason: `WordPress student page creation failed with HTTP ${createPage.status}.` };
+      if (createPage.errorReason) return { synced: false, reason: createPage.errorReason };
+      if (!createPage.response?.ok) {
+        return {
+          synced: false,
+          reason: `WordPress student page creation failed with HTTP ${createPage.response?.status ?? 502}.`,
+        };
       }
-      studentPage = (await createPage.json()) as WordPressPage;
+      studentPage = (await createPage.response.json()) as WordPressPage;
       pageId = studentPage.id;
       pageUrl = studentPage.link;
-    } else {
-      const marker = `data-submission-id="${video.id}"`;
-      const existingRaw = studentPage.content?.raw || "";
-      if (!existingRaw.includes(marker)) {
-        const updatedContent = `${existingRaw}\n${candidatePageContent(video, mediaInfo, config.appUrl)}`;
-        const updatePage = await wordpressFetch(
-          `${config.pagesApiUrl}/${studentPage.id}`,
-          config.authorization,
-          {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ content: updatedContent }),
-          },
-          15_000,
-          sessionAuth,
-        );
-        if (!updatePage.ok) {
-          return { synced: false, reason: `WordPress student page update failed with HTTP ${updatePage.status}.` };
-        }
-        studentPage = (await updatePage.json()) as WordPressPage;
-        pageUrl = studentPage.link || pageUrl;
+    } else if (nextContent !== existingRaw) {
+      const updatePage = await wordpressRequest(
+        config,
+        `${config.pagesApiUrl}/${studentPage.id}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ content: nextContent }),
+        },
+        15_000,
+        sessionRef,
+      );
+      if (updatePage.errorReason) return { synced: false, reason: updatePage.errorReason };
+      if (!updatePage.response?.ok) {
+        return {
+          synced: false,
+          reason: `WordPress student page update failed with HTTP ${updatePage.response?.status ?? 502}.`,
+        };
       }
+      studentPage = (await updatePage.response.json()) as WordPressPage;
+      pageUrl = studentPage.link || pageUrl;
     }
 
     if (!pageId || !pageUrl) {
@@ -614,7 +980,7 @@ export async function testWordPressConnection(): Promise<{
   const postType = process.env["CMS_WORDPRESS_POST_TYPE"]?.trim() || "posts";
   const mediaUploadEnabled = process.env["CMS_WORDPRESS_UPLOAD_MEDIA"] !== "false";
 
-  let config: ReturnType<typeof getWordPressConfig>;
+  let config: WordPressConfig | null;
   try {
     config = getWordPressConfig();
   } catch (error) {

@@ -431,8 +431,9 @@ export function useRecorder(
     segmentStartMsRef.current = Date.now();
     timerIntervalRef.current = window.setInterval(() => {
       const elapsedSec = syncElapsed();
-      if (elapsedSec >= 180 && recorderRef.current?.state !== "inactive") {
-        recorderRef.current.stop();
+      const activeRecorder = recorderRef.current;
+      if (elapsedSec >= 180 && activeRecorder && activeRecorder.state !== "inactive") {
+        activeRecorder.stop();
         clearTimer();
       }
     }, 250);
