@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import type { EnterpriseRole, PortalRole, UserCategory } from "./types";
-import { getFileMtimeMs, writeJsonFileSync } from "./json-persistence";
+import { getDefaultDataFilePath, getFileMtimeMs, writeJsonFileSync } from "./json-persistence";
 
 export type RegisteredUserRecord = {
   id: string;
@@ -34,7 +34,7 @@ export type RegisteredUserRecord = {
 export type SafeUserProfile = Omit<RegisteredUserRecord, "passwordHash">;
 
 function getUsersDbPath(): string {
-  return process.env["USERS_DATABASE_FILE"] || path.join(process.cwd(), "data", "users-db.json");
+  return process.env["USERS_DATABASE_FILE"] || getDefaultDataFilePath("users-db.json");
 }
 
 let memoryUsers: RegisteredUserRecord[] = [];

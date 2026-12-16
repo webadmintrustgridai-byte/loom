@@ -47,6 +47,9 @@ transcript, and CMS metadata; it does not store video files or replace the app's
 primary user/video storage. At present, core user and video records still use the
 existing JSON stores and synchronize to Sheets; Sheets is not yet the primary store
 for those records.
+On Vercel, default JSON files use the writable `/tmp` directory instead of the read-only
+deployment directory. Vercel's `/tmp` storage is ephemeral and not shared across instances,
+so configure a persistent database before relying on registrations across deployments.
 
 Assigned video submissions can create/update private WordPress posts using a
 dedicated WordPress account and Application Password. Configure

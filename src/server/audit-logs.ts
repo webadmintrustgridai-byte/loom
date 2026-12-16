@@ -3,13 +3,10 @@ import path from "node:path";
 import crypto from "node:crypto";
 import type { AuditLogRecord } from "./types";
 import { syncAuditLogToGoogleSheets } from "./sheets";
-import { getFileMtimeMs, writeJsonFileSync } from "./json-persistence";
+import { getDefaultDataFilePath, getFileMtimeMs, writeJsonFileSync } from "./json-persistence";
 
 function getAuditDbPath(): string {
-  return (
-    process.env["AUDIT_LOGS_DATABASE_FILE"] ||
-    path.join(process.cwd(), "data", "audit-logs-db.json")
-  );
+  return process.env["AUDIT_LOGS_DATABASE_FILE"] || getDefaultDataFilePath("audit-logs-db.json");
 }
 
 let cachedLogs: AuditLogRecord[] = [];

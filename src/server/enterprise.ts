@@ -4,7 +4,7 @@ import crypto from "node:crypto";
 import { listVideos } from "./db";
 import { listRegisteredUsers, type SafeUserProfile } from "./users";
 import type { EnterpriseRole, OrganizationType, UserCategory, VideoAuthor } from "./types";
-import { getFileMtimeMs, writeJsonFileSync } from "./json-persistence";
+import { getDefaultDataFilePath, getFileMtimeMs, writeJsonFileSync } from "./json-persistence";
 
 export type SubscriptionPlan = "free" | "pro" | "enterprise" | "campus";
 export type SubscriptionStatus = "active" | "trial" | "past_due" | "suspended";
@@ -133,10 +133,7 @@ const DEFAULT_PERMISSIONS: AccessPermissionRule[] = [
 ];
 
 function getEnterpriseDbPath(): string {
-  return (
-    process.env["ENTERPRISE_DATABASE_FILE"] ||
-    path.join(process.cwd(), "data", "enterprise-db.json")
-  );
+  return process.env["ENTERPRISE_DATABASE_FILE"] || getDefaultDataFilePath("enterprise-db.json");
 }
 
 let cachedState: EnterpriseDbState | null = null;

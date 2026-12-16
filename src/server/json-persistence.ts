@@ -1,5 +1,14 @@
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
+
+export function getDefaultDataFilePath(fileName: string): string {
+  const dataDir =
+    process.env["VERCEL"] === "1"
+      ? path.join(os.tmpdir(), "loom-studio")
+      : path.join(process.cwd(), "data");
+  return path.join(dataDir, fileName);
+}
 
 /**
  * Returns the file modification timestamp in milliseconds, or null when missing.

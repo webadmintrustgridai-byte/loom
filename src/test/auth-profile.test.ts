@@ -5,8 +5,22 @@ import { describe, expect, it } from "vitest";
 import { hashPassword, verifyPassword } from "@/server/users";
 import { createSessionToken, SessionConfigurationError } from "@/server/auth";
 import { handleApiRequest } from "@/server/api";
+import { getDefaultDataFilePath } from "@/server/json-persistence";
 
 describe("User Registration, Authentication & Profile Management", () => {
+  it("uses a writable temporary directory for default data files on Vercel", () => {
+    const previousVercel = process.env["VERCEL"];
+    process.env["VERCEL"] = "1";
+    try {
+      expect(getDefaultDataFilePath("users-db.json")).toBe(
+        path.join(os.tmpdir(), "loom-studio", "users-db.json"),
+      );
+    } finally {
+      if (previousVercel === undefined) delete process.env["VERCEL"];
+      else process.env["VERCEL"] = previousVercel;
+    }
+  });
+
   it("hashes passwords with scrypt and verifies them securely without storing plaintext", () => {
     const hash = hashPassword("SecretPass123!");
     expect(hash).toContain(":");
