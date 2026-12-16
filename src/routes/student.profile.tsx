@@ -1,6 +1,6 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { createFileRoute } from "@tanstack/react-router";
-import { AlertCircle, CheckCircle2, Save } from "lucide-react";
+import { AlertCircle, CheckCircle2, Mail, Save, UserCircle2 } from "lucide-react";
 import { toast } from "sonner";
 import { useStudentStore } from "../lib/student-store";
 import { validateFullName, validatePhone } from "../lib/validation";
@@ -17,6 +17,12 @@ function StudentProfilePage() {
 
   const [name, setName] = useState(user?.name || "");
   const [phone, setPhone] = useState(user?.phone || "");
+
+  useEffect(() => {
+    if (!user) return;
+    setName((current) => current || user.name || "");
+    setPhone((current) => current || user.phone || "");
+  }, [user]);
 
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [formError, setFormError] = useState<string | null>(null);
@@ -58,21 +64,35 @@ function StudentProfilePage() {
       return;
     }
 
+    setName(nCheck.normalized);
+    setPhone(pCheck.normalized);
     toast.success("Student profile updated successfully.");
   };
 
   return (
     <div className="max-w-3xl space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold tracking-tight text-slate-900">Student Profile</h1>
-        <p className="mt-1 text-sm text-slate-600">
-          Verified student profile details and five-video assessment completion status.
-        </p>
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-3xl border border-slate-200 bg-white p-6 shadow-xs">
+        <div className="flex items-center gap-3.5">
+          <div className="grid h-12 w-12 shrink-0 place-items-center rounded-2xl bg-indigo-50 text-indigo-600 ring-1 ring-indigo-100">
+            <UserCircle2 className="h-6 w-6" />
+          </div>
+          <div>
+            <h1 className="text-2xl font-bold tracking-tight text-slate-900">Student Profile</h1>
+            <p className="mt-0.5 text-sm text-slate-600">
+              Verified candidate identity and five-video assessment completion status.
+            </p>
+          </div>
+        </div>
+        {user?.applicationNumber && (
+          <span className="rounded-full border border-indigo-200 bg-indigo-50 px-3 py-1 font-mono text-xs font-semibold text-indigo-700">
+            ID #{user.applicationNumber}
+          </span>
+        )}
       </div>
 
       <form
         onSubmit={handleSave}
-        className="rounded-3xl border border-slate-200 bg-white p-6 shadow-xs space-y-5"
+        className="space-y-5 rounded-3xl border border-slate-200 bg-white p-6 shadow-xs"
         noValidate
       >
         {formError && (
@@ -89,25 +109,48 @@ function StudentProfilePage() {
               type="text"
               disabled
               value={user?.id || ""}
-              className="mt-1.5 w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm font-mono text-slate-500"
+              className="mt-1.5 w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 font-mono text-sm text-slate-500"
             />
           </div>
 
           <div>
-            <label className="block text-xs font-semibold text-slate-700">
-              Assessment Progress
-            </label>
-            <div className="mt-1.5 flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm font-semibold text-slate-800">
-              <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
-              <span>
+            <label className="block text-xs font-semibold text-slate-700">Email Address</label>
+            <div className="relative mt-1.5">
+              <Mail className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+              <input
+                type="email"
+                disabled
+                value={user?.email || ""}
+                className="w-full rounded-xl border border-slate-200 bg-slate-50 py-2.5 pl-10 pr-3.5 text-sm text-slate-500"
+              />
+            </div>
+          </div>
+
+          <div className="sm:col-span-2">
+            <div className="flex items-center justify-between text-xs font-semibold text-slate-700">
+              <span>Assessment Progress</span>
+              <span className="text-emerald-700">
                 {completedVideos} / {assignments.length} Completed ({completionPercentage}%)
               </span>
+            </div>
+            <div className="mt-2 flex items-center gap-3 rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3">
+              <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
+              <div className="h-2.5 flex-1 overflow-hidden rounded-full bg-slate-200">
+                <div
+                  className="h-full rounded-full bg-emerald-500 transition-all"
+                  style={{ width: `${completionPercentage}%` }}
+                />
+              </div>
+              <span className="text-xs font-bold text-slate-800">{completionPercentage}%</span>
             </div>
           </div>
 
           <div>
-            <label className="block text-xs font-semibold text-slate-700">Student Name *</label>
+            <label htmlFor="profile-name" className="block text-xs font-semibold text-slate-700">
+              Student Name *
+            </label>
             <input
+              id="profile-name"
               type="text"
               value={name}
               onChange={(e) => setName(e.target.value)}
@@ -119,8 +162,11 @@ function StudentProfilePage() {
           </div>
 
           <div>
-            <label className="block text-xs font-semibold text-slate-700">Phone Number *</label>
+            <label htmlFor="profile-phone" className="block text-xs font-semibold text-slate-700">
+              Phone Number *
+            </label>
             <input
+              id="profile-phone"
               type="tel"
               value={phone}
               onChange={(e) => setPhone(e.target.value)}

@@ -78,7 +78,7 @@ export function StudentShell({ children }: { children: ReactNode }) {
               {mobileOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
             </button>
             <Link to="/student/dashboard" className="flex items-center gap-2.5">
-              <Logo />
+              <Logo asLink={false} />
               <div className="leading-tight">
                 <span className="block text-sm font-bold tracking-tight text-slate-900">
                   TRUSTGRID

@@ -118,6 +118,11 @@ function StudentDashboardPage() {
     }
   };
 
+  const nextPendingAssignment = assignments.find((assignment, index) => {
+    const sub = assessmentSubmissions[index];
+    return !(sub?.cmsSyncStatus === "synced" && Boolean(sub.cmsMediaId));
+  });
+
   const currentDateLabel = new Date().toLocaleDateString(undefined, {
     year: "numeric",
     month: "long",
@@ -127,21 +132,41 @@ function StudentDashboardPage() {
   return (
     <div className="space-y-6">
       {/* Student Profile & Assessment Progress Header */}
-      <section className="rounded-3xl bg-gradient-to-br from-indigo-600 via-indigo-700 to-slate-900 p-6 sm:p-8 text-white shadow-lg">
+      <section className="rounded-3xl bg-gradient-to-br from-indigo-600 via-indigo-700 to-slate-900 p-6 text-white shadow-lg sm:p-8">
         <div className="flex flex-col gap-6 md:flex-row md:items-center md:justify-between">
           <div>
             <span className="inline-flex items-center rounded-full bg-white/15 px-3 py-1 text-xs font-semibold backdrop-blur">
               Five-Video Student Assessment · {currentDateLabel}
             </span>
-            <h1 className="mt-3 text-2xl sm:text-3xl font-bold tracking-tight">
+            <h1 className="mt-3 text-2xl font-bold tracking-tight sm:text-3xl">
               Hello, {user?.name || "Student"}
             </h1>
             <p className="mt-1.5 text-sm text-indigo-100">
               Phone: {user?.phone || "Not set"} · Total Videos Required: {assignments.length} ·
               Completed Videos: {completedCount} · Pending Videos: {pendingCount}
             </p>
+            {nextPendingAssignment && (
+              <div className="mt-4 flex flex-wrap gap-2.5">
+                <Link
+                  to="/student/assignments/$assignmentId/record"
+                  params={{ assignmentId: nextPendingAssignment.id }}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-white px-4 py-2 text-xs font-bold text-indigo-700 shadow-xs transition-colors hover:bg-indigo-50"
+                >
+                  <Video className="h-3.5 w-3.5" />
+                  Continue: Video {nextPendingAssignment.number}
+                </Link>
+                <Link
+                  to="/student/upload"
+                  search={{ assignmentId: nextPendingAssignment.id }}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-white/25 bg-white/10 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-white/20"
+                >
+                  <Upload className="h-3.5 w-3.5" />
+                  Upload File
+                </Link>
+              </div>
+            )}
           </div>
-          <div className="min-w-60 rounded-2xl bg-white/10 p-4 backdrop-blur">
+          <div className="min-w-60 rounded-2xl border border-white/15 bg-white/10 p-4 backdrop-blur">
             <div className="flex items-center justify-between text-xs font-semibold">
               <span>Overall Completion</span>
               <span>{completionPercentage}%</span>
@@ -167,65 +192,77 @@ function StudentDashboardPage() {
       </section>
 
       {/* Progress Statistics Grid */}
-      <section className="grid grid-cols-2 gap-4 lg:grid-cols-6">
-        <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
+      <section className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-6">
+        <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs transition-colors hover:border-indigo-200">
           <div className="flex items-center justify-between text-slate-500">
             <span className="text-[11px] font-semibold uppercase tracking-wide">
               Total Assessments
             </span>
-            <FileVideo2 className="h-4 w-4 text-indigo-600" />
+            <span className="grid h-7 w-7 place-items-center rounded-lg bg-indigo-50 text-indigo-600">
+              <FileVideo2 className="h-4 w-4" />
+            </span>
           </div>
           <p className="mt-2 text-2xl font-bold text-slate-900">{assignments.length}</p>
         </div>
 
-        <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
+        <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs transition-colors hover:border-emerald-200">
           <div className="flex items-center justify-between text-slate-500">
             <span className="text-[11px] font-semibold uppercase tracking-wide">
               Completed Assessments
             </span>
-            <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+            <span className="grid h-7 w-7 place-items-center rounded-lg bg-emerald-50 text-emerald-600">
+              <CheckCircle2 className="h-4 w-4" />
+            </span>
           </div>
           <p className="mt-2 text-2xl font-bold text-slate-900">{completedCount}</p>
         </div>
 
-        <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
+        <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs transition-colors hover:border-slate-300">
           <div className="flex items-center justify-between text-slate-500">
             <span className="text-[11px] font-semibold uppercase tracking-wide">
               Pending Assessments
             </span>
-            <Clock className="h-4 w-4 text-slate-500" />
+            <span className="grid h-7 w-7 place-items-center rounded-lg bg-slate-100 text-slate-600">
+              <Clock className="h-4 w-4" />
+            </span>
           </div>
           <p className="mt-2 text-2xl font-bold text-slate-900">{pendingCount}</p>
         </div>
 
-        <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
+        <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs transition-colors hover:border-rose-200">
           <div className="flex items-center justify-between text-slate-500">
             <span className="text-[11px] font-semibold uppercase tracking-wide">
               Failed Uploads
             </span>
-            <XCircle className="h-4 w-4 text-rose-600" />
+            <span className="grid h-7 w-7 place-items-center rounded-lg bg-rose-50 text-rose-600">
+              <XCircle className="h-4 w-4" />
+            </span>
           </div>
           <p className="mt-2 text-2xl font-bold text-slate-900">{failedCount}</p>
         </div>
 
-        <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
+        <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs transition-colors hover:border-indigo-200">
           <div className="flex items-center justify-between text-slate-500">
             <span className="text-[11px] font-semibold uppercase tracking-wide">
               Total Recording Duration
             </span>
-            <Clock className="h-4 w-4 text-indigo-600" />
+            <span className="grid h-7 w-7 place-items-center rounded-lg bg-indigo-50 text-indigo-600">
+              <Clock className="h-4 w-4" />
+            </span>
           </div>
           <p className="mt-2 text-2xl font-bold text-slate-900">
             {formatDuration(totalRecordingDuration)}
           </p>
         </div>
 
-        <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
+        <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs transition-colors hover:border-emerald-200">
           <div className="flex items-center justify-between text-slate-500">
             <span className="text-[11px] font-semibold uppercase tracking-wide">
               Overall Completion
             </span>
-            <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+            <span className="grid h-7 w-7 place-items-center rounded-lg bg-emerald-50 text-emerald-600">
+              <CheckCircle2 className="h-4 w-4" />
+            </span>
           </div>
           <p className="mt-2 text-2xl font-bold text-slate-900">{completionPercentage}%</p>
         </div>
@@ -312,11 +349,19 @@ function StudentDashboardPage() {
             return (
               <article
                 key={assignment.id}
-                className="border-b border-slate-100 p-4 last:border-b-0 sm:p-5"
+                className="border-b border-slate-100 p-4 transition-colors last:border-b-0 hover:bg-slate-50/40 sm:p-5"
               >
                 <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
                   <div className="flex min-w-0 items-start gap-3">
-                    <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-indigo-50 text-indigo-700">
+                    <span
+                      className={`grid h-10 w-10 shrink-0 place-items-center rounded-xl ${
+                        status === "Completed"
+                          ? "bg-emerald-50 text-emerald-600"
+                          : status === "Failed"
+                            ? "bg-rose-50 text-rose-600"
+                            : "bg-indigo-50 text-indigo-700"
+                      }`}
+                    >
                       <TopicIcon className="h-5 w-5" />
                     </span>
                     <div className="min-w-0">
@@ -330,12 +375,23 @@ function StudentDashboardPage() {
                         >
                           {status}
                         </span>
+                        {matched && (
+                          <span className="rounded-full border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-[10px] font-semibold text-indigo-700">
+                            {matched.reviewStatus}
+                          </span>
+                        )}
                       </div>
                       <p className="mt-1 text-xs leading-relaxed text-slate-600">
                         <strong>Focus:</strong> {assignment.focus}
                       </p>
                       <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] font-medium text-slate-500">
                         <span>Recommended duration: 2–3 minutes</span>
+                        {matched && (
+                          <span>
+                            Captured: {formatDuration(matched.durationSec)} (
+                            {matched.submissionMethod === "recorded" ? "Recorded" : "Uploaded"})
+                          </span>
+                        )}
                         <span>
                           Submission Date:{" "}
                           {matched

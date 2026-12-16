@@ -300,6 +300,9 @@ function StudentUploadPage() {
         <div className="lg:col-span-7 space-y-4">
           {!asset ? (
             <div
+              role="button"
+              tabIndex={0}
+              aria-label="Upload assessment video file"
               onDragOver={(e) => {
                 e.preventDefault();
                 setDragOver(true);
@@ -307,7 +310,13 @@ function StudentUploadPage() {
               onDragLeave={() => setDragOver(false)}
               onDrop={onDrop}
               onClick={() => fileInputRef.current?.click()}
-              className={`cursor-pointer rounded-3xl border-2 border-dashed p-10 text-center transition-all ${
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  fileInputRef.current?.click();
+                }
+              }}
+              className={`cursor-pointer rounded-3xl border-2 border-dashed p-10 text-center transition-all focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 ${
                 dragOver
                   ? "border-indigo-600 bg-indigo-50"
                   : "border-slate-300 bg-white hover:border-indigo-400 hover:bg-slate-50/70"
@@ -320,17 +329,22 @@ function StudentUploadPage() {
                 onChange={onFileInputChange}
                 className="hidden"
               />
+              <div className="mb-4 inline-flex items-center gap-1.5 rounded-full border border-indigo-200 bg-indigo-50 px-3 py-1 text-[11px] font-semibold text-indigo-700">
+                {selectedTopic
+                  ? `Selected Topic: Video ${selectedTopic.number} — ${selectedTopic.title}`
+                  : "Step 1: Pick any Video 1–5 button on the right, or select a file below"}
+              </div>
               <div className="mx-auto grid h-14 w-14 place-items-center rounded-2xl bg-indigo-50 text-indigo-600">
                 <Upload className="h-7 w-7" />
               </div>
               <h2 className="mt-4 text-base font-bold text-slate-900">
                 {checking
                   ? "Inspecting video container & duration..."
-                  : "Drag & drop your video here, or tap to browse"}
+                  : "Drag & drop your video here, or click to browse"}
               </h2>
               <p className="mt-1.5 text-xs text-slate-500">
-                Automatic checks validate file format, minimum/maximum file size, duration, and
-                container integrity.
+                Automatic checks validate file format, 2–3 minute duration (120–180s), file size,
+                and container integrity.
               </p>
               <div className="mt-4 inline-flex flex-wrap justify-center gap-2 text-[11px] font-semibold text-slate-600">
                 <span className="rounded-lg bg-slate-100 px-2.5 py-1">MP4</span>

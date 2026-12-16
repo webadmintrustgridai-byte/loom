@@ -23,6 +23,8 @@ export const SHEET_SCHEMA = {
     "all_video_links",
     "created_at",
     "updated_at",
+    "wordpress_page_id",
+    "wordpress_page_url",
   ],
   Videos: [
     "video_id",
@@ -183,6 +185,8 @@ export type SheetUserPayload = {
   designation?: string | undefined;
   role: string;
   accountStatus?: string | undefined;
+  wordpressPageId?: string | undefined;
+  wordpressPageUrl?: string | undefined;
   createdAt?: string | undefined;
   updatedAt?: string | undefined;
 };
@@ -979,6 +983,8 @@ export async function syncUserToGoogleSheets(
     designation: user.designation,
     role: user.role,
     accountStatus: user.accountStatus || "active",
+    wordpressPageId: user.wordpressPageId || "",
+    wordpressPageUrl: user.wordpressPageUrl || "",
     createdAt: user.createdAt,
   };
   if (webhookUrl && !isSheetsConfigured()) {
@@ -1009,6 +1015,8 @@ export async function syncUserToGoogleSheets(
           account_status: user.accountStatus || "active",
           created_at: user.createdAt || new Date().toISOString(),
           updated_at: user.updatedAt || new Date().toISOString(),
+          wordpress_page_id: user.wordpressPageId || "",
+          wordpress_page_url: user.wordpressPageUrl || "",
         },
         ["email"],
       );
@@ -1024,6 +1032,10 @@ export async function syncUserToGoogleSheets(
         role: user.role,
         account_status: user.accountStatus || "active",
         updated_at: user.updatedAt || new Date().toISOString(),
+        ...(user.wordpressPageId !== undefined ? { wordpress_page_id: user.wordpressPageId } : {}),
+        ...(user.wordpressPageUrl !== undefined
+          ? { wordpress_page_url: user.wordpressPageUrl }
+          : {}),
       });
     }
 

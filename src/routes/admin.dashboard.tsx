@@ -82,6 +82,9 @@ type AssessmentSummaryPayload = {
     name: string;
     email: string;
     phone: string;
+    applicationNumber?: string;
+    wordpressPageId?: string;
+    wordpressPageUrl?: string;
     createdAt: string;
     completedCount: number;
     totalAssignments: number;
@@ -260,10 +263,13 @@ function AdminDashboardPage() {
   const activeRows = filteredRows !== null ? filteredRows : data?.recentSubmissions || [];
   const hasActiveFilter = Boolean(search.trim() || statusFilter);
   const assessmentStudents = (assessmentData?.students || []).filter((student) => {
+    const query = assessmentSearch.trim().toLowerCase();
     const matchesSearch =
-      !assessmentSearch.trim() ||
-      student.name.toLowerCase().includes(assessmentSearch.trim().toLowerCase()) ||
-      student.phone.toLowerCase().includes(assessmentSearch.trim().toLowerCase());
+      !query ||
+      student.name.toLowerCase().includes(query) ||
+      student.email.toLowerCase().includes(query) ||
+      student.phone.toLowerCase().includes(query) ||
+      (student.applicationNumber || "").toLowerCase().includes(query);
     const matchesStatus =
       !assessmentStatus ||
       (assessmentStatus === "Not Started"
@@ -272,6 +278,9 @@ function AdminDashboardPage() {
     const matchesDate = !registrationDate || student.createdAt.slice(0, 10) === registrationDate;
     return matchesSearch && matchesStatus && matchesDate;
   });
+  const hasAssessmentFilter = Boolean(
+    assessmentSearch.trim() || assessmentStatus || registrationDate,
+  );
   const selectedStudent = assessmentData?.students.find(
     (student) => student.id === selectedStudentId,
   );
@@ -463,37 +472,53 @@ function AdminDashboardPage() {
               ))}
             </div>
 
-            <div className="grid gap-2 sm:grid-cols-3">
-              <input
-                type="search"
-                value={assessmentSearch}
-                onChange={(event) => setAssessmentSearch(event.target.value)}
-                placeholder="Filter by student name or phone"
-                aria-label="Filter students by name or phone"
-                className="rounded-xl border border-slate-200 px-3 py-2 text-xs outline-none focus:border-indigo-500"
-              />
-              <select
-                value={assessmentStatus}
-                onChange={(event) => setAssessmentStatus(event.target.value)}
-                aria-label="Filter students by assessment status"
-                className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs"
-              >
-                <option value="">All assessment statuses</option>
-                <option value="Not Started">Not Started</option>
-                <option value="In Progress">In Progress</option>
-                <option value="Completed">Completed</option>
-              </select>
-              <input
-                type="date"
-                value={registrationDate}
-                onChange={(event) => setRegistrationDate(event.target.value)}
-                aria-label="Filter by registration date"
-                className="rounded-xl border border-slate-200 px-3 py-2 text-xs"
-              />
+            <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+              <div className="grid flex-1 gap-2 sm:grid-cols-3">
+                <input
+                  type="search"
+                  value={assessmentSearch}
+                  onChange={(event) => setAssessmentSearch(event.target.value)}
+                  placeholder="Filter by student name, email, phone, or candidate ID"
+                  aria-label="Filter students by name, email, or phone"
+                  className="rounded-xl border border-slate-200 px-3 py-2 text-xs outline-none focus:border-indigo-500"
+                />
+                <select
+                  value={assessmentStatus}
+                  onChange={(event) => setAssessmentStatus(event.target.value)}
+                  aria-label="Filter students by assessment status"
+                  className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs"
+                >
+                  <option value="">All assessment statuses</option>
+                  <option value="Not Started">Not Started</option>
+                  <option value="In Progress">In Progress</option>
+                  <option value="Completed">Completed</option>
+                </select>
+                <input
+                  type="date"
+                  value={registrationDate}
+                  onChange={(event) => setRegistrationDate(event.target.value)}
+                  aria-label="Filter by registration date"
+                  className="rounded-xl border border-slate-200 px-3 py-2 text-xs"
+                />
+              </div>
+              {hasAssessmentFilter && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAssessmentSearch("");
+                    setAssessmentStatus("");
+                    setRegistrationDate("");
+                  }}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  Reset
+                </button>
+              )}
             </div>
 
             <div className="overflow-x-auto rounded-xl border border-slate-200">
-              <table className="w-full min-w-[1100px] text-left text-xs">
+              <table className="w-full min-w-[1180px] text-left text-xs">
                 <thead className="bg-slate-50 text-slate-500">
                   <tr>
                     <th className="px-3 py-3">Student</th>
@@ -506,13 +531,17 @@ function AdminDashboardPage() {
                     ))}
                     <th className="px-3 py-3">Progress</th>
                     <th className="px-3 py-3">Status</th>
+                    <th className="px-3 py-3">CMS Page</th>
                     <th className="px-3 py-3">Profile</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {assessmentStudents.map((student) => (
                     <tr key={student.id} className="hover:bg-slate-50">
-                      <td className="px-3 py-3 font-semibold text-slate-900">{student.name}</td>
+                      <td className="px-3 py-3">
+                        <p className="font-semibold text-slate-900">{student.name}</p>
+                        <p className="text-[11px] text-slate-500">{student.email}</p>
+                      </td>
                       <td className="px-3 py-3 text-slate-600">{student.phone || "—"}</td>
                       <td className="px-3 py-3 text-slate-600">
                         {new Date(student.createdAt).toLocaleDateString()}
@@ -540,7 +569,36 @@ function AdminDashboardPage() {
                       <td className="px-3 py-3 font-semibold">
                         {Math.round((student.completedCount / student.totalAssignments) * 100)}%
                       </td>
-                      <td className="px-3 py-3">{student.overallStatus}</td>
+                      <td className="px-3 py-3">
+                        <span
+                          className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                            student.overallStatus === "Completed"
+                              ? "bg-emerald-100 text-emerald-800"
+                              : student.overallStatus === "In Progress"
+                                ? "bg-indigo-100 text-indigo-800"
+                                : "bg-slate-100 text-slate-600"
+                          }`}
+                        >
+                          {student.overallStatus === "Pending"
+                            ? "Not Started"
+                            : student.overallStatus}
+                        </span>
+                      </td>
+                      <td className="px-3 py-3">
+                        {student.wordpressPageUrl ? (
+                          <a
+                            href={student.wordpressPageUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex items-center gap-1 font-semibold text-indigo-600 hover:underline"
+                          >
+                            CMS Page
+                            <ExternalLink className="h-3 w-3" />
+                          </a>
+                        ) : (
+                          <span className="text-slate-400">Pending</span>
+                        )}
+                      </td>
                       <td className="px-3 py-3">
                         <button
                           type="button"
@@ -557,7 +615,7 @@ function AdminDashboardPage() {
                   ))}
                   {assessmentStudents.length === 0 && (
                     <tr>
-                      <td colSpan={11} className="px-4 py-8 text-center text-slate-500">
+                      <td colSpan={12} className="px-4 py-8 text-center text-slate-500">
                         No students match these filters.
                       </td>
                     </tr>
@@ -587,8 +645,11 @@ function AdminDashboardPage() {
               <div>
                 <h2 className="text-xl font-bold text-slate-900">{selectedStudent.name}</h2>
                 <p className="mt-1 text-sm text-slate-600">
-                  {selectedStudent.phone} · Registered{" "}
-                  {new Date(selectedStudent.createdAt).toLocaleString()}
+                  {selectedStudent.email} · {selectedStudent.phone}
+                  {selectedStudent.applicationNumber
+                    ? ` · Ref #${selectedStudent.applicationNumber}`
+                    : ""}{" "}
+                  · Registered {new Date(selectedStudent.createdAt).toLocaleString()}
                 </p>
                 <p className="mt-1 text-xs font-semibold text-indigo-700">
                   {selectedStudent.completedCount} of 5 complete ·{" "}
@@ -601,16 +662,29 @@ function AdminDashboardPage() {
                   )}
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => {
-                  setSelectedStudentId(null);
-                  setActiveStudentVideoUrl(null);
-                }}
-                className="rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-700"
-              >
-                Close
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                {selectedStudent.wordpressPageUrl && (
+                  <a
+                    href={selectedStudent.wordpressPageUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-indigo-700"
+                  >
+                    WordPress Student Page
+                    <ExternalLink className="h-3.5 w-3.5" />
+                  </a>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedStudentId(null);
+                    setActiveStudentVideoUrl(null);
+                  }}
+                  className="rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  Close
+                </button>
+              </div>
             </div>
 
             <div className="mt-5 grid gap-4 md:grid-cols-2">
@@ -708,6 +782,16 @@ function AdminDashboardPage() {
                           >
                             Secure Video Link <ExternalLink className="h-3 w-3" />
                           </a>
+                          {(video.cmsMediaUrl || assessment?.cmsMediaUrl) && (
+                            <a
+                              href={video.cmsMediaUrl || assessment?.cmsMediaUrl}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-700 hover:bg-emerald-100"
+                            >
+                              CMS Video <ExternalLink className="h-3 w-3" />
+                            </a>
+                          )}
                           <Link
                             to="/admin/reviews/$submissionId"
                             params={{ submissionId: video.id }}

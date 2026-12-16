@@ -36,6 +36,8 @@ describe("Google Sheets Metadata Database & Modular Adapter", () => {
     expect(SHEET_SCHEMA.Users).not.toContain("password_hash");
     expect(SHEET_SCHEMA.Users).toContain("video_1_link");
     expect(SHEET_SCHEMA.Users).toContain("all_video_links");
+    expect(SHEET_SCHEMA.Users).toContain("wordpress_page_id");
+    expect(SHEET_SCHEMA.Users).toContain("wordpress_page_url");
     expect(SHEET_SCHEMA.Videos).toContain("storage_key");
     expect(SHEET_SCHEMA.Videos).toContain("author_email");
     expect(SHEET_SCHEMA.Videos).toContain("video_link");

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
-import { CheckCircle2, Database, Globe, RefreshCw, XCircle } from "lucide-react";
+import { CheckCircle2, Database, ExternalLink, Globe, RefreshCw, XCircle } from "lucide-react";
 import { toast } from "sonner";
 import { apiFetch } from "../lib/csrf-fetch";
 
@@ -39,6 +39,17 @@ type FailedSubmission = {
   cmsSyncError?: string;
 };
 
+type StudentPageSyncResult = {
+  studentId: string;
+  name: string;
+  applicationNumber?: string;
+  synced: boolean;
+  wordpressPageId?: string;
+  wordpressPageUrl?: string;
+  videosSynced: number;
+  error?: string;
+};
+
 const SHEET_TABS = [
   "VideoLinks",
   "Submissions",
@@ -58,6 +69,9 @@ function AdminCmsPage() {
   const [sheetRows, setSheetRows] = useState<Array<Record<string, unknown>>>([]);
   const [sheetError, setSheetError] = useState<string | null>(null);
   const [loadingSheet, setLoadingSheet] = useState(false);
+  const [inspectorView, setInspectorView] = useState<"table" | "json">("table");
+  const [studentPageResults, setStudentPageResults] = useState<StudentPageSyncResult[]>([]);
+  const [syncingPages, setSyncingPages] = useState(false);
   const [busy, setBusy] = useState(false);
 
   const loadAll = useCallback(async () => {
@@ -151,6 +165,28 @@ function AdminCmsPage() {
     }
   };
 
+  const syncAllStudentPages = async () => {
+    setSyncingPages(true);
+    try {
+      const res = await apiFetch("/api/admin/cms/sync-student-pages", { method: "POST" });
+      const data = (await res.json().catch(() => ({}))) as {
+        success?: boolean;
+        results?: StudentPageSyncResult[];
+        error?: string;
+      };
+      if (!res.ok || !data.success) {
+        toast.error(data.error || "Could not synchronize student WordPress pages.");
+        return;
+      }
+      setStudentPageResults(Array.isArray(data.results) ? data.results : []);
+      const syncedCount = (data.results || []).filter((r) => r.synced).length;
+      toast.success(`Synchronized ${syncedCount} student WordPress page(s).`);
+      await loadAll();
+    } finally {
+      setSyncingPages(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -204,6 +240,14 @@ function AdminCmsPage() {
                 {status.wordpress.error}
               </p>
             )}
+            <button
+              type="button"
+              disabled={syncingPages}
+              onClick={() => void syncAllStudentPages()}
+              className="rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-60"
+            >
+              {syncingPages ? "Syncing Student Pages..." : "Sync All Student WordPress Pages"}
+            </button>
           </div>
 
           <div className="rounded-3xl border border-slate-200 bg-white p-6 space-y-3">
@@ -253,6 +297,49 @@ function AdminCmsPage() {
         </section>
       )}
 
+      {studentPageResults.length > 0 && (
+        <section className="space-y-3 rounded-3xl border border-slate-200 bg-white p-5">
+          <h2 className="text-base font-bold text-slate-900">
+            Dedicated WordPress Student Pages ({studentPageResults.length})
+          </h2>
+          <div className="divide-y divide-slate-100">
+            {studentPageResults.map((student) => (
+              <div
+                key={student.studentId}
+                className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-xs"
+              >
+                <div>
+                  <p className="font-semibold text-slate-900">
+                    {student.name}
+                    {student.applicationNumber ? ` (${student.applicationNumber})` : ""}
+                  </p>
+                  <p className="text-slate-500">
+                    Videos synced: {student.videosSynced}
+                    {student.wordpressPageId ? ` · Page ID ${student.wordpressPageId}` : ""}
+                    {student.error ? ` · ${student.error}` : ""}
+                  </p>
+                </div>
+                {student.wordpressPageUrl ? (
+                  <a
+                    href={student.wordpressPageUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 font-semibold text-indigo-700 hover:bg-indigo-100"
+                  >
+                    Open Student Page
+                    <ExternalLink className="h-3 w-3" />
+                  </a>
+                ) : (
+                  <span className="rounded-lg bg-amber-50 px-2.5 py-1 font-semibold text-amber-800">
+                    Pending Sync
+                  </span>
+                )}
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
       {/* Pending / Failed CMS Syncs */}
       <section className="rounded-3xl border border-slate-200 bg-white p-5 space-y-3">
         <h2 className="text-base font-bold text-slate-900">
@@ -294,22 +381,49 @@ function AdminCmsPage() {
       {/* Google Sheets Live Data Inspector */}
       <section className="rounded-3xl border border-slate-200 bg-white p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-base font-bold text-slate-900">Google Sheets Live Inspector</h2>
-          <div className="flex flex-wrap gap-1.5">
-            {SHEET_TABS.map((tab) => (
+          <div>
+            <h2 className="text-base font-bold text-slate-900">Google Sheets Live Inspector</h2>
+            <p className="text-xs text-slate-500">
+              Inspect rows directly from your Apps Script database tabs.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap gap-1.5">
+              {SHEET_TABS.map((tab) => (
+                <button
+                  key={tab}
+                  type="button"
+                  onClick={() => void inspectSheetTab(tab)}
+                  className={`rounded-lg px-3 py-1.5 text-xs font-semibold ${
+                    selectedTab === tab
+                      ? "bg-indigo-600 text-white"
+                      : "bg-slate-100 text-slate-700 hover:bg-slate-200"
+                  }`}
+                >
+                  {tab}
+                </button>
+              ))}
+            </div>
+            <div className="inline-flex rounded-lg border border-slate-200 p-0.5 text-[11px] font-semibold">
               <button
-                key={tab}
                 type="button"
-                onClick={() => void inspectSheetTab(tab)}
-                className={`rounded-lg px-3 py-1.5 text-xs font-semibold ${
-                  selectedTab === tab
-                    ? "bg-indigo-600 text-white"
-                    : "bg-slate-100 text-slate-700 hover:bg-slate-200"
+                onClick={() => setInspectorView("table")}
+                className={`rounded-md px-2.5 py-1 ${
+                  inspectorView === "table" ? "bg-slate-900 text-white" : "text-slate-600"
                 }`}
               >
-                {tab}
+                Table
               </button>
-            ))}
+              <button
+                type="button"
+                onClick={() => setInspectorView("json")}
+                className={`rounded-md px-2.5 py-1 ${
+                  inspectorView === "json" ? "bg-slate-900 text-white" : "text-slate-600"
+                }`}
+              >
+                JSON
+              </button>
+            </div>
           </div>
         </div>
         {sheetError && (
@@ -323,10 +437,55 @@ function AdminCmsPage() {
           <p className="text-xs text-slate-500">
             Select a worksheet tab above to fetch live rows from your Google Apps Script Web App.
           </p>
-        ) : (
+        ) : inspectorView === "json" ? (
           <pre className="max-h-72 overflow-auto rounded-2xl bg-slate-950 p-4 text-[11px] text-emerald-300">
             {JSON.stringify(sheetRows.slice(0, 25), null, 2)}
           </pre>
+        ) : (
+          <div className="max-h-80 overflow-auto rounded-2xl border border-slate-200">
+            <table className="w-full text-left text-xs">
+              <thead className="sticky top-0 bg-slate-50 text-[11px] uppercase tracking-wide text-slate-500">
+                <tr>
+                  {Object.keys(sheetRows[0] || {}).map((col) => (
+                    <th key={col} className="whitespace-nowrap border-b border-slate-200 px-3 py-2">
+                      {col}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {sheetRows.slice(0, 25).map((row, rowIndex) => (
+                  <tr key={rowIndex} className="hover:bg-slate-50">
+                    {Object.keys(sheetRows[0] || {}).map((col) => {
+                      const cell = String(row[col] ?? "");
+                      const isHttp = /^https?:\/\//i.test(cell);
+                      return (
+                        <td
+                          key={col}
+                          className="max-w-[260px] truncate whitespace-nowrap px-3 py-2 text-slate-700"
+                          title={cell}
+                        >
+                          {isHttp ? (
+                            <a
+                              href={cell}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="inline-flex items-center gap-1 font-semibold text-indigo-600 hover:underline"
+                            >
+                              Open Link
+                              <ExternalLink className="h-3 w-3 shrink-0" />
+                            </a>
+                          ) : (
+                            cell || "—"
+                          )}
+                        </td>
+                      );
+                    })}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         )}
       </section>
     </div>

@@ -33,8 +33,13 @@ type Props = {
 };
 
 export function StudentRecorderWorkspace({ assignmentId, resubmitSubmissionId }: Props) {
-  const { user, assignments } = useStudentStore();
-  const assignment = assignments.find((a) => a.id === assignmentId);
+  const { user, assignments, submissions } = useStudentStore();
+  const effectiveAssignmentId =
+    assignmentId ||
+    (resubmitSubmissionId
+      ? submissions.find((s) => s.submissionId === resubmitSubmissionId)?.assignmentId
+      : undefined);
+  const assignment = assignments.find((a) => a.id === effectiveAssignmentId);
 
   const recorder = useRecorder(user?.name || "Student", user?.applicationNumber || "");
 
@@ -81,20 +86,20 @@ export function StudentRecorderWorkspace({ assignmentId, resubmitSubmissionId }:
   }, [recorder.cameraStream]);
 
   useEffect(() => {
-    if (!assignmentId) return;
+    if (!effectiveAssignmentId) return;
     if (recorderStatus === "recording" || recorderStatus === "paused") {
-      window.sessionStorage.setItem("assessment-recording", assignmentId);
+      window.sessionStorage.setItem("assessment-recording", effectiveAssignmentId);
     } else {
       window.sessionStorage.removeItem("assessment-recording");
     }
     return () => {
       window.sessionStorage.removeItem("assessment-recording");
     };
-  }, [assignmentId, recorderStatus]);
+  }, [effectiveAssignmentId, recorderStatus]);
 
   useEffect(() => {
     if (
-      assignmentId &&
+      effectiveAssignmentId &&
       recorderStatus === "recording" &&
       recorderElapsed >= MAX_ASSIGNMENT_DURATION_SEC
     ) {
@@ -103,10 +108,10 @@ export function StudentRecorderWorkspace({ assignmentId, resubmitSubmissionId }:
         "Maximum 3-minute assessment recording limit reached. Recording stopped automatically.",
       );
     }
-  }, [assignmentId, recorderStatus, recorderElapsed, stopRecorder]);
+  }, [effectiveAssignmentId, recorderStatus, recorderElapsed, stopRecorder]);
 
   useEffect(() => {
-    if (!assignmentId || recorderStatus !== "recording") {
+    if (!effectiveAssignmentId || recorderStatus !== "recording") {
       setCountdownNotice(null);
       return;
     }
@@ -122,7 +127,7 @@ export function StudentRecorderWorkspace({ assignmentId, resubmitSubmissionId }:
     } else if (remaining <= 10) {
       setCountdownNotice(`Final ${remaining}s remaining — wrap up now.`);
     }
-  }, [assignmentId, recorderStatus, recorderElapsed]);
+  }, [effectiveAssignmentId, recorderStatus, recorderElapsed]);
 
   useEffect(() => {
     let active = true;
@@ -351,18 +356,33 @@ export function StudentRecorderWorkspace({ assignmentId, resubmitSubmissionId }:
       )}
 
       {assignment && (
-        <label className="flex cursor-pointer items-start gap-3 rounded-2xl border border-sky-200 bg-sky-50 px-4 py-3 text-xs leading-relaxed text-sky-900">
+        <label
+          className={`flex cursor-pointer items-start gap-3 rounded-2xl border px-4 py-3.5 text-xs leading-relaxed transition-colors ${
+            recordingConsent
+              ? "border-emerald-200 bg-emerald-50/70 text-emerald-950"
+              : "border-indigo-200 bg-indigo-50/70 text-indigo-950"
+          }`}
+        >
           <input
             type="checkbox"
             checked={recordingConsent}
             onChange={(event) => setRecordingConsent(event.target.checked)}
-            className="mt-0.5 h-4 w-4 shrink-0 rounded border-sky-300 text-indigo-600 focus:ring-indigo-500"
+            className="mt-0.5 h-4 w-4 shrink-0 rounded border-indigo-300 text-indigo-600 focus:ring-indigo-500"
           />
-          <span>
-            <strong>Recording and storage consent:</strong> I agree to capture and store this
-            assessment video for evaluation. Access is limited to authorized reviewers. Camera and
-            microphone permissions are requested only after I agree.
-          </span>
+          <div className="flex flex-1 flex-wrap items-center justify-between gap-2">
+            <span>
+              <strong>Recording and storage consent:</strong> I agree to capture and store this
+              assessment video for evaluation. Access is limited to authorized reviewers. Camera and
+              microphone permissions are requested only after I agree.
+            </span>
+            <span
+              className={`shrink-0 rounded-full px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wide ${
+                recordingConsent ? "bg-emerald-600 text-white" : "bg-indigo-600 text-white"
+              }`}
+            >
+              {recordingConsent ? "Camera Unlocked" : "Step 1 · Required"}
+            </span>
+          </div>
         </label>
       )}
 
@@ -436,22 +456,22 @@ export function StudentRecorderWorkspace({ assignmentId, resubmitSubmissionId }:
               <div className="flex items-center gap-2">
                 <span
                   className={`rounded-full px-3 py-1 font-mono text-xs font-semibold backdrop-blur ${
-                    assignmentId &&
+                    effectiveAssignmentId &&
                     !recorder.result &&
                     recorder.status === "recording" &&
                     MAX_ASSIGNMENT_DURATION_SEC - recorder.elapsed <= 10
-                      ? "bg-rose-600/90 text-white animate-pulse"
+                      ? "animate-pulse bg-rose-600/90 text-white"
                       : "bg-black/60 text-white"
                   }`}
                 >
                   {formatDuration(
                     recorder.result
                       ? recorder.result.durationSec
-                      : assignmentId
+                      : effectiveAssignmentId
                         ? Math.max(0, MAX_ASSIGNMENT_DURATION_SEC - recorder.elapsed)
                         : recorder.elapsed,
                   )}
-                  {assignmentId && !recorder.result
+                  {effectiveAssignmentId && !recorder.result
                     ? ` / ${formatDuration(MAX_ASSIGNMENT_DURATION_SEC)}`
                     : ""}
                 </span>
@@ -766,7 +786,7 @@ export function StudentRecorderWorkspace({ assignmentId, resubmitSubmissionId }:
           {recorder.result && (
             <div
               className={`flex flex-wrap items-center justify-between gap-2 rounded-2xl border px-4 py-3 text-xs ${
-                assignmentId && recorder.result.durationSec < MIN_ASSIGNMENT_DURATION_SEC
+                effectiveAssignmentId && recorder.result.durationSec < MIN_ASSIGNMENT_DURATION_SEC
                   ? "border-rose-200 bg-rose-50 text-rose-900"
                   : "border-emerald-200 bg-emerald-50 text-emerald-900"
               }`}
@@ -775,7 +795,7 @@ export function StudentRecorderWorkspace({ assignmentId, resubmitSubmissionId }:
                 Captured {formatDuration(recorder.result.durationSec)} ·{" "}
                 {(recorder.result.sizeBytes / (1024 * 1024)).toFixed(2)} MB ·{" "}
                 {recorder.result.mimeType}
-                {assignmentId && recorder.result.durationSec < MIN_ASSIGNMENT_DURATION_SEC
+                {effectiveAssignmentId && recorder.result.durationSec < MIN_ASSIGNMENT_DURATION_SEC
                   ? " — Below minimum 2:00 (120 seconds) requirement. Retake before submitting."
                   : ""}
               </span>
@@ -795,9 +815,9 @@ export function StudentRecorderWorkspace({ assignmentId, resubmitSubmissionId }:
         <div className="lg:col-span-5">
           <StudentSubmissionForm
             asset={submittableAsset}
-            defaultAssignmentId={assignmentId}
+            defaultAssignmentId={effectiveAssignmentId}
             resubmitSubmissionId={resubmitSubmissionId}
-            lockTopicSelection={Boolean(assignmentId)}
+            lockTopicSelection={Boolean(effectiveAssignmentId || resubmitSubmissionId)}
           />
         </div>
       </div>

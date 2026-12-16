@@ -199,14 +199,20 @@ function StudentSubmissionsPage() {
                   <div className="flex gap-2">
                     <Link
                       to="/student/record"
-                      search={{ resubmit: item.submissionId }}
+                      search={{
+                        resubmit: item.submissionId,
+                        ...(item.assignmentId ? { assignmentId: item.assignmentId } : {}),
+                      }}
                       className="rounded-lg bg-amber-600 px-3 py-1 text-xs font-semibold text-white hover:bg-amber-700"
                     >
                       Re-record
                     </Link>
                     <Link
                       to="/student/upload"
-                      search={{ resubmit: item.submissionId }}
+                      search={{
+                        resubmit: item.submissionId,
+                        ...(item.assignmentId ? { assignmentId: item.assignmentId } : {}),
+                      }}
                       className="rounded-lg border border-amber-300 bg-white px-3 py-1 text-xs font-semibold text-amber-900 hover:bg-amber-100"
                     >
                       Upload New File

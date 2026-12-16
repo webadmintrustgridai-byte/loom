@@ -2036,6 +2036,9 @@ export async function handlePortalApiRequest(
         }
       }
 
+      const refreshedStudent = findUserById(student.id) || student;
+      await syncUserToGoogleSheets("update_profile", refreshedStudent).catch(() => {});
+
       results.push({
         studentId: student.id,
         name: student.name,
