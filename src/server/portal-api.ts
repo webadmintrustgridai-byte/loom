@@ -31,6 +31,7 @@ import {
   listNotificationsForUser,
   markAllNotificationsReadForUser,
   markNotificationReadForUser,
+  notifyOnAssessmentCompleted,
   notifyOnCmsLinkGenerated,
   notifyOnReviewCompleted,
   notifyOnSubmissionCreated,
@@ -176,6 +177,27 @@ function sanitizeUserForStudent<T extends object>(
     cmsSyncStatus?: string | undefined;
   };
   return publicStudentFields;
+}
+
+async function maybeSendAssessmentThankYou(
+  student: { id: string; name: string; email: string },
+  appOrigin: string,
+): Promise<void> {
+  const studentSubmissions = searchAndFilterSubmissions({ studentId: student.id });
+  const allCompleted = SCREENING_ASSIGNMENTS.every((assignment) =>
+    studentSubmissions.some(
+      (s) =>
+        s.assignmentId === assignment.id && s.cmsSyncStatus === "synced" && Boolean(s.cmsMediaId),
+    ),
+  );
+  if (!allCompleted) return;
+  await notifyOnAssessmentCompleted({
+    studentId: student.id,
+    studentName: student.name,
+    studentEmail: student.email,
+    totalAssignments: SCREENING_ASSIGNMENTS.length,
+    appBaseUrl: appOrigin,
+  }).catch(() => {});
 }
 
 export async function handlePortalApiRequest(
@@ -853,7 +875,12 @@ export async function handlePortalApiRequest(
         );
       }
       if (updated) {
-        await notifyOnCmsLinkGenerated(updated, getAppOrigin(request));
+        const appOrigin = getAppOrigin(request);
+        await notifyOnCmsLinkGenerated(updated, appOrigin);
+        await maybeSendAssessmentThankYou(
+          { id: updated.studentId, name: updated.studentName, email: updated.studentEmail },
+          appOrigin,
+        );
         writeAuditLog({
           userId: user.id,
           userName: updated.studentName,
@@ -1238,6 +1265,16 @@ export async function handlePortalApiRequest(
     await notifyOnSubmissionCreated(submission, appOrigin);
     if (cmsResult.synced && cmsResult.cmsUrl) {
       await notifyOnCmsLinkGenerated(submission, appOrigin);
+      if (cmsResult.cmsMediaId) {
+        await maybeSendAssessmentThankYou(
+          {
+            id: submission.studentId,
+            name: submission.studentName,
+            email: submission.studentEmail,
+          },
+          appOrigin,
+        );
+      }
     }
 
     const playbackToken = generateSignedPlaybackToken(videoId);
@@ -1414,6 +1451,12 @@ export async function handlePortalApiRequest(
       enqueueTranscriptionJob(newVideoId, { language: getDefaultTranscriptionLanguage() });
 
       await notifyOnSubmissionCreated(updated, appOrigin);
+      if (cmsResult.synced && cmsResult.cmsMediaId) {
+        await maybeSendAssessmentThankYou(
+          { id: updated.studentId, name: updated.studentName, email: updated.studentEmail },
+          appOrigin,
+        );
+      }
 
       writeAuditLog({
         userId: user.id,
@@ -1817,7 +1860,12 @@ export async function handlePortalApiRequest(
           );
         }
         if (updated) {
-          await notifyOnCmsLinkGenerated(updated, getAppOrigin(request));
+          const appOrigin = getAppOrigin(request);
+          await notifyOnCmsLinkGenerated(updated, appOrigin);
+          await maybeSendAssessmentThankYou(
+            { id: updated.studentId, name: updated.studentName, email: updated.studentEmail },
+            appOrigin,
+          );
         }
         writeAuditLog({
           userId: actor.id,

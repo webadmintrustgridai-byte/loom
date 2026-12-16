@@ -107,7 +107,7 @@ function AdminReportsPage() {
       }
       toast.success(
         sendEmail
-          ? `Report generated (Email: ${data.report.emailDeliveryStatus})`
+          ? `Report generated (Email: ${data.report.emailDeliveryStatus}${data.report.emailError ? ` — ${data.report.emailError}` : ""})`
           : "Daily report snapshot saved.",
       );
       await loadReports();
@@ -316,9 +316,20 @@ function AdminReportsPage() {
                     <span className="text-rose-700">{r.submissionMetrics.rejected}</span>
                   </td>
                   <td className="px-5 py-3">
-                    <span className="rounded-full bg-slate-100 px-2.5 py-0.5 font-semibold text-slate-700">
+                    <span
+                      className={`inline-block rounded-full px-2.5 py-0.5 font-semibold ${
+                        r.emailDeliveryStatus === "sent"
+                          ? "bg-emerald-50 text-emerald-700"
+                          : r.emailDeliveryStatus === "failed"
+                            ? "bg-rose-50 text-rose-700"
+                            : "bg-amber-50 text-amber-800"
+                      }`}
+                    >
                       {r.emailDeliveryStatus}
                     </span>
+                    {r.emailError && (
+                      <p className="mt-1 max-w-xs text-[11px] text-rose-600">{r.emailError}</p>
+                    )}
                   </td>
                   <td className="px-5 py-3 text-right">
                     <a

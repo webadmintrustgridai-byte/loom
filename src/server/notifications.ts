@@ -93,6 +93,248 @@ export function getAdminReviewerRecipientEmails(): string[] {
   return Array.from(new Set([...envRecipients, ...registeredAdmins]));
 }
 
+function sanitizeHeaderValue(value: string): string {
+  return value.replace(/[\r\n]+/g, " ").trim();
+}
+
+function extractEmailAddress(formatted: string): string {
+  const match = formatted.match(/<([^>]+)>/);
+  return (match?.[1] || formatted).trim();
+}
+
+function dotStuffBody(text: string): string {
+  return text.replace(/\r?\n/g, "\r\n").replace(/^\./gm, "..");
+}
+
+function encodeHeaderUtf8(value: string): string {
+  const clean = sanitizeHeaderValue(value);
+  return /[^\x20-\x7E]/.test(clean)
+    ? `=?UTF-8?B?${Buffer.from(clean, "utf8").toString("base64")}?=`
+    : clean;
+}
+
+async function sendSmtpEmail(params: {
+  host: string;
+  port: number;
+  secure: boolean;
+  user: string;
+  pass: string;
+  from: string;
+  to: string[];
+  subject: string;
+  textBody: string;
+  htmlBody: string;
+}): Promise<{ status: "sent" | "failed"; error?: string }> {
+  const net = await import("node:net");
+  const tls = await import("node:tls");
+
+  const socketTimeoutMs = 15_000;
+  const fromAddress = extractEmailAddress(params.from);
+  const boundary = `----=_TrustGrid_${crypto.randomBytes(8).toString("hex")}`;
+  const dateHeader = new Date().toUTCString();
+  const messageId = `<${crypto.randomUUID()}@${fromAddress.split("@")[1] || "trustgrid.ai"}>`;
+
+  const mimeMessage = [
+    `From: ${sanitizeHeaderValue(params.from)}`,
+    `To: ${params.to.map(sanitizeHeaderValue).join(", ")}`,
+    `Subject: ${encodeHeaderUtf8(params.subject)}`,
+    `Date: ${dateHeader}`,
+    `Message-ID: ${messageId}`,
+    `MIME-Version: 1.0`,
+    `Content-Type: multipart/alternative; boundary="${boundary}"`,
+    "",
+    `--${boundary}`,
+    `Content-Type: text/plain; charset="UTF-8"`,
+    `Content-Transfer-Encoding: base64`,
+    "",
+    Buffer.from(params.textBody, "utf8").toString("base64"),
+    "",
+    `--${boundary}`,
+    `Content-Type: text/html; charset="UTF-8"`,
+    `Content-Transfer-Encoding: base64`,
+    "",
+    Buffer.from(params.htmlBody, "utf8").toString("base64"),
+    "",
+    `--${boundary}--`,
+  ].join("\r\n");
+
+  const createResponseReader = (sock: import("node:net").Socket) => {
+    let buffer = "";
+    const queue: Array<{ code: number; lines: string[] }> = [];
+    let pending: {
+      resolve: (res: { code: number; lines: string[] }) => void;
+      reject: (err: Error) => void;
+    } | null = null;
+    let closedError: Error | null = null;
+    let currentLines: string[] = [];
+
+    const onData = (chunk: Buffer | string) => {
+      buffer += chunk.toString("utf8");
+      while (true) {
+        const idx = buffer.indexOf("\n");
+        if (idx === -1) break;
+        const rawLine = buffer.slice(0, idx).replace(/\r$/, "");
+        buffer = buffer.slice(idx + 1);
+        if (!rawLine) continue;
+        currentLines.push(rawLine);
+        const match = rawLine.match(/^(\d{3})([ -])/);
+        if (match && match[2] === " ") {
+          const entry = { code: Number(match[1]), lines: currentLines };
+          currentLines = [];
+          if (pending) {
+            const p = pending;
+            pending = null;
+            p.resolve(entry);
+          } else {
+            queue.push(entry);
+          }
+        }
+      }
+    };
+
+    const onError = (err: Error) => {
+      closedError = err;
+      if (pending) {
+        const p = pending;
+        pending = null;
+        p.reject(err);
+      }
+    };
+
+    const onClose = () => {
+      if (!closedError) closedError = new Error("SMTP connection closed unexpectedly.");
+      if (pending) {
+        const p = pending;
+        pending = null;
+        p.reject(closedError);
+      }
+    };
+
+    sock.on("data", onData);
+    sock.on("error", onError);
+    sock.on("close", onClose);
+
+    const read = () =>
+      new Promise<{ code: number; lines: string[] }>((resolve, reject) => {
+        if (queue.length > 0) {
+          resolve(queue.shift()!);
+          return;
+        }
+        if (closedError) {
+          reject(closedError);
+          return;
+        }
+        pending = { resolve, reject };
+      });
+
+    const detach = () => {
+      sock.off("data", onData);
+      sock.off("error", onError);
+      sock.off("close", onClose);
+    };
+
+    return { read, detach };
+  };
+
+  let socket: import("node:net").Socket | null = null;
+  try {
+    socket = params.secure
+      ? tls.connect({
+          host: params.host,
+          port: params.port,
+          servername: params.host,
+          rejectUnauthorized: true,
+        })
+      : net.connect({ host: params.host, port: params.port });
+    socket.setTimeout(socketTimeoutMs);
+    socket.on("timeout", () => {
+      socket?.destroy(new Error(`SMTP connection timed out after ${socketTimeoutMs / 1000}s.`));
+    });
+
+    await new Promise<void>((resolve, reject) => {
+      const event = params.secure ? "secureConnect" : "connect";
+      const onReady = () => {
+        socket?.off("error", onErr);
+        resolve();
+      };
+      const onErr = (err: Error) => {
+        socket?.off(event, onReady);
+        reject(err);
+      };
+      socket!.once(event, onReady);
+      socket!.once("error", onErr);
+    });
+
+    let reader = createResponseReader(socket);
+    const sendCmd = async (cmd: string, expectedCodes: number[], label: string) => {
+      socket!.write(`${cmd}\r\n`);
+      const res = await reader.read();
+      if (!expectedCodes.includes(res.code)) {
+        const msg = res.lines.join(" ");
+        if (res.code === 535 || res.code === 534) {
+          throw new Error(
+            `SMTP authentication rejected (${res.code}). For Gmail / Google Workspace, enable 2-Step Verification and use a 16-character App Password in SMTP_PASS. Details: ${msg}`,
+          );
+        }
+        throw new Error(`SMTP ${label} failed (${res.code}): ${msg}`);
+      }
+      return res;
+    };
+
+    const greeting = await reader.read();
+    if (greeting.code !== 220) {
+      throw new Error(
+        `SMTP server rejected connection (${greeting.code}): ${greeting.lines.join(" ")}`,
+      );
+    }
+
+    await sendCmd("EHLO trustgrid.local", [250], "EHLO");
+
+    if (!params.secure) {
+      await sendCmd("STARTTLS", [220], "STARTTLS");
+      reader.detach();
+      const plainSock = socket;
+      const upgraded = tls.connect({
+        socket: plainSock,
+        servername: params.host,
+        rejectUnauthorized: true,
+      });
+      await new Promise<void>((resolve, reject) => {
+        upgraded.once("secureConnect", resolve);
+        upgraded.once("error", reject);
+      });
+      socket = upgraded;
+      socket.setTimeout(socketTimeoutMs);
+      reader = createResponseReader(socket);
+      await sendCmd("EHLO trustgrid.local", [250], "EHLO (TLS)");
+    }
+
+    await sendCmd("AUTH LOGIN", [334], "AUTH LOGIN");
+    await sendCmd(Buffer.from(params.user, "utf8").toString("base64"), [334], "AUTH user");
+    await sendCmd(Buffer.from(params.pass, "utf8").toString("base64"), [235], "AUTH pass");
+    await sendCmd(`MAIL FROM:<${fromAddress}>`, [250], "MAIL FROM");
+    for (const rcpt of params.to) {
+      await sendCmd(`RCPT TO:<${extractEmailAddress(rcpt)}>`, [250, 251], `RCPT TO ${rcpt}`);
+    }
+    await sendCmd("DATA", [354], "DATA");
+    socket.write(`${dotStuffBody(mimeMessage)}\r\n.\r\n`);
+    const dataAck = await reader.read();
+    if (dataAck.code !== 250) {
+      throw new Error(`SMTP DATA rejected (${dataAck.code}): ${dataAck.lines.join(" ")}`);
+    }
+    socket.write("QUIT\r\n");
+    return { status: "sent" };
+  } catch (err) {
+    return {
+      status: "failed",
+      error: err instanceof Error ? err.message : "SMTP email delivery failed.",
+    };
+  } finally {
+    socket?.end();
+    socket?.destroy();
+  }
+}
+
 export async function dispatchEmailMessage(params: {
   to: string[];
   subject: string;
@@ -104,10 +346,38 @@ export async function dispatchEmailMessage(params: {
     return { status: "not_configured", error: "No valid recipient email addresses configured." };
   }
 
-  // Option 1: Resend HTTPS API (when RESEND_API_KEY is configured)
-  const resendKey = process.env["RESEND_API_KEY"]?.trim();
+  // Option 1: Direct SMTP (e.g. poojasri@trustgrid.ai via Google Workspace / Gmail App Password)
+  const smtpHost = process.env["SMTP_HOST"]?.trim();
+  const smtpUser = process.env["SMTP_USER"]?.trim();
+  const smtpPass = process.env["SMTP_PASS"]?.trim();
+  const smtpPort = Number(process.env["SMTP_PORT"]?.trim() || "465");
+  const smtpSecure =
+    process.env["SMTP_SECURE"]?.trim().toLowerCase() === "false"
+      ? false
+      : process.env["SMTP_SECURE"]?.trim().toLowerCase() === "true" || smtpPort === 465;
   const fromEmail =
-    process.env["EMAIL_FROM"]?.trim() || "TRUSTGRID Notifications <noreply@govenics.com>";
+    process.env["EMAIL_FROM"]?.trim() ||
+    (smtpUser
+      ? `TRUSTGRID Assessment Team <${smtpUser}>`
+      : "TRUSTGRID Notifications <noreply@govenics.com>");
+
+  if (smtpHost && smtpUser && smtpPass) {
+    return sendSmtpEmail({
+      host: smtpHost,
+      port: Number.isFinite(smtpPort) && smtpPort > 0 ? smtpPort : 465,
+      secure: smtpSecure,
+      user: smtpUser,
+      pass: smtpPass,
+      from: fromEmail,
+      to: recipients,
+      subject: params.subject,
+      textBody: params.textBody,
+      htmlBody: params.htmlBody,
+    });
+  }
+
+  // Option 2: Resend HTTPS API (when RESEND_API_KEY is configured)
+  const resendKey = process.env["RESEND_API_KEY"]?.trim();
   if (resendKey) {
     try {
       const res = await fetch("https://api.resend.com/emails", {
@@ -136,7 +406,7 @@ export async function dispatchEmailMessage(params: {
     }
   }
 
-  // Option 2: Google Apps Script Webhook MailApp relay
+  // Option 3: Google Apps Script Webhook MailApp relay
   const webhookUrl = process.env["GOOGLE_SHEETS_WEBHOOK_URL"]?.trim();
   const webhookSecret = process.env["GOOGLE_SHEETS_WEBHOOK_SECRET"]?.trim();
   if (webhookUrl && webhookSecret) {
@@ -157,8 +427,15 @@ export async function dispatchEmailMessage(params: {
         }),
       });
       if (res.ok) {
-        const data = (await res.json().catch(() => ({}))) as { synced?: boolean; sent?: boolean };
+        const data = (await res.json().catch(() => ({}))) as {
+          synced?: boolean;
+          sent?: boolean;
+          error?: string;
+        };
         if (data.synced || data.sent) return { status: "sent" };
+        if (data.error) {
+          return { status: "failed", error: `Apps Script mail relay error: ${data.error}` };
+        }
       }
       return { status: "failed", error: `Apps Script mail relay returned HTTP ${res.status}.` };
     } catch (err) {
@@ -172,7 +449,7 @@ export async function dispatchEmailMessage(params: {
   return {
     status: "not_configured",
     error:
-      "Configure RESEND_API_KEY or GOOGLE_SHEETS_WEBHOOK_URL + GOOGLE_SHEETS_WEBHOOK_SECRET for live email delivery.",
+      "Configure SMTP_HOST + SMTP_USER + SMTP_PASS, RESEND_API_KEY, or GOOGLE_SHEETS_WEBHOOK_URL + GOOGLE_SHEETS_WEBHOOK_SECRET for live email delivery.",
   };
 }
 
@@ -446,6 +723,67 @@ export async function notifyOnReviewCompleted(
     studentName: submission.studentName,
     cmsUrl: submission.cmsUrl,
     dashboardLink: `/student/submissions/${submission.submissionId}`,
+    emailStatus: emailResult.status,
+    emailError: emailResult.error,
+    channels: ["dashboard", "notification_center", "realtime", "email"],
+  });
+}
+
+export async function notifyOnAssessmentCompleted(params: {
+  studentId: string;
+  studentName: string;
+  studentEmail: string;
+  totalAssignments: number;
+  appBaseUrl: string;
+}): Promise<NotificationRecord | null> {
+  loadNotificationsDb();
+  const alreadySent = cachedNotifications.some(
+    (n) =>
+      n.eventType === "assessment_completed" &&
+      n.recipientUserId === params.studentId &&
+      n.emailStatus === "sent",
+  );
+  if (alreadySent) return null;
+
+  const cleanBase = (params.appBaseUrl || process.env["APPLICATION_BASE_URL"] || "").replace(
+    /\/$/,
+    "",
+  );
+  const dashboardLink = cleanBase ? `${cleanBase}/student/dashboard` : "/student/dashboard";
+  const subject = "Thank You for Completing Your Video Assessment — TRUSTGRID";
+  const lines = [
+    `Dear ${params.studentName || "Student"},`,
+    `Thank you for completing and submitting all ${params.totalAssignments} video assessments for the TRUSTGRID screening process.`,
+    "All five videos have been received and verified successfully. Our review team will evaluate your submissions and reach out with updates.",
+    "You can track your submission status anytime in your Student Portal.",
+    "Best regards,",
+    "Poojasri",
+    "TRUSTGRID Team (poojasri@trustgrid.ai)",
+  ];
+
+  const emailResult = params.studentEmail
+    ? await dispatchEmailMessage({
+        to: [params.studentEmail],
+        subject,
+        textBody: lines.join("\n\n"),
+        htmlBody: formatEmailHtml(
+          "Thank You for Completing All 5 Video Assessments!",
+          lines,
+          "Open Student Dashboard",
+          dashboardLink,
+        ),
+      })
+    : { status: "not_configured" as const, error: "Student email missing." };
+
+  return createNotification({
+    recipientUserId: params.studentId,
+    recipientEmail: params.studentEmail,
+    targetRoles: ["student"],
+    eventType: "assessment_completed",
+    title: "Assessment Completed — Thank You!",
+    message: `All ${params.totalAssignments} video assessments have been received. Thank you for completing your assessment!`,
+    studentName: params.studentName,
+    dashboardLink: "/student/dashboard",
     emailStatus: emailResult.status,
     emailError: emailResult.error,
     channels: ["dashboard", "notification_center", "realtime", "email"],

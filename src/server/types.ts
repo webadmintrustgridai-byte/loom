@@ -224,6 +224,7 @@ export type NotificationEventType =
   | "reupload_required"
   | "review_on_hold"
   | "review_escalated"
+  | "assessment_completed"
   | "daily_report";
 
 export type NotificationRecord = {
@@ -268,6 +269,7 @@ export type DailyStatusReport = {
   triggeredBy: "scheduler" | "manual";
   recipients: string[];
   emailDeliveryStatus: "sent" | "queued" | "failed" | "not_configured";
+  emailError?: string | undefined;
   submissionMetrics: {
     totalSubmitted: number;
     todaySubmitted: number;

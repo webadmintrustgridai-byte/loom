@@ -273,6 +273,9 @@ export async function generateDailyStatusReport(
       htmlBody: emailContent.html,
     });
     report.emailDeliveryStatus = dispatch.status;
+    if (dispatch.error) {
+      report.emailError = dispatch.error;
+    }
   }
 
   cachedReports.unshift(report);
@@ -285,9 +288,10 @@ export async function generateDailyStatusReport(
     targetRoles: ["reviewer", "super_admin"],
     eventType: "daily_report",
     title: `Daily Status Report Ready (${report.reportDate})`,
-    message: `Total: ${report.submissionMetrics.totalSubmitted}, Approved: ${report.submissionMetrics.approved}, Pending: ${report.submissionMetrics.pending}, CMS Links: ${report.cmsMetrics.cmsLinksGenerated}.`,
+    message: `Total: ${report.submissionMetrics.totalSubmitted}, Approved: ${report.submissionMetrics.approved}, Pending: ${report.submissionMetrics.pending}, CMS Links: ${report.cmsMetrics.cmsLinksGenerated}.${report.emailError ? ` Email issue: ${report.emailError}` : ""}`,
     dashboardLink: "/admin/reports",
     emailStatus: report.emailDeliveryStatus,
+    emailError: report.emailError,
     channels: ["dashboard", "notification_center", "realtime"],
   });
 
