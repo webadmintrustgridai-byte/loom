@@ -1,24 +1,14 @@
 import { useEffect, useRef, useState, type ChangeEvent, type DragEvent } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
-import {
-  AlertCircle,
-  ArrowLeft,
-  CheckCircle2,
-  FileVideo2,
-  Maximize2,
-  Trash2,
-  Upload,
-} from "lucide-react";
+import { ArrowLeft, CheckCircle2, FileVideo2, Maximize2, Trash2, Upload } from "lucide-react";
 import {
   StudentSubmissionForm,
   type SubmittableVideoAsset,
 } from "../components/student-submission-form";
+import { Notice } from "../components/feedback";
 import { VideoRecordingInstructions } from "../components/video-recording-instructions";
-import {
-  getAssignmentById,
-  MAX_ASSIGNMENT_DURATION_SEC,
-  MIN_ASSIGNMENT_DURATION_SEC,
-} from "../lib/assignments";
+import { getAssignmentById, isWithinAssignmentDuration } from "../lib/assignments";
+import { blobSource, readContainerDuration } from "../lib/video-container";
 import {
   ALLOWED_VIDEO_EXTENSIONS,
   detectVideoMagicBytes,
@@ -72,20 +62,20 @@ async function probeVideoFile(
   if (!hasAllowedExt && !hasAllowedMime) {
     return {
       ok: false,
-      error: "Unsupported video format. Please upload MP4, MOV, AVI, or WEBM.",
+      error: "Unsupported video format. Please upload an MP4, MOV, AVI or WebM file.",
     };
   }
 
   if (file.size < MIN_VIDEO_FILE_SIZE_BYTES) {
     return {
       ok: false,
-      error: `File is too small (${file.size} bytes). Minimum size is 10 KB.`,
+      error: "This file is too small to be a video recording.",
     };
   }
   if (file.size > MAX_VIDEO_FILE_SIZE_BYTES) {
     return {
       ok: false,
-      error: "File exceeds maximum allowed size of 500 MB.",
+      error: "This file is larger than the 500 MB limit.",
     };
   }
 
@@ -95,9 +85,7 @@ async function probeVideoFile(
   if (!detectedContainer.valid) {
     return {
       ok: false,
-      error:
-        detectedContainer.error ||
-        "File failed integrity verification (corrupted container or invalid MP4/MOV/AVI/WEBM header).",
+      error: detectedContainer.error || "This file is damaged or is not really a video.",
     };
   }
 
@@ -128,32 +116,23 @@ async function probeVideoFile(
     URL.revokeObjectURL(previewUrl);
     return {
       ok: false,
-      error: "This video file appears corrupted or unreadable by the browser decoder.",
+      error: "Your browser could not open this video. The file may be damaged.",
     };
   }
 
-  const durationSec = Math.max(
-    detectedContainer.detectedFormat === "avi" && !probeDuration.playable
-      ? 10
-      : probeDuration.durationSec,
-    0,
-  );
-
-  const assignment = getAssignmentById(assignmentId);
-  const minDuration = assignment?.minDurationSec ?? MIN_ASSIGNMENT_DURATION_SEC;
-  const maxDuration = assignment?.maxDurationSec ?? MAX_ASSIGNMENT_DURATION_SEC;
-  if (durationSec < minDuration) {
+  // Browsers report no length for some recordings and cannot open AVI, so ask the file itself.
+  const durationSec =
+    probeDuration.durationSec || (await readContainerDuration(blobSource(file))) || 0;
+  if (durationSec === 0) {
     URL.revokeObjectURL(previewUrl);
-    return {
-      ok: false,
-      error: `Video duration (${durationSec}s) is below the required ${minDuration} seconds (2 minutes).`,
-    };
+    return { ok: false, error: "We could not read the length of this video. Try another file." };
   }
-  if (durationSec > maxDuration) {
+  const assignment = getAssignmentById(assignmentId) ?? getAssignmentById("assignment-1")!;
+  if (!isWithinAssignmentDuration(durationSec, assignment)) {
     URL.revokeObjectURL(previewUrl);
     return {
       ok: false,
-      error: `Video duration (${durationSec}s) exceeds maximum allowed ${maxDuration} seconds (3 minutes).`,
+      error: `This video is ${formatDuration(durationSec)} long. It must be between 2:00 and 3:00.`,
     };
   }
 
@@ -183,6 +162,7 @@ function StudentUploadPage() {
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [asset, setAsset] = useState<SubmittableVideoAsset | null>(null);
+  const latestCheck = useRef(0);
 
   useEffect(() => {
     return () => {
@@ -192,14 +172,18 @@ function StudentUploadPage() {
 
   const handleSelectedFile = async (file: File | undefined) => {
     if (!file) return;
+    const check = ++latestCheck.current;
     setUploadError(null);
     setChecking(true);
-    if (previewUrl) {
-      URL.revokeObjectURL(previewUrl);
-      setPreviewUrl(null);
-    }
+    setPreviewUrl(null);
 
     const result = await probeVideoFile(file, selectedAssignmentId);
+    // Let the same file be chosen again after an error.
+    if (fileInputRef.current) fileInputRef.current.value = "";
+    if (check !== latestCheck.current) {
+      if (result.previewUrl) URL.revokeObjectURL(result.previewUrl);
+      return;
+    }
     setChecking(false);
 
     if (!result.ok || !result.previewUrl || !result.durationSec) {
@@ -231,7 +215,6 @@ function StudentUploadPage() {
   };
 
   const clearSelectedFile = () => {
-    if (previewUrl) URL.revokeObjectURL(previewUrl);
     setPreviewUrl(null);
     setAsset(null);
     setUploadError(null);
@@ -265,9 +248,7 @@ function StudentUploadPage() {
               ? `Upload Video ${selectedTopic.number}: ${selectedTopic.title}`
               : "Upload Pre-recorded Assessment Video"}
         </h1>
-        <p className="mt-1 text-sm text-slate-600">
-          MP4, WebM, or MOV · 2–3 minutes (120–180 seconds)
-        </p>
+        <p className="mt-1 text-sm text-slate-600">MP4, MOV, AVI or WebM · 2–3 minutes</p>
       </div>
 
       {selectedTopic && (
@@ -332,25 +313,22 @@ function StudentUploadPage() {
               <div className="mb-4 inline-flex items-center gap-1.5 rounded-full border border-indigo-200 bg-indigo-50 px-3 py-1 text-[11px] font-semibold text-indigo-700">
                 {selectedTopic
                   ? `Selected Topic: Video ${selectedTopic.number} — ${selectedTopic.title}`
-                  : "Step 1: Pick any Video 1–5 button on the right, or select a file below"}
+                  : "Choose a topic and a video file, in either order"}
               </div>
               <div className="mx-auto grid h-14 w-14 place-items-center rounded-2xl bg-indigo-50 text-indigo-600">
                 <Upload className="h-7 w-7" />
               </div>
               <h2 className="mt-4 text-base font-bold text-slate-900">
                 {checking
-                  ? "Inspecting video container & duration..."
+                  ? "Checking your video…"
                   : "Drag & drop your video here, or click to browse"}
               </h2>
-              <p className="mt-1.5 text-xs text-slate-500">
-                Automatic checks validate file format, 2–3 minute duration (120–180s), file size,
-                and container integrity.
-              </p>
+              <p className="mt-1.5 text-xs text-slate-600">2–3 minutes long, up to 500 MB.</p>
               <div className="mt-4 inline-flex flex-wrap justify-center gap-2 text-[11px] font-semibold text-slate-600">
                 <span className="rounded-lg bg-slate-100 px-2.5 py-1">MP4</span>
                 <span className="rounded-lg bg-slate-100 px-2.5 py-1">MOV</span>
                 <span className="rounded-lg bg-slate-100 px-2.5 py-1">AVI</span>
-                <span className="rounded-lg bg-slate-100 px-2.5 py-1">WEBM</span>
+                <span className="rounded-lg bg-slate-100 px-2.5 py-1">WebM</span>
               </div>
             </div>
           ) : (
@@ -369,12 +347,12 @@ function StudentUploadPage() {
 
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center gap-3 min-w-0">
-                  <div className="grid h-10 w-10 place-items-center rounded-xl bg-emerald-50 text-emerald-600 shrink-0">
+                  <div className="grid h-10 w-10 place-items-center rounded-xl bg-emerald-50 text-emerald-700 shrink-0">
                     <FileVideo2 className="h-5 w-5" />
                   </div>
                   <div className="min-w-0">
                     <p className="text-sm font-bold text-slate-900 truncate">{asset.fileName}</p>
-                    <p className="text-xs text-slate-500">
+                    <p className="text-xs text-slate-600">
                       Duration: {formatDuration(asset.durationSec)} ·{" "}
                       {(asset.sizeBytes / (1024 * 1024)).toFixed(2)} MB
                     </p>
@@ -417,12 +395,7 @@ function StudentUploadPage() {
             </div>
           )}
 
-          {uploadError && (
-            <div className="flex items-start gap-2.5 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800">
-              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-              <span>{uploadError}</span>
-            </div>
-          )}
+          {uploadError && <Notice>{uploadError}</Notice>}
         </div>
 
         <div className="lg:col-span-5">

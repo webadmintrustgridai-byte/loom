@@ -1,9 +1,13 @@
-import fs from "node:fs";
-import path from "node:path";
 import crypto from "node:crypto";
 import type { AuditLogRecord } from "./types";
+import { runInBackground } from "./background";
 import { syncAuditLogToGoogleSheets } from "./sheets";
-import { getDefaultDataFilePath, getFileMtimeMs, writeJsonFileSync } from "./json-persistence";
+import {
+  getDefaultDataFilePath,
+  getFileMtimeMs,
+  readJsonFileSync,
+  writeJsonFileSync,
+} from "./json-persistence";
 
 function getAuditDbPath(): string {
   return process.env["AUDIT_LOGS_DATABASE_FILE"] || getDefaultDataFilePath("audit-logs-db.json");
@@ -13,29 +17,12 @@ let cachedLogs: AuditLogRecord[] = [];
 let loadedPath: string | null = null;
 let loadedMtimeMs: number | null = null;
 
-function ensureDir(filePath: string): void {
-  const dir = path.dirname(filePath);
-  if (!fs.existsSync(dir)) {
-    fs.mkdirSync(dir, { recursive: true });
-  }
-}
-
 function loadLogs(): void {
   const dbPath = getAuditDbPath();
   const currentMtime = getFileMtimeMs(dbPath);
   if (loadedPath === dbPath && loadedMtimeMs === currentMtime) return;
-  ensureDir(dbPath);
-  try {
-    if (fs.existsSync(dbPath)) {
-      const raw = fs.readFileSync(dbPath, "utf-8");
-      const parsed = JSON.parse(raw);
-      cachedLogs = Array.isArray(parsed) ? (parsed as AuditLogRecord[]) : [];
-    } else {
-      cachedLogs = [];
-    }
-  } catch {
-    cachedLogs = [];
-  }
+  const parsed = readJsonFileSync(dbPath, "audit logs");
+  cachedLogs = Array.isArray(parsed) ? (parsed as AuditLogRecord[]) : [];
   loadedPath = dbPath;
   loadedMtimeMs = currentMtime;
 }
@@ -78,10 +65,12 @@ export function writeAuditLog(entry: {
   if (cachedLogs.length > 5000) {
     cachedLogs = cachedLogs.slice(0, 5000);
   }
-  saveLogs();
-
-  // Fire-and-forget Google Sheets sync so API responses remain fast
-  void syncAuditLogToGoogleSheets(record).catch(() => {});
+  try {
+    saveLogs();
+  } catch {
+    // The failure is already logged; an unwritable audit file must not block sign-in or review.
+  }
+  runInBackground("audit log sync", () => syncAuditLogToGoogleSheets(record));
 
   return record;
 }
@@ -138,7 +127,11 @@ export function queryAuditLogs(filters?: {
 }
 
 export function formatAuditLogsCsv(logs: AuditLogRecord[]): string {
-  const escapeCsv = (val: string) => `"${String(val || "").replace(/"/g, '""')}"`;
+  const escapeCsv = (val: string) => {
+    let text = String(val || "");
+    if (/^[=+\-@]/.test(text)) text = `'${text}`;
+    return `"${text.replace(/"/g, '""')}"`;
+  };
   const headers = [
     "Log ID",
     "Timestamp",

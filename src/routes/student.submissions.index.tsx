@@ -1,7 +1,9 @@
 import { useMemo, useState } from "react";
 import { Link, createFileRoute } from "@tanstack/react-router";
 import { FileVideo2, RefreshCw, Search, Upload, Video } from "lucide-react";
+import { LoadingPanel, Notice } from "../components/feedback";
 import { useStudentStore, type StudentSubmissionStatus } from "../lib/student-store";
+import { statusLabel } from "../lib/utils";
 import { formatDuration } from "../lib/videos";
 
 export const Route = createFileRoute("/student/submissions/")({
@@ -19,6 +21,8 @@ const STATUS_TABS: Array<"All" | StudentSubmissionStatus> = [
   "Reupload Required",
   "Approved",
   "Rejected",
+  "On Hold",
+  "Escalated",
 ];
 
 function badgeStyle(status: StudentSubmissionStatus) {
@@ -37,7 +41,7 @@ function badgeStyle(status: StudentSubmissionStatus) {
 }
 
 function StudentSubmissionsPage() {
-  const { submissions, loadingData } = useStudentStore();
+  const { submissions, loadingData, dataError, refreshSubmissions } = useStudentStore();
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState<"All" | StudentSubmissionStatus>("All");
 
@@ -88,12 +92,13 @@ function StudentSubmissionsPage() {
       {/* Filters & Search */}
       <div className="rounded-2xl border border-slate-200 bg-white p-4 space-y-3 shadow-xs">
         <div className="relative">
-          <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+          <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-600" />
           <input
-            type="text"
+            type="search"
+            aria-label="Search your submissions"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search by submission title, ID, application number, or feedback..."
+            placeholder="Search by submission title, ID, application number, or feedback…"
             className="w-full rounded-xl border border-slate-200 bg-slate-50/50 py-2.5 pl-10 pr-4 text-sm outline-none focus:border-indigo-500 focus:bg-white"
           />
         </div>
@@ -102,6 +107,7 @@ function StudentSubmissionsPage() {
             <button
               key={tab}
               type="button"
+              aria-pressed={statusFilter === tab}
               onClick={() => setStatusFilter(tab)}
               className={`rounded-full px-3 py-1 text-xs font-semibold transition-colors ${
                 statusFilter === tab
@@ -109,22 +115,25 @@ function StudentSubmissionsPage() {
                   : "bg-slate-100 text-slate-600 hover:bg-slate-200"
               }`}
             >
-              {tab}
+              {statusLabel(tab)}
             </button>
           ))}
         </div>
       </div>
 
-      {loadingData ? (
-        <div className="rounded-3xl border border-slate-200 bg-white p-12 text-center text-sm text-slate-500">
-          Loading submissions...
-        </div>
+      {dataError && <Notice onRetry={() => void refreshSubmissions()}>{dataError}</Notice>}
+      {loadingData && submissions.length === 0 ? (
+        <LoadingPanel label="Loading submissions…" />
       ) : filtered.length === 0 ? (
         <div className="rounded-3xl border border-dashed border-slate-200 bg-white p-12 text-center">
-          <FileVideo2 className="mx-auto h-9 w-9 text-slate-400" />
-          <p className="mt-3 text-sm font-bold text-slate-900">No matching submissions</p>
-          <p className="mt-1 text-xs text-slate-500">
-            Adjust your filter or start a new recording.
+          <FileVideo2 className="mx-auto h-9 w-9 text-slate-600" />
+          <p className="mt-3 text-sm font-bold text-slate-900">
+            {submissions.length === 0 ? "You have not submitted a video yet" : "Nothing matches"}
+          </p>
+          <p className="mt-1 text-xs text-slate-600">
+            {submissions.length === 0
+              ? "Choose a topic on your dashboard to record or upload your first video."
+              : "Try a different search or status."}
           </p>
         </div>
       ) : (
@@ -149,7 +158,7 @@ function StudentSubmissionsPage() {
                         item.reviewStatus,
                       )}`}
                     >
-                      {item.reviewStatus}
+                      {statusLabel(item.reviewStatus)}
                     </span>
                     {item.resubmissionCount > 0 && (
                       <span className="rounded-full bg-indigo-50 px-2.5 py-0.5 text-[11px] font-semibold text-indigo-700">
@@ -157,9 +166,9 @@ function StudentSubmissionsPage() {
                       </span>
                     )}
                   </div>
-                  <p className="mt-1 text-xs text-slate-500">
-                    ID: <code>{item.submissionId}</code> · App #{item.applicationNumber} ·{" "}
-                    {formatDuration(item.durationSec)} ·{" "}
+                  <p className="mt-1 text-xs text-slate-600">
+                    ID: <code>{item.submissionId}</code> · Application number:{" "}
+                    {item.applicationNumber} · {formatDuration(item.durationSec)} ·{" "}
                     {(item.fileSizeBytes / (1024 * 1024)).toFixed(2)} MB
                   </p>
                 </div>
@@ -170,7 +179,7 @@ function StudentSubmissionsPage() {
                     params={{ submissionId: item.submissionId }}
                     className="rounded-xl bg-slate-900 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-slate-800"
                   >
-                    Preview Video
+                    View submission
                   </Link>
                 </div>
               </div>
@@ -203,7 +212,7 @@ function StudentSubmissionsPage() {
                         resubmit: item.submissionId,
                         ...(item.assignmentId ? { assignmentId: item.assignmentId } : {}),
                       }}
-                      className="rounded-lg bg-amber-600 px-3 py-1 text-xs font-semibold text-white hover:bg-amber-700"
+                      className="rounded-lg bg-amber-700 px-3 py-1 text-xs font-semibold text-white hover:bg-amber-800"
                     >
                       Re-record
                     </Link>

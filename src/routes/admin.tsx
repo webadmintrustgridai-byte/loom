@@ -1,12 +1,8 @@
 import { useEffect } from "react";
-import {
-  Navigate,
-  Outlet,
-  createFileRoute,
-  useNavigate,
-  useRouterState,
-} from "@tanstack/react-router";
+import { Outlet, createFileRoute, useNavigate, useRouterState } from "@tanstack/react-router";
 import { AdminShell } from "../components/admin-shell";
+import { AdminSignIn } from "../components/admin-sign-in";
+import { Notice } from "../components/feedback";
 import { AdminStoreProvider, useAdminStore } from "../lib/admin-store";
 
 export const Route = createFileRoute("/admin")({
@@ -22,7 +18,7 @@ function AdminRootLayout() {
 }
 
 function AdminGuard() {
-  const { user, authReady } = useAdminStore();
+  const { user, authReady, authError, retryAuth } = useAdminStore();
   const pathname = useRouterState({ select: (s) => s.location.pathname });
   const navigate = useNavigate();
 
@@ -38,9 +34,9 @@ function AdminGuard() {
   if (!authReady) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-slate-950 text-white">
-        <div className="flex flex-col items-center gap-3 text-center">
+        <div role="status" className="flex flex-col items-center gap-3 text-center">
           <div className="h-9 w-9 animate-spin rounded-full border-4 border-indigo-400 border-t-transparent" />
-          <p className="text-sm font-medium text-slate-300">Verifying Administrator Session...</p>
+          <p className="text-sm font-medium text-slate-300">Checking your sign-in…</p>
         </div>
       </div>
     );
@@ -50,9 +46,18 @@ function AdminGuard() {
     return <Outlet />;
   }
 
-  if (!user) {
-    return <Navigate to="/admin/login" />;
+  if (!user && authError) {
+    return (
+      <main className="flex min-h-screen items-center justify-center bg-slate-50 p-4">
+        <Notice onRetry={() => void retryAuth()} className="max-w-md">
+          {authError}
+        </Notice>
+      </main>
+    );
   }
+
+  // Signing in here keeps the address, so a link to one submission still opens it.
+  if (!user) return <AdminSignIn />;
 
   return (
     <AdminShell>

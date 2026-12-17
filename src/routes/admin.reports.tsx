@@ -2,8 +2,12 @@ import { useCallback, useEffect, useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import { Calendar, Download, FileBarChart2, Mail, Send } from "lucide-react";
 import { toast } from "sonner";
-import { apiFetch } from "../lib/csrf-fetch";
-import { formatDuration } from "../lib/videos";
+import { DataTable, type Column } from "../components/data-table";
+import { LoadingPanel, Notice } from "../components/feedback";
+import { StatusBadge } from "../components/status-badge";
+import { requestJson } from "../lib/csrf-fetch";
+import { validateEmail } from "../lib/validation";
+import { formatElapsed } from "../lib/videos";
 
 export const Route = createFileRoute("/admin/reports")({
   head: () => ({
@@ -22,6 +26,8 @@ type DailyMetricsSnapshot = {
     pending: number;
     inProgress: number;
     resubmissionRequests: number;
+    onHold: number;
+    escalated: number;
   };
   reviewMetrics: {
     completedReviews: number;
@@ -49,11 +55,78 @@ type DailyMetricsSnapshot = {
 type SavedReport = DailyMetricsSnapshot & {
   id: string;
   generatedAt: string;
-  triggeredBy: "scheduled" | "manual";
+  triggeredBy: "scheduler" | "manual";
   recipients: string[];
   emailDeliveryStatus: "sent" | "failed" | "not_configured";
   emailError?: string;
 };
+
+const COLUMNS: Column<SavedReport>[] = [
+  {
+    id: "date",
+    header: "Report date",
+    required: true,
+    value: (report) => report.reportDate,
+    cell: (report) => <span className="font-semibold text-slate-900">{report.reportDate}</span>,
+  },
+  {
+    id: "generated",
+    header: "Created",
+    value: (report) => report.generatedAt,
+    cell: (report) => new Date(report.generatedAt).toLocaleString(),
+  },
+  {
+    id: "trigger",
+    header: "Created by",
+    value: (report) => (report.triggeredBy === "scheduler" ? "Schedule" : "Staff"),
+    cell: (report) => (report.triggeredBy === "scheduler" ? "Schedule" : "Staff"),
+  },
+  {
+    id: "total",
+    header: "Submitted",
+    value: (report) => report.submissionMetrics.totalSubmitted,
+    cell: (report) => report.submissionMetrics.totalSubmitted,
+  },
+  {
+    id: "approved",
+    header: "Approved",
+    value: (report) => report.submissionMetrics.approved,
+    cell: (report) => report.submissionMetrics.approved,
+  },
+  {
+    id: "rejected",
+    header: "Rejected",
+    value: (report) => report.submissionMetrics.rejected,
+    cell: (report) => report.submissionMetrics.rejected,
+  },
+  {
+    id: "email",
+    header: "Email",
+    value: (report) => report.emailDeliveryStatus,
+    cell: (report) => (
+      <>
+        <StatusBadge status={report.emailDeliveryStatus} />
+        {report.emailError && (
+          <p className="mt-1 max-w-xs break-words text-[11px] text-rose-800">{report.emailError}</p>
+        )}
+      </>
+    ),
+  },
+  {
+    id: "pdf",
+    header: "PDF",
+    required: true,
+    cell: (report) => (
+      <a
+        href={`/api/admin/reports/daily/pdf?date=${encodeURIComponent(report.reportDate)}`}
+        className="font-semibold text-indigo-700 hover:underline"
+      >
+        Download
+        <span className="sr-only"> report for {report.reportDate}</span>
+      </a>
+    ),
+  },
+];
 
 function AdminReportsPage() {
   const [date, setDate] = useState(() => new Date().toISOString().slice(0, 10));
@@ -61,19 +134,21 @@ function AdminReportsPage() {
   const [history, setHistory] = useState<SavedReport[]>([]);
   const [recipientsInput, setRecipientsInput] = useState("");
   const [sending, setSending] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   const loadReports = useCallback(async () => {
-    const res = await fetch(`/api/admin/reports/daily?date=${encodeURIComponent(date)}`, {
-      credentials: "include",
-    });
-    if (res.ok) {
-      const data = (await res.json()) as {
-        liveSnapshot?: DailyMetricsSnapshot;
-        reports?: SavedReport[];
-      };
-      if (data.liveSnapshot) setLive(data.liveSnapshot);
-      if (Array.isArray(data.reports)) setHistory(data.reports);
+    setLoading(true);
+    const result = await requestJson<{
+      liveSnapshot: DailyMetricsSnapshot;
+      reports: SavedReport[];
+    }>(`/api/admin/reports/daily?date=${encodeURIComponent(date)}`);
+    if (result.ok) {
+      setLive(result.data.liveSnapshot);
+      setHistory(result.data.reports);
     }
+    setLoadError(result.ok ? null : result.error);
+    setLoading(false);
   }, [date]);
 
   useEffect(() => {
@@ -81,68 +156,57 @@ function AdminReportsPage() {
   }, [loadReports]);
 
   const generateReport = async (sendEmail: boolean) => {
-    setSending(true);
-    try {
-      const recipients = recipientsInput
-        .split(",")
-        .map((s) => s.trim())
-        .filter(Boolean);
-      const res = await apiFetch("/api/admin/reports/daily/send", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          reportDate: date,
-          sendEmail,
-          ...(recipients.length > 0 ? { recipients } : {}),
-        }),
-      });
-      const data = (await res.json().catch(() => ({}))) as {
-        success?: boolean;
-        report?: SavedReport;
-        error?: string;
-      };
-      if (!res.ok || !data.success || !data.report) {
-        toast.error(data.error || "Could not generate daily report.");
-        return;
-      }
-      toast.success(
-        sendEmail
-          ? `Report generated (Email: ${data.report.emailDeliveryStatus}${data.report.emailError ? ` — ${data.report.emailError}` : ""})`
-          : "Daily report snapshot saved.",
-      );
-      await loadReports();
-    } finally {
-      setSending(false);
+    const recipients = recipientsInput
+      .split(/[,;\s]+/)
+      .map((email) => email.trim())
+      .filter(Boolean);
+    const invalid = recipients.filter((email) => !validateEmail(email).valid);
+    if (sendEmail && invalid.length > 0) {
+      toast.error(`Check these email addresses: ${invalid.join(", ")}`);
+      return;
     }
+    setSending(true);
+    const result = await requestJson<{ report: SavedReport }>("/api/admin/reports/daily/send", {
+      method: "POST",
+      body: { reportDate: date, sendEmail, ...(sendEmail ? { recipients } : {}) },
+    });
+    setSending(false);
+    if (!result.ok) {
+      toast.error(result.error);
+      return;
+    }
+    const { report } = result.data;
+    if (!sendEmail) toast.success("Report saved.");
+    else if (report.emailDeliveryStatus === "sent") toast.success("Report emailed.");
+    else toast.warning(`Report saved, but not emailed. ${report.emailError ?? ""}`);
+    await loadReports();
   };
 
   return (
     <div className="space-y-6">
+      {loadError && <Notice onRetry={() => void loadReports()}>{loadError}</Notice>}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight text-slate-900">
-            Automated Daily Status Reporting
-          </h1>
+          <h1 className="text-2xl font-bold tracking-tight text-slate-900">Daily reports</h1>
           <p className="mt-1 text-sm text-slate-600">
-            Submission, review velocity, and CMS sync metrics in Dashboard, downloadable PDF, and
-            Email summary formats.
+            Submission and review figures for one day, as a PDF or by email.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
           <div className="flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs">
-            <Calendar className="h-4 w-4 text-slate-500" />
+            <Calendar className="h-4 w-4 text-slate-600" aria-hidden="true" />
             <input
               type="date"
+              aria-label="Report date"
+              required
               value={date}
-              onChange={(e) => setDate(e.target.value)}
+              onChange={(e) => e.target.value && setDate(e.target.value)}
               className="outline-none font-semibold text-slate-700"
             />
           </div>
           <a
             href={`/api/admin/reports/daily/pdf?date=${encodeURIComponent(date)}`}
-            target="_blank"
-            rel="noreferrer"
             className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2.5 text-xs font-semibold text-white hover:bg-slate-800"
           >
             <Download className="h-4 w-4" />
@@ -154,16 +218,17 @@ function AdminReportsPage() {
       {/* Email Summary Controls */}
       <div className="rounded-3xl border border-slate-200 bg-white p-5 shadow-xs flex flex-col gap-3 sm:flex-row sm:items-end">
         <div className="flex-1">
-          <label className="block text-xs font-semibold text-slate-700">
-            Email Summary Recipients (optional override, comma-separated)
+          <label htmlFor="report-recipients" className="block text-xs font-semibold text-slate-700">
+            Send to (optional, separate addresses with commas)
           </label>
           <div className="relative mt-1.5">
-            <Mail className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+            <Mail className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-600" />
             <input
+              id="report-recipients"
               type="text"
               value={recipientsInput}
               onChange={(e) => setRecipientsInput(e.target.value)}
-              placeholder="Defaults to all active Super Admins and Reviewers"
+              placeholder="All active admins and reviewers"
               className="w-full rounded-xl border border-slate-200 py-2.5 pl-9 pr-3 text-xs outline-none focus:border-indigo-500"
             />
           </div>
@@ -176,7 +241,7 @@ function AdminReportsPage() {
             className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
           >
             <FileBarChart2 className="h-4 w-4" />
-            Save Snapshot
+            Save only
           </button>
           <button
             type="button"
@@ -185,12 +250,13 @@ function AdminReportsPage() {
             className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2.5 text-xs font-semibold text-white hover:bg-indigo-700"
           >
             <Send className="h-4 w-4" />
-            Send Email Summary
+            Send by email
           </button>
         </div>
       </div>
 
       {/* Live Metrics Grid */}
+      {loading && !live && <LoadingPanel label="Loading report…" />}
       {live && (
         <section className="grid gap-5 lg:grid-cols-3">
           <div className="rounded-3xl border border-slate-200 bg-white p-5 space-y-3">
@@ -227,6 +293,12 @@ function AdminReportsPage() {
                 <dd className="font-bold text-blue-700">{live.submissionMetrics.inProgress}</dd>
               </div>
               <div className="flex justify-between">
+                <dt className="text-slate-600">On Hold or Escalated</dt>
+                <dd className="font-bold text-purple-700">
+                  {live.submissionMetrics.onHold + live.submissionMetrics.escalated}
+                </dd>
+              </div>
+              <div className="flex justify-between">
                 <dt className="text-slate-600">Resubmission Requests</dt>
                 <dd className="font-bold text-orange-700">
                   {live.submissionMetrics.resubmissionRequests}
@@ -246,8 +318,10 @@ function AdminReportsPage() {
               </div>
               <div className="flex justify-between">
                 <dt className="text-slate-600">Average Review Time</dt>
-                <dd className="font-bold font-mono text-slate-900">
-                  {formatDuration(live.reviewMetrics.averageReviewTimeSec)}
+                <dd className="whitespace-nowrap font-bold text-slate-900">
+                  {live.reviewMetrics.averageReviewTimeSec > 0
+                    ? formatElapsed(live.reviewMetrics.averageReviewTimeSec)
+                    : "—"}
                 </dd>
               </div>
               <div className="flex justify-between">
@@ -289,71 +363,18 @@ function AdminReportsPage() {
         </section>
       )}
 
-      {/* Report Dispatch History */}
-      <section className="rounded-3xl border border-slate-200 bg-white shadow-xs overflow-hidden">
-        <div className="border-b border-slate-100 px-6 py-4">
-          <h2 className="text-base font-bold text-slate-900">Generated Daily Reports</h2>
-        </div>
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs">
-            <thead className="bg-slate-50 text-slate-500 uppercase tracking-wider">
-              <tr>
-                <th className="px-5 py-3 font-semibold">Date</th>
-                <th className="px-5 py-3 font-semibold">Trigger</th>
-                <th className="px-5 py-3 font-semibold">Total / Approved / Rejected</th>
-                <th className="px-5 py-3 font-semibold">Email Delivery</th>
-                <th className="px-5 py-3 font-semibold text-right">PDF</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {history.map((r) => (
-                <tr key={r.id}>
-                  <td className="px-5 py-3 font-semibold text-slate-900">{r.reportDate}</td>
-                  <td className="px-5 py-3 uppercase text-slate-600">{r.triggeredBy}</td>
-                  <td className="px-5 py-3">
-                    {r.submissionMetrics.totalSubmitted} /{" "}
-                    <span className="text-emerald-700">{r.submissionMetrics.approved}</span> /{" "}
-                    <span className="text-rose-700">{r.submissionMetrics.rejected}</span>
-                  </td>
-                  <td className="px-5 py-3">
-                    <span
-                      className={`inline-block rounded-full px-2.5 py-0.5 font-semibold ${
-                        r.emailDeliveryStatus === "sent"
-                          ? "bg-emerald-50 text-emerald-700"
-                          : r.emailDeliveryStatus === "failed"
-                            ? "bg-rose-50 text-rose-700"
-                            : "bg-amber-50 text-amber-800"
-                      }`}
-                    >
-                      {r.emailDeliveryStatus}
-                    </span>
-                    {r.emailError && (
-                      <p className="mt-1 max-w-xs text-[11px] text-rose-600">{r.emailError}</p>
-                    )}
-                  </td>
-                  <td className="px-5 py-3 text-right">
-                    <a
-                      href={`/api/admin/reports/daily/pdf?date=${encodeURIComponent(r.reportDate)}`}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="font-semibold text-indigo-600 hover:underline"
-                    >
-                      Download PDF
-                    </a>
-                  </td>
-                </tr>
-              ))}
-              {history.length === 0 && (
-                <tr>
-                  <td colSpan={5} className="px-5 py-8 text-center text-slate-500">
-                    No saved report snapshots yet. Click Save Snapshot or wait for the scheduled
-                    daily run.
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
-        </div>
+      <section className="space-y-3">
+        <h2 className="text-base font-bold text-slate-900">Saved reports</h2>
+        <DataTable
+          name="Saved reports"
+          columns={COLUMNS}
+          rows={history}
+          rowKey={(report) => report.id}
+          loading={loading}
+          emptyMessage="No reports have been saved yet. One is created automatically every day."
+          searchPlaceholder="Date or email status"
+          initialSort={{ column: "generated", direction: "desc" }}
+        />
       </section>
     </div>
   );

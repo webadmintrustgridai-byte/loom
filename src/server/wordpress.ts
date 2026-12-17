@@ -1,3 +1,4 @@
+import { fetchWithTimeout } from "./background";
 import type { VideoRecord } from "./types";
 import { findUserById, updateRegisteredUser, type SafeUserProfile } from "./users";
 
@@ -597,41 +598,6 @@ async function readStudentPage(
   return { page: null };
 }
 
-export async function uploadMediaToWordPress(
-  mediaApiUrl: string,
-  authorization: string,
-  video: VideoRecord,
-  fileBuffer: Buffer,
-  sessionAuth?: WordPressSessionAuth | null,
-): Promise<WordPressMedia | null> {
-  const safeFilename = (video.originalFilename || `${video.id}.webm`).replace(
-    /[^a-zA-Z0-9._-]/g,
-    "_",
-  );
-  const response = await wordpressFetch(
-    mediaApiUrl,
-    authorization,
-    {
-      method: "POST",
-      headers: {
-        "Content-Disposition": `attachment; filename="${safeFilename}"`,
-        "Content-Type": video.mimeType || "video/webm",
-      },
-      body: new Uint8Array(fileBuffer),
-    },
-    60_000,
-    sessionAuth,
-  );
-  if (!response.ok) {
-    throw new Error(`WordPress Media upload failed with HTTP ${response.status}.`);
-  }
-  const media = (await response.json()) as WordPressMedia;
-  if (!Number.isInteger(media.id) || !media.source_url) {
-    throw new Error("WordPress Media API returned an invalid response.");
-  }
-  return media;
-}
-
 async function notifyCmsWebhook(
   webhookUrl: string,
   webhookSecret: string,
@@ -639,7 +605,7 @@ async function notifyCmsWebhook(
 ): Promise<void> {
   if (!webhookUrl) return;
   try {
-    await fetch(webhookUrl, {
+    await fetchWithTimeout(webhookUrl, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -748,7 +714,6 @@ export async function ensureStudentWordPressPage(
     }
 
     updateRegisteredUser(user.id, {
-      applicationNumber: candidateId,
       wordpressPageId: String(studentPage.id),
       wordpressPageUrl: studentPage.link,
       cmsSyncStatus: "synced",
@@ -785,9 +750,14 @@ export async function syncWordPressSubmission(
   }
 
   const sessionRef: SessionRef = { current: null };
+  let mediaInfo: WordPressMedia | null = null;
+  // Report an uploaded file even when a later step fails, so a retry does not upload it again.
+  const failed = (reason: string): WordPressSyncResult => ({
+    synced: false,
+    reason,
+    ...(mediaInfo ? { cmsMediaId: String(mediaInfo.id), cmsMediaUrl: mediaInfo.source_url } : {}),
+  });
   try {
-    let mediaInfo: WordPressMedia | null = null;
-
     if (config.uploadMedia && options?.fileBuffer && !video.cmsMediaId) {
       const safeFilename = (video.originalFilename || `${video.id}.webm`).replace(
         /[^a-zA-Z0-9._-]/g,
@@ -804,7 +774,8 @@ export async function syncWordPressSubmission(
           },
           body: new Uint8Array(options.fileBuffer),
         },
-        60_000,
+        // One minute plus time for a slow 4 Mbit/s connection to carry the file.
+        60_000 + options.fileBuffer.length / 500,
         sessionRef,
       );
       if (mediaUpload.errorReason) {
@@ -828,19 +799,14 @@ export async function syncWordPressSubmission(
 
     const parentRes = await ensureParentPage(config, sessionRef);
     if (parentRes.errorReason || !parentRes.parentPage) {
-      return {
-        synced: false,
-        reason: parentRes.errorReason || "WordPress parent page resolution failed.",
-      };
+      return failed(parentRes.errorReason || "WordPress parent page resolution failed.");
     }
 
     const profile = findUserById(video.ownerId);
-    const candidateId = video.applicationNumber || profile?.applicationNumber || video.ownerId;
+    const candidateId = profile?.applicationNumber || video.applicationNumber || video.ownerId;
     const slug = candidatePageSlug(candidateId);
     const pageLookup = await readStudentPage(config, slug, profile?.wordpressPageId, sessionRef);
-    if (pageLookup.errorReason) {
-      return { synced: false, reason: pageLookup.errorReason };
-    }
+    if (pageLookup.errorReason) return failed(pageLookup.errorReason);
 
     let studentPage = pageLookup.page || null;
     const existingRaw = studentPage
@@ -893,12 +859,11 @@ export async function syncWordPressSubmission(
         15_000,
         sessionRef,
       );
-      if (createPage.errorReason) return { synced: false, reason: createPage.errorReason };
+      if (createPage.errorReason) return failed(createPage.errorReason);
       if (!createPage.response?.ok) {
-        return {
-          synced: false,
-          reason: `WordPress student page creation failed with HTTP ${createPage.response?.status ?? 502}.`,
-        };
+        return failed(
+          `WordPress student page creation failed with HTTP ${createPage.response?.status ?? 502}.`,
+        );
       }
       studentPage = (await createPage.response.json()) as WordPressPage;
       pageId = studentPage.id;
@@ -915,24 +880,22 @@ export async function syncWordPressSubmission(
         15_000,
         sessionRef,
       );
-      if (updatePage.errorReason) return { synced: false, reason: updatePage.errorReason };
+      if (updatePage.errorReason) return failed(updatePage.errorReason);
       if (!updatePage.response?.ok) {
-        return {
-          synced: false,
-          reason: `WordPress student page update failed with HTTP ${updatePage.response?.status ?? 502}.`,
-        };
+        return failed(
+          `WordPress student page update failed with HTTP ${updatePage.response?.status ?? 502}.`,
+        );
       }
       studentPage = (await updatePage.response.json()) as WordPressPage;
       pageUrl = studentPage.link || pageUrl;
     }
 
     if (!pageId || !pageUrl) {
-      return { synced: false, reason: "WordPress returned an invalid student page record." };
+      return failed("WordPress returned an invalid student page record.");
     }
 
     if (profile) {
       updateRegisteredUser(profile.id, {
-        applicationNumber: candidateId,
         wordpressPageId: String(pageId),
         wordpressPageUrl: pageUrl,
         cmsSyncStatus: "synced",
@@ -961,10 +924,7 @@ export async function syncWordPressSubmission(
       ...(resolvedMediaUrl ? { cmsMediaUrl: resolvedMediaUrl } : {}),
     };
   } catch (error) {
-    return {
-      synced: false,
-      reason: error instanceof Error ? error.message : "WordPress submission sync failed.",
-    };
+    return failed(error instanceof Error ? error.message : "WordPress submission sync failed.");
   }
 }
 

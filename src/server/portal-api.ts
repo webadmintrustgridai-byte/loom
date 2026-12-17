@@ -1,23 +1,45 @@
-import crypto from "node:crypto";
-import { readFile } from "node:fs/promises";
-import { SCREENING_ASSIGNMENTS, getAssignmentById } from "../lib/assignments";
 import {
-  normalizePhoneDigits,
   validateAcademicYear,
   validateApplicationNumber,
   validateEmail,
   validateFullName,
+  validatePassword,
   validatePhone,
   validateSemester,
-  validateVideoSubmissionFile,
 } from "../lib/validation";
-import { writeAuditLog, queryAuditLogs, formatAuditLogsCsv } from "./audit-logs";
+import { formatAuditLogsCsv, queryAuditLogs, writeAuditLog } from "./audit-logs";
+import {
+  CentralAuthError,
+  beginCentralAdminMfaEnrollment,
+  buildStudentPassword,
+  clearCentralAuthCookieHeaders,
+  clearCentralAdminMfaCookieHeaders,
+  completeCentralAdminMfaEnrollment,
+  fieldErrorsOf,
+  isCentralAuthEnabled,
+  logoutCentralCandidate,
+  registerCentralCandidate,
+  signInCentralAdmin,
+  signInCentralCandidate,
+  writeCentralAuditLog,
+} from "./central-auth";
+import type { CentralStep } from "./central/core.js";
+import {
+  getCentralAdminIdentity,
+  getCentralCandidateIdentity,
+  toCentralAdminProfile,
+  toCentralCandidateProfile,
+} from "./central-session-context";
+import {
+  getCentralCandidateDashboard,
+  provisionCandidates,
+  updateCandidateVideoAccess,
+} from "./central-provisioning";
 import {
   clearAdminSessionCookieHeader,
   clearSessionCookieHeader,
   createAdminSessionCookieHeader,
   createSessionCookieHeader,
-  ForbiddenError,
   getAdminSessionProfile,
   getOptionalAuthenticatedUser,
   getSessionUserProfile,
@@ -26,25 +48,37 @@ import {
   requireAdminPortalUser,
   requireStudentPortalUser,
 } from "./auth";
-import { createVideo, getVideoById, updateVideo } from "./db";
+import { runInBackground } from "./background";
+import { getVideoById } from "./db";
+import { commitChanges } from "./durable-store";
+import {
+  err,
+  getAppOrigin,
+  isCalendarDate,
+  json,
+  readJsonObject,
+  RequestError,
+  text,
+  tooManyRequests,
+} from "./http";
+import { isServerlessRuntime } from "./json-persistence";
 import {
   listNotificationsForUser,
   markAllNotificationsReadForUser,
   markNotificationReadForUser,
-  notifyOnAssessmentCompleted,
-  notifyOnCmsLinkGenerated,
   notifyOnReviewCompleted,
-  notifyOnSubmissionCreated,
   subscribeToNotifications,
 } from "./notifications";
+import { createPasswordResetLink, handlePasswordRequest } from "./password-api";
 import {
+  buildDailyStatusMetrics,
   generateDailyStatusReport,
   listDailyReports,
   renderDailyReportPdf,
-  buildDailyStatusMetrics,
 } from "./reports";
 import {
   checkRateLimit,
+  checkSharedRateLimit,
   createCsrfCookieHeader,
   createCsrfToken,
   extractClientIp,
@@ -55,112 +89,57 @@ import {
   clearUsersInGoogleSheets,
   ensureSpreadsheetSchema,
   querySheetsViaAppsScript,
+  SHEET_SCHEMA,
   syncUserToGoogleSheets,
   syncVideoToGoogleSheets,
   testSheetsConnection,
 } from "./sheets";
+import { generateSignedPlaybackToken, readVideoFile, videoFileExists } from "./storage";
 import {
-  generateSignedPlaybackToken,
-  getVideoStoragePath,
-  saveVideoFile,
-  videoFileExists,
-} from "./storage";
+  announceSubmission,
+  handleStudentSubmissionsRequest,
+  publishSubmission,
+} from "./student-submissions-api";
 import {
   applyReviewAction,
   computeAdminDashboardStats,
   computeAnalyticsDashboardData,
-  createSubmissionRecord,
   getSubmissionById,
-  resubmitSubmissionVideo,
-  sanitizeSubmissionForStudent,
   searchAndFilterSubmissions,
   updateSubmissionCmsStatus,
   type ReviewActionInput,
 } from "./submissions";
-import { enqueueTranscriptionJob, getDefaultTranscriptionLanguage } from "./transcription";
-import type { EnterpriseRole, VideoRecord } from "./types";
+import type { SubmissionRecord, VideoRecord } from "./types";
 import {
   clearRegisteredUsers,
+  countActiveSuperAdmins,
   createRegisteredUser,
   deleteRegisteredUser,
+  findStudentByApplicationNumber,
+  findStudentByPhone,
   findUserByEmail,
   findUserById,
+  generateApplicationNumber,
   getEffectivePortalRole,
+  isEnvironmentManagedUser,
   listRegisteredUsers,
   toSafeUser,
   updateRegisteredUser,
-  verifyPassword,
+  verifyUserPassword,
+  type SafeUserProfile,
 } from "./users";
 import {
   ensureStudentWordPressPage,
   syncWordPressSubmission,
   testWordPressConnection,
 } from "./wordpress";
+import { statusLabel } from "../lib/utils";
 
-function json(data: unknown, status = 200, extraHeaders?: Record<string, string>): Response {
-  return new Response(JSON.stringify(data), {
-    status,
-    headers: {
-      "Content-Type": "application/json",
-      "Cache-Control": "no-store",
-      ...extraHeaders,
-    },
-  });
-}
-
-function err(message: string, status = 400): Response {
-  return json({ error: message, success: false }, status);
-}
-
-function pathExt(filename: string): string {
-  const idx = filename.lastIndexOf(".");
-  return idx > 0 ? filename.substring(idx + 1).toLowerCase() : "";
-}
-
-function getAppOrigin(request: Request): string {
-  const configured = process.env["APPLICATION_BASE_URL"]?.trim();
-  if (configured) return configured.replace(/\/$/, "");
-  try {
-    return new URL(request.url).origin;
-  } catch {
-    return "";
-  }
-}
-
-function hasDuplicateStudentPhone(phone: string, excludeUserId?: string): boolean {
-  const targetKey = normalizePhoneDigits(phone);
-  if (!targetKey) return false;
-  return listRegisteredUsers().some((student) => {
-    if (student.role !== "student" || (excludeUserId && student.id === excludeUserId)) return false;
-    const saved = validatePhone(student.phone);
-    return saved.valid && normalizePhoneDigits(saved.normalized) === targetKey;
-  });
-}
+const PHONE_TAKEN = "A student account with this phone number is already registered.";
+const APPLICATION_NUMBER_TAKEN = "Another student account already uses this application number.";
 
 function findStudentByIdentifier(identifier: string) {
-  const trimmed = (identifier || "").trim();
-  if (!trimmed) return null;
-  if (trimmed.includes("@")) {
-    const emailCheck = validateEmail(trimmed);
-    return emailCheck.valid ? findUserByEmail(emailCheck.normalized) : null;
-  }
-  const phoneKey = normalizePhoneDigits(trimmed);
-  if (phoneKey.replace(/\D/g, "").length < 7) return null;
-  const matched =
-    listRegisteredUsers().find((u) => {
-      const portalRole = getEffectivePortalRole(u);
-      return portalRole === "student" && normalizePhoneDigits(u.phone || "") === phoneKey;
-    }) || null;
-  return matched ? findUserByEmail(matched.email) : null;
-}
-
-function sanitizeThumbnailDataUrl(raw: unknown): string | undefined {
-  if (typeof raw !== "string") return undefined;
-  const trimmed = raw.trim();
-  if (!trimmed || trimmed.length > 180_000) return undefined;
-  return /^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(trimmed)
-    ? trimmed
-    : undefined;
+  return identifier.includes("@") ? findUserByEmail(identifier) : findStudentByPhone(identifier);
 }
 
 function sanitizeUserForStudent<T extends object>(
@@ -179,25 +158,117 @@ function sanitizeUserForStudent<T extends object>(
   return publicStudentFields;
 }
 
-async function maybeSendAssessmentThankYou(
-  student: { id: string; name: string; email: string },
-  appOrigin: string,
-): Promise<void> {
-  const studentSubmissions = searchAndFilterSubmissions({ studentId: student.id });
-  const allCompleted = SCREENING_ASSIGNMENTS.every((assignment) =>
-    studentSubmissions.some(
-      (s) =>
-        s.assignmentId === assignment.id && s.cmsSyncStatus === "synced" && Boolean(s.cmsMediaId),
-    ),
+/** Adds a newly registered student to the CMS and the Users sheet without holding up the reply. */
+function announceNewStudent(student: SafeUserProfile, appOrigin: string): void {
+  runInBackground("student registration sync", async () => {
+    const page = await ensureStudentWordPressPage(student, appOrigin);
+    if (!page.synced) console.warn(`[cms] Student page not created: ${page.reason}`);
+    const latest = findUserById(student.id);
+    const row = await syncUserToGoogleSheets("register", latest ? toSafeUser(latest) : student);
+    if (!row.synced) console.warn(`[sheets] User row not synced: ${row.reason}`);
+  });
+}
+
+/** Opens the account that a new student uses in all four applications, or says why not. */
+async function createCentralStudent(
+  request: Request,
+  details: { name: string; email: string; phone: string; dateOfBirth: string },
+): Promise<SafeUserProfile | Response> {
+  try {
+    const student = await registerCentralCandidate(request, details);
+    announceNewStudent(student, getAppOrigin(request));
+    return student;
+  } catch (error) {
+    if (!(error instanceof CentralAuthError)) throw error;
+    return err(error.message, error.status, { fieldErrors: fieldErrorsOf(error.code) });
+  }
+}
+
+/** Slows down password guessing both per address and per account. */
+async function limitSignIn(
+  request: Request,
+  bucket: string,
+  identifier: string,
+): Promise<Response | null> {
+  const message = "Too many sign-in attempts. Please wait a few minutes and try again.";
+  const byAddress = await checkSharedRateLimit(request, bucket, 60, 60_000);
+  if (!byAddress.allowed) return tooManyRequests(message, byAddress.retryAfterSec);
+  const byAccount = await checkSharedRateLimit(
+    request,
+    `${bucket}_account`,
+    10,
+    10 * 60_000,
+    identifier.toLowerCase(),
   );
-  if (!allCompleted) return;
-  await notifyOnAssessmentCompleted({
-    studentId: student.id,
-    studentName: student.name,
-    studentEmail: student.email,
-    totalAssignments: SCREENING_ASSIGNMENTS.length,
-    appBaseUrl: appOrigin,
-  }).catch(() => {});
+  return byAccount.allowed ? null : tooManyRequests(message, byAccount.retryAfterSec);
+}
+
+function readDateParam(url: URL, name: string): string | undefined {
+  const value = url.searchParams.get(name);
+  if (!value) return undefined;
+  if (!isCalendarDate(value)) throw new RequestError("Dates must use the format YYYY-MM-DD.");
+  return value;
+}
+
+function readNumberParam(url: URL, name: string): number | undefined {
+  const value = url.searchParams.get(name);
+  if (!value) return undefined;
+  const number = Number(value);
+  if (!Number.isFinite(number) || number < 0) {
+    throw new RequestError(`${name} must be a positive number.`);
+  }
+  return number;
+}
+
+/** Fields shown in lists. Full records carry review history and notes, which lists never use. */
+function toQueueRow(submission: SubmissionRecord) {
+  return {
+    submissionId: submission.submissionId,
+    studentName: submission.studentName,
+    studentEmail: submission.studentEmail,
+    studentPhone: submission.studentPhone,
+    year: submission.year,
+    semester: submission.semester,
+    applicationNumber: submission.applicationNumber,
+    title: submission.title,
+    uploadTimestamp: submission.uploadTimestamp,
+    durationSec: submission.durationSec,
+    cmsUrl: submission.cmsEntryId ? submission.cmsUrl : undefined,
+    cmsSyncStatus: submission.cmsSyncStatus,
+    cmsSyncError: submission.cmsSyncError,
+    reviewStatus: submission.reviewStatus,
+    reviewerName: submission.reviewerName,
+    resubmissionCount: submission.resubmissionCount,
+  };
+}
+
+function listReviewers() {
+  return listRegisteredUsers()
+    .filter((user) => getEffectivePortalRole(user) !== "student")
+    .map((user) => ({ id: user.id, name: user.name }));
+}
+
+function readAuditFilters(url: URL) {
+  return {
+    search: url.searchParams.get("search") || undefined,
+    action: url.searchParams.get("action") || undefined,
+    result: url.searchParams.get("result") || undefined,
+    startDate: readDateParam(url, "startDate"),
+    endDate: readDateParam(url, "endDate"),
+  };
+}
+
+const STUDENT_PAGE_BATCH_MS = 20_000;
+
+/** Asks the sign-in page for the code that completes a central sign-in. */
+function centralStepResponse(result: CentralStep): Response {
+  const headers = new Headers();
+  for (const cookie of result.cookieHeaders) headers.append("Set-Cookie", cookie);
+  return json(
+    { success: false, error: result.message, fieldErrors: { code: result.message } },
+    401,
+    headers,
+  );
 }
 
 export async function handlePortalApiRequest(
@@ -207,6 +278,11 @@ export async function handlePortalApiRequest(
 ): Promise<Response | null> {
   const pathname = url.pathname;
   const ipAddress = extractClientIp(request);
+
+  const passwordResponse = await handlePasswordRequest(request, url, method);
+  if (passwordResponse) return passwordResponse;
+  const submissionsResponse = await handleStudentSubmissionsRequest(request, url, method);
+  if (submissionsResponse) return submissionsResponse;
 
   // =========================================================================
   // 0. CSRF Token Issuance
@@ -224,6 +300,9 @@ export async function handlePortalApiRequest(
   if (pathname === "/api/notifications/stream" && method === "GET") {
     const user = getOptionalAuthenticatedUser(request);
     if (!user) return err("Authentication required for real-time notifications.", 401);
+    // Instances do not share events, and an open stream would keep one running for every visitor.
+    // 204 tells the browser to stop reconnecting; the app then relies on periodic refreshes.
+    if (isServerlessRuntime()) return new Response(null, { status: 204 });
     const portalRole = getEffectivePortalRole(user);
 
     const encoder = new TextEncoder();
@@ -281,360 +360,262 @@ export async function handlePortalApiRequest(
   // 2. STUDENT PORTAL CHECK-IN, AUTH & PROFILE (/api/student/*)
   // =========================================================================
   if (pathname === "/api/student/session/start" && method === "POST") {
-    const rl = checkRateLimit(request, "student_checkin", 40, 60_000);
-    if (!rl.allowed) {
-      return err("Too many check-in attempts. Please wait a moment.", 429);
-    }
-
-    const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
-    if (!body) return err("Invalid request payload.", 400);
-
-    const credentialEmail = validateEmail(String(body["email"] || ""));
-    const credentialPassword = typeof body["password"] === "string" ? body["password"] : "";
-    const credentialUser = findUserByEmail(credentialEmail.normalized);
-    if (
-      !credentialEmail.valid ||
-      !credentialPassword ||
-      !credentialUser ||
-      !verifyPassword(credentialPassword, credentialUser.passwordHash)
-    ) {
+    const body = await readJsonObject(request);
+    const email = validateEmail(text(body["email"]));
+    const limited = await limitSignIn(request, "student_login", email.normalized);
+    if (limited) return limited;
+    const user = email.valid ? findUserByEmail(email.normalized) : null;
+    const passwordMatches = verifyUserPassword(text(body["password"]), user);
+    if (!user || !passwordMatches) {
       return err("A valid student email and password are required to start a session.", 401);
     }
-
-    const nameRes = validateFullName(String(body["name"] || ""));
-    const emailRes = validateEmail(String(body["email"] || ""));
-    const phoneRes = validatePhone(String(body["phone"] || ""));
-    const yearRes = validateAcademicYear(String(body["year"] || ""));
-    const semesterRes = validateSemester(String(body["semester"] || ""));
-    const rawAppNum = sanitizePlainText(body["applicationNumber"], 32).toUpperCase();
-
-    const fieldErrors: Record<string, string> = {};
-    if (!nameRes.valid && nameRes.error) fieldErrors["name"] = nameRes.error;
-    if (!emailRes.valid && emailRes.error) fieldErrors["email"] = emailRes.error;
-    if (!phoneRes.valid && phoneRes.error) fieldErrors["phone"] = phoneRes.error;
-    if (!yearRes.valid && yearRes.error) fieldErrors["year"] = yearRes.error;
-    if (!semesterRes.valid && semesterRes.error) fieldErrors["semester"] = semesterRes.error;
-    if (rawAppNum) {
-      const appCheck = validateApplicationNumber(rawAppNum);
-      if (!appCheck.valid && appCheck.error) fieldErrors["applicationNumber"] = appCheck.error;
-    }
-
-    if (Object.keys(fieldErrors).length > 0) {
-      const firstError =
-        Object.values(fieldErrors)[0] || "Please fill in all required student details.";
-      return json({ success: false, error: firstError, fieldErrors }, 400);
-    }
-
-    if (credentialEmail.normalized !== emailRes.normalized) {
-      return err("Sign-in email did not match the requested student profile.", 401);
-    }
-
-    const existing = credentialUser;
-    if (hasDuplicateStudentPhone(phoneRes.normalized, existing.id)) {
-      return err("A student account with this phone number is already registered.", 409);
-    }
-
-    if (existing && isAdminOrReviewerRole(existing)) {
+    if (isAdminOrReviewerRole(user)) {
       return err(
         "Administrator accounts must sign in through the dedicated Admin Portal at /admin/login.",
         403,
       );
     }
-    if (existing && existing.accountStatus === "suspended") {
+    if (user.accountStatus === "suspended") {
       return err("This student account has been suspended. Please contact support.", 403);
     }
 
-    const generatedAppNumber =
-      rawAppNum || existing?.applicationNumber || `STU-${Date.now().toString().slice(-6)}`;
-
-    let safeUser: ReturnType<typeof createRegisteredUser>;
-    let syncAction: "register" | "update_profile" = "register";
-
-    if (existing) {
-      syncAction = "update_profile";
-      safeUser = updateRegisteredUser(existing.id, {
-        name: nameRes.normalized,
-        phone: phoneRes.normalized,
-        year: yearRes.normalized,
-        semester: semesterRes.normalized,
-        applicationNumber: generatedAppNumber,
-        ...(typeof body["organization"] === "string" && body["organization"].trim()
-          ? { organization: sanitizePlainText(body["organization"], 120) }
-          : {}),
-      }) || { ...existing, name: nameRes.normalized, phone: phoneRes.normalized };
-    } else {
-      safeUser = createRegisteredUser({
-        name: nameRes.normalized,
-        email: emailRes.normalized,
-        phone: phoneRes.normalized,
-        year: yearRes.normalized,
-        semester: semesterRes.normalized,
-        applicationNumber: generatedAppNumber,
-        organization: sanitizePlainText(body["organization"], 120) || "Student Candidate",
-        designation: `${yearRes.normalized} · ${semesterRes.normalized}`,
-        password: crypto.randomBytes(24).toString("hex"),
-        role: "student",
-        userCategory: "student",
-      });
+    const checks = {
+      name: validateFullName(text(body["name"])),
+      phone: validatePhone(text(body["phone"])),
+      year: validateAcademicYear(text(body["year"])),
+      semester: validateSemester(text(body["semester"])),
+      applicationNumber: validateApplicationNumber(
+        text(body["applicationNumber"]) || user.applicationNumber || generateApplicationNumber(),
+      ),
+    };
+    const fieldErrors = Object.fromEntries(
+      Object.entries(checks)
+        .filter(([, check]) => !check.valid)
+        .map(([name, check]) => [name, check.error ?? "This value is not valid."]),
+    );
+    const firstError = Object.values(fieldErrors)[0];
+    if (firstError) return err(firstError, 400, { fieldErrors });
+    if (findStudentByPhone(checks.phone.normalized, user.id)) return err(PHONE_TAKEN, 409);
+    if (findStudentByApplicationNumber(checks.applicationNumber.normalized, user.id)) {
+      return err(APPLICATION_NUMBER_TAKEN, 409);
     }
 
-    const sheetsRes = await syncUserToGoogleSheets(syncAction, safeUser);
+    const organization = sanitizePlainText(body["organization"], 120);
+    const updated = updateRegisteredUser(user.id, {
+      name: checks.name.normalized,
+      phone: checks.phone.normalized,
+      year: checks.year.normalized,
+      semester: checks.semester.normalized,
+      applicationNumber: checks.applicationNumber.normalized,
+      ...(organization ? { organization } : {}),
+    });
+    if (!updated) return err("Student account not found.", 404);
+    await commitChanges();
     writeAuditLog({
-      userId: safeUser.id,
-      userName: safeUser.name,
-      userEmail: safeUser.email,
+      userId: updated.id,
+      userName: updated.name,
+      userEmail: updated.email,
       userRole: "student",
       ipAddress,
       action: "student.checkin",
       result: "success",
       entityType: "Users",
-      entityId: safeUser.id,
-      details: `Authenticated student profile check-in (${yearRes.normalized}, ${semesterRes.normalized})`,
+      entityId: updated.id,
+      details: "Student checked in and confirmed their details.",
     });
+    runInBackground("user row", () => syncUserToGoogleSheets("update_profile", updated));
 
-    const cookie = createSessionCookieHeader(safeUser.id, "student", request);
-    const csrfCookie = createCsrfCookieHeader(createCsrfToken(), request);
-    const headers = new Headers({
-      "Content-Type": "application/json",
-      "Cache-Control": "no-store",
-    });
-    headers.append("Set-Cookie", cookie);
-    headers.append("Set-Cookie", csrfCookie);
-
-    return new Response(
-      JSON.stringify({
+    const headers = new Headers();
+    headers.append("Set-Cookie", createSessionCookieHeader(updated.id, "student", request));
+    headers.append("Set-Cookie", createCsrfCookieHeader(createCsrfToken(), request));
+    return json(
+      {
         success: true,
-        user: { ...safeUser, portalRole: "student" },
-        sheetsSynced: sheetsRes.synced,
+        user: { ...sanitizeUserForStudent(updated), portalRole: "student" },
         message: "Student session started successfully.",
-      }),
-      { status: 200, headers },
+      },
+      200,
+      headers,
     );
   }
 
   if (pathname === "/api/student/auth/register" && method === "POST") {
-    const rl = checkRateLimit(request, "student_register", 30, 60_000);
-    if (!rl.allowed) {
-      return err("Too many registration attempts. Please try again shortly.", 429);
+    const limit = await checkSharedRateLimit(request, "student_register", 60, 60_000);
+    if (!limit.allowed) {
+      return tooManyRequests(
+        "Too many registration attempts. Please try again shortly.",
+        limit.retryAfterSec,
+      );
     }
-
-    const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
-    if (!body) return err("Invalid request payload.", 400);
-
-    const nameRes = validateFullName(String(body["name"] || ""));
-    const emailRes = validateEmail(String(body["email"] || ""));
-    const phoneRes = validatePhone(String(body["phone"] || ""));
-    const applicationNumber =
-      sanitizePlainText(body["applicationNumber"], 32).toUpperCase() ||
-      `STU-${crypto.randomBytes(6).toString("hex").toUpperCase()}`;
-    const appRes = validateApplicationNumber(applicationNumber);
-    const hasPasswordFields =
-      Object.prototype.hasOwnProperty.call(body, "password") ||
-      Object.prototype.hasOwnProperty.call(body, "confirmPassword");
-    const password = typeof body["password"] === "string" ? body["password"] : "";
-    const confirmPassword =
-      typeof body["confirmPassword"] === "string" ? body["confirmPassword"] : "";
+    const body = await readJsonObject(request);
+    const nameRes = validateFullName(text(body["name"]));
+    const emailRes = validateEmail(text(body["email"]));
+    const phoneRes = validatePhone(text(body["phone"]));
+    const details = {
+      name: nameRes.normalized,
+      email: emailRes.normalized,
+      phone: phoneRes.normalized,
+      dateOfBirth: text(body["dateOfBirth"]),
+    };
 
     const fieldErrors: Record<string, string> = {};
-    if (!nameRes.valid && nameRes.error) fieldErrors["name"] = nameRes.error;
-    if (!emailRes.valid && emailRes.error) fieldErrors["email"] = emailRes.error;
-    if (!phoneRes.valid && phoneRes.error) fieldErrors["phone"] = phoneRes.error;
-    if (!appRes.valid && appRes.error) fieldErrors["applicationNumber"] = appRes.error;
-    if (hasPasswordFields) {
-      if (password.length < 8) {
-        fieldErrors["password"] = "Password must be at least 8 characters long.";
-      }
-      if (password !== confirmPassword) {
-        fieldErrors["confirmPassword"] = "Password and confirmation password do not match.";
-      }
+    if (!nameRes.valid) fieldErrors["name"] = nameRes.error ?? "Invalid name.";
+    if (!emailRes.valid) fieldErrors["email"] = emailRes.error ?? "Invalid email address.";
+    if (!phoneRes.valid) fieldErrors["phone"] = phoneRes.error ?? "Invalid phone number.";
+
+    if (isCentralAuthEnabled()) {
+      const problem = Object.values(fieldErrors)[0];
+      if (problem) return err(problem, 400, { fieldErrors });
+      const created = await createCentralStudent(request, details);
+      return created instanceof Response
+        ? created
+        : json(
+            { success: true, user: null, message: "Your account is ready. Please sign in." },
+            201,
+          );
     }
 
-    if (Object.keys(fieldErrors).length > 0) {
-      const firstError = Object.values(fieldErrors)[0] || "Validation failed.";
-      return json({ success: false, error: firstError, fieldErrors }, 400);
+    const appRes = validateApplicationNumber(
+      text(body["applicationNumber"]) || generateApplicationNumber(),
+    );
+    // The form asks for the date of birth, and the password is made from the details.
+    const automatic = body["password"] === undefined ? buildStudentPassword(details) : null;
+    const password = automatic ? automatic.password : text(body["password"]);
+    const passwordRes = validatePassword(password);
+
+    if (!appRes.valid) {
+      fieldErrors["applicationNumber"] = appRes.error ?? "Invalid application number.";
     }
+    if (automatic) Object.assign(fieldErrors, { ...automatic.fieldErrors, ...fieldErrors });
+    else if (!passwordRes.valid) fieldErrors["password"] = passwordRes.error ?? "Invalid password.";
+    else if (password !== text(body["confirmPassword"])) {
+      fieldErrors["confirmPassword"] = "Password and confirm password do not match.";
+    }
+    const firstError = Object.values(fieldErrors)[0];
+    if (firstError) return err(firstError, 400, { fieldErrors });
 
     if (findUserByEmail(emailRes.normalized)) {
       return err("An account with this email address is already registered. Please sign in.", 409);
     }
-    if (hasDuplicateStudentPhone(phoneRes.normalized)) {
-      return err(
-        "A student account with this phone number is already registered. Please sign in.",
-        409,
-      );
+    if (findStudentByPhone(phoneRes.normalized)) {
+      return err(`${PHONE_TAKEN} Please sign in.`, 409);
+    }
+    if (findStudentByApplicationNumber(appRes.normalized)) {
+      return err(APPLICATION_NUMBER_TAKEN, 409);
     }
 
-    const organization = sanitizePlainText(body["organization"], 120) || "Student Portal";
-    const designation = sanitizePlainText(body["designation"], 80) || "Student";
-    const effectivePassword = hasPasswordFields ? password : crypto.randomBytes(24).toString("hex");
-
-    const safeUser = createRegisteredUser({
+    const created = createRegisteredUser({
       name: nameRes.normalized,
       email: emailRes.normalized,
       phone: phoneRes.normalized,
       applicationNumber: appRes.normalized,
-      organization,
-      designation,
-      password: effectivePassword,
+      organization: sanitizePlainText(body["organization"], 120) || "Student Portal",
+      designation: sanitizePlainText(body["designation"], 80) || "Student",
+      password,
       role: "student",
       userCategory: "student",
-      authMode: hasPasswordFields ? "password" : "profile",
+      authMode: "password",
     });
+    await commitChanges();
 
     writeAuditLog({
-      userId: safeUser.id,
-      userName: safeUser.name,
-      userEmail: safeUser.email,
+      userId: created.id,
+      userName: created.name,
+      userEmail: created.email,
       userRole: "student",
       ipAddress,
       action: "student.registered",
       result: "success",
       entityType: "Users",
-      entityId: safeUser.id,
-      details: `Registered student ${safeUser.email} (Application #${appRes.normalized})`,
+      entityId: created.id,
+      details: `Registered student account (application ${appRes.normalized}).`,
     });
+    announceNewStudent(created, getAppOrigin(request));
 
-    const wpPageRes = await ensureStudentWordPressPage(safeUser, getAppOrigin(request)).catch(
-      () => null,
-    );
-    const updatedUser = findUserById(safeUser.id);
-    const persistedUser = updatedUser ? toSafeUser(updatedUser) : safeUser;
-    const sheetsRes = await syncUserToGoogleSheets("register", persistedUser);
-    const cookie = createSessionCookieHeader(safeUser.id, safeUser.role, request);
-    const csrfCookie = createCsrfCookieHeader(createCsrfToken(), request);
-    const headers = new Headers({
-      "Content-Type": "application/json",
-      "Cache-Control": "no-store",
-    });
-    headers.append("Set-Cookie", cookie);
-    headers.append("Set-Cookie", csrfCookie);
-
-    if (wpPageRes?.synced && wpPageRes.cmsUrl) {
-      writeAuditLog({
-        userId: safeUser.id,
-        userName: safeUser.name,
-        userEmail: safeUser.email,
-        userRole: "student",
-        ipAddress,
-        action: "cms.student_page_created",
-        result: "success",
-        entityType: "CMS",
-        entityId: safeUser.id,
-        details: `Created WordPress page ${wpPageRes.cmsEntryId || ""}: ${wpPageRes.cmsUrl}`,
-      });
-    }
-
-    return new Response(
-      JSON.stringify({
+    const headers = new Headers();
+    headers.append("Set-Cookie", createSessionCookieHeader(created.id, created.role, request));
+    headers.append("Set-Cookie", createCsrfCookieHeader(createCsrfToken(), request));
+    return json(
+      {
         success: true,
-        user: { ...sanitizeUserForStudent(persistedUser), portalRole: "student" },
-        sheetsSynced: sheetsRes.synced,
+        user: { ...sanitizeUserForStudent(created), portalRole: "student" },
         message: "Student account registered successfully.",
-      }),
-      { status: 201, headers },
+      },
+      201,
+      headers,
     );
   }
 
   if (pathname === "/api/student/auth/login" && method === "POST") {
-    const rl = checkRateLimit(request, "student_login", 30, 60_000);
-    if (!rl.allowed) {
-      return err("Too many login attempts. Please wait a minute before retrying.", 429);
+    const body = await readJsonObject(request);
+    const rawIdentifier = (text(body["identifier"]) || text(body["email"])).trim();
+    const password = text(body["password"]);
+    if (!rawIdentifier || !password) {
+      return err("Email address and password are required.", 400);
+    }
+    const check = rawIdentifier.includes("@")
+      ? validateEmail(rawIdentifier)
+      : validatePhone(rawIdentifier);
+    if (!check.valid) return err("Enter a valid registered email address or phone number.", 400);
+    const limited = await limitSignIn(request, "student_login", check.normalized);
+    if (limited) return limited;
+
+    if (isCentralAuthEnabled()) {
+      if (!rawIdentifier.includes("@")) {
+        return err("Sign in with the email address registered to your candidate profile.", 400);
+      }
+      try {
+        const centralSession = await signInCentralCandidate(
+          check.normalized,
+          password,
+          text(body["code"]),
+          request,
+        );
+        if (centralSession.step) return centralStepResponse(centralSession);
+        const profile = toCentralCandidateProfile(centralSession.identity);
+        const headers = new Headers({
+          "Content-Type": "application/json",
+          "Cache-Control": "no-store",
+        });
+        for (const cookie of centralSession.cookieHeaders) headers.append("Set-Cookie", cookie);
+        headers.append("Set-Cookie", createCsrfCookieHeader(createCsrfToken(), request));
+        return new Response(
+          JSON.stringify({
+            success: true,
+            user: { ...sanitizeUserForStudent(profile), portalRole: "student" },
+            message: "Signed in successfully.",
+          }),
+          { status: 200, headers },
+        );
+      } catch (error) {
+        if (error instanceof CentralAuthError) {
+          return err(error.message, error.status, {
+            fieldErrors: error.code === "restart" ? { restart: error.message } : {},
+          });
+        }
+        throw error;
+      }
     }
 
-    const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
-    if (!body) return err("Invalid request payload.", 400);
-
-    const rawIdentifier = String(body["identifier"] || body["email"] || body["phone"] || "").trim();
-    const rawEmail = String(body["email"] || "")
-      .trim()
-      .toLowerCase();
-    const rawPhone = String(body["phone"] || "").trim();
-    const password = typeof body["password"] === "string" ? body["password"] : "";
-
-    let existing: ReturnType<typeof findStudentByIdentifier> = null;
-
-    if (password.length > 0) {
-      if (!rawIdentifier) {
-        return err("Email or phone number and password are required.", 400);
-      }
-      existing = findStudentByIdentifier(rawIdentifier);
-      if (!existing || !verifyPassword(password, existing.passwordHash)) {
-        writeAuditLog({
-          userId: existing?.id || "anonymous",
-          userName: existing?.name || "Unknown",
-          userEmail: rawIdentifier.toLowerCase(),
-          userRole: "student",
-          ipAddress,
-          action: "auth.login",
-          result: "failure",
-          entityType: "Session",
-          entityId: rawIdentifier.toLowerCase(),
-          details: "Student login failed due to invalid credentials.",
-        });
-        return err("Invalid credentials. Please check your phone/email and password.", 401);
-      }
-    } else {
-      const emailCheck = validateEmail(rawEmail);
-      const phoneCheck = validatePhone(rawPhone);
-      if (!emailCheck.valid || !phoneCheck.valid) {
-        return err("Please enter your registered email address and mobile number.", 400);
-      }
-      const matched = findUserByEmail(emailCheck.normalized);
-      if (!matched) {
-        writeAuditLog({
-          userId: "anonymous",
-          userName: "Unknown",
-          userEmail: emailCheck.normalized,
-          userRole: "student",
-          ipAddress,
-          action: "auth.login",
-          result: "failure",
-          entityType: "Session",
-          entityId: emailCheck.normalized,
-          details: "Student profile login failed: account not found.",
-        });
-        return err(
-          "No student account found with this email and mobile number. Please create an account first.",
-          401,
-        );
-      }
-      if (isAdminOrReviewerRole(matched)) {
-        writeAuditLog({
-          userId: matched.id,
-          userName: matched.name,
-          userEmail: matched.email,
-          userRole: matched.role,
-          ipAddress,
-          action: "auth.login",
-          result: "denied",
-          entityType: "Session",
-          entityId: matched.id,
-          details: "Admin/Reviewer attempted login via Student Portal; redirected to Admin Portal.",
-        });
-        return err(
-          "Reviewer and Super Admin accounts must sign in through the dedicated Admin Portal at /admin/login.",
-          403,
-        );
-      }
-      if (matched.authMode !== "profile") {
-        return err("Please enter your password to sign in to this student account.", 401);
-      }
-      if (normalizePhoneDigits(matched.phone) !== normalizePhoneDigits(phoneCheck.normalized)) {
-        writeAuditLog({
-          userId: matched.id,
-          userName: matched.name,
-          userEmail: matched.email,
-          userRole: "student",
-          ipAddress,
-          action: "auth.login",
-          result: "failure",
-          entityType: "Session",
-          entityId: matched.id,
-          details: "Student profile login failed: mobile number mismatch.",
-        });
-        return err("Mobile number does not match the registered student account.", 401);
-      }
-      existing = matched;
+    const existing = findStudentByIdentifier(check.normalized);
+    const passwordMatches = verifyUserPassword(password, existing);
+    if (!existing || !passwordMatches) {
+      writeAuditLog({
+        userId: existing?.id || "anonymous",
+        userName: existing?.name || "Unknown",
+        userEmail: existing?.email || check.normalized,
+        userRole: "student",
+        ipAddress,
+        action: "auth.login",
+        result: "failure",
+        entityType: "Session",
+        entityId: check.normalized,
+        details: "Student login failed due to invalid credentials.",
+      });
+      return err(
+        "The email address or password is not correct. If you registered without a password, use Forgot password to set one.",
+        401,
+      );
     }
 
     if (isAdminOrReviewerRole(existing)) {
@@ -709,9 +690,32 @@ export async function handlePortalApiRequest(
         details: "Student signed out of Student Portal.",
       });
     }
-    return json({ success: true, message: "Signed out successfully." }, 200, {
-      "Set-Cookie": clearSessionCookieHeader(request),
-    });
+    const headers = new Headers();
+    headers.append("Set-Cookie", clearSessionCookieHeader(request));
+    if (isCentralAuthEnabled()) {
+      try {
+        for (const cookie of await logoutCentralCandidate(request)) {
+          headers.append("Set-Cookie", cookie);
+        }
+      } catch (error) {
+        for (const cookie of clearCentralAuthCookieHeaders(request)) {
+          headers.append("Set-Cookie", cookie);
+        }
+        if (error instanceof CentralAuthError) {
+          return json(
+            {
+              success: false,
+              message:
+                "You have been signed out on this device, but remote session revocation could not be confirmed.",
+            },
+            error.status,
+            headers,
+          );
+        }
+        throw error;
+      }
+    }
+    return json({ success: true, message: "Signed out successfully." }, 200, headers);
   }
 
   if (pathname === "/api/student/auth/demo" && method === "POST") {
@@ -746,6 +750,18 @@ export async function handlePortalApiRequest(
   }
 
   if (pathname === "/api/student/auth/me" && method === "GET") {
+    if (isCentralAuthEnabled()) {
+      const identity = getCentralCandidateIdentity(request);
+      if (!identity) return json({ authenticated: false, user: null }, 200);
+      const profile = toCentralCandidateProfile(identity);
+      return json(
+        {
+          authenticated: true,
+          user: { ...sanitizeUserForStudent(profile), portalRole: "student" },
+        },
+        200,
+      );
+    }
     const profile = getSessionUserProfile(request);
     if (!profile || isAdminOrReviewerRole(profile)) {
       return json({ authenticated: false, user: null }, 200);
@@ -758,8 +774,13 @@ export async function handlePortalApiRequest(
 
   if (pathname === "/api/student/profile" && method === "PATCH") {
     const user = requireStudentPortalUser(request);
-    const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
-    if (!body) return err("Invalid request payload.", 400);
+    if (user.candidateId) {
+      return err(
+        "Candidate master details are managed by program administrators. Contact support to request a correction.",
+        403,
+      );
+    }
+    const body = await readJsonObject(request);
 
     const updates: Parameters<typeof updateRegisteredUser>[1] = {};
     if (body["name"] !== undefined) {
@@ -770,9 +791,7 @@ export async function handlePortalApiRequest(
     if (body["phone"] !== undefined) {
       const p = validatePhone(String(body["phone"]));
       if (!p.valid) return err(p.error || "Invalid phone number.", 400);
-      if (hasDuplicateStudentPhone(p.normalized, user.id)) {
-        return err("A student account with this phone number is already registered.", 409);
-      }
+      if (findStudentByPhone(p.normalized, user.id)) return err(PHONE_TAKEN, 409);
       updates.phone = p.normalized;
     }
     if (body["applicationNumber"] !== undefined) {
@@ -780,6 +799,9 @@ export async function handlePortalApiRequest(
       if (rawApp) {
         const a = validateApplicationNumber(rawApp);
         if (!a.valid) return err(a.error || "Invalid application number.", 400);
+        if (findStudentByApplicationNumber(a.normalized, user.id)) {
+          return err(APPLICATION_NUMBER_TAKEN, 409);
+        }
         updates.applicationNumber = a.normalized;
       }
     }
@@ -805,6 +827,7 @@ export async function handlePortalApiRequest(
 
     const updated = updateRegisteredUser(user.id, updates);
     if (!updated) return err("Student account not found.", 404);
+    await commitChanges();
 
     writeAuditLog({
       userId: updated.id,
@@ -819,667 +842,11 @@ export async function handlePortalApiRequest(
       details: `Updated student profile (${updated.applicationNumber || "No App #"})`,
     });
 
-    const sheetsRes = await syncUserToGoogleSheets("update_profile", updated);
+    runInBackground("user row", () => syncUserToGoogleSheets("update_profile", updated));
     return json({
       success: true,
-      user: sanitizeUserForStudent(updated),
-      sheetsSynced: sheetsRes.synced,
+      user: { ...sanitizeUserForStudent(updated), portalRole: "student" },
     });
-  }
-
-  // =========================================================================
-  // 3. STUDENT SUBMISSIONS, UPLOAD, RE-UPLOAD & FEEDBACK (/api/student/submissions*)
-  // =========================================================================
-  const studentCmsRetryMatch = pathname.match(/^\/api\/student\/submissions\/([^/]+)\/cms-sync$/);
-  if (studentCmsRetryMatch && method === "POST") {
-    const user = requireStudentPortalUser(request);
-    const submission = getSubmissionById(decodeURIComponent(studentCmsRetryMatch[1]!));
-    if (!submission || submission.studentId !== user.id) {
-      return err("Submission not found.", 404);
-    }
-
-    const video = getVideoById(submission.videoId);
-    if (!video) return err("Linked video record not found.", 404);
-    if (!videoFileExists(video.storageKey)) {
-      return err("The stored video file is unavailable for retry.", 404);
-    }
-
-    try {
-      const fileBuffer = await readFile(getVideoStoragePath(video.storageKey));
-      const cmsResult = await syncWordPressSubmission(video, { fileBuffer });
-      if (!cmsResult.synced || !cmsResult.cmsUrl || !cmsResult.cmsMediaId) {
-        const reason =
-          cmsResult.reason ||
-          "CMS metadata synchronized, but no CMS video media was returned. Enable private media uploads in the existing CMS integration.";
-        const failed = updateSubmissionCmsStatus(submission.submissionId, {
-          cmsSyncStatus: "failed",
-          cmsSyncError: reason,
-          ...(cmsResult.cmsUrl ? { cmsUrl: cmsResult.cmsUrl } : {}),
-          ...(cmsResult.cmsEntryId ? { cmsEntryId: cmsResult.cmsEntryId } : {}),
-        });
-        return json({ success: false, error: reason, submission: failed || submission }, 502);
-      }
-
-      const updated = updateSubmissionCmsStatus(submission.submissionId, {
-        cmsSyncStatus: "synced",
-        cmsUrl: cmsResult.cmsUrl,
-        cmsEntryId: cmsResult.cmsEntryId,
-        cmsMediaId: cmsResult.cmsMediaId,
-        cmsMediaUrl: cmsResult.cmsMediaUrl,
-      });
-      const updatedVideo = getVideoById(video.id);
-      if (updatedVideo) {
-        await syncVideoToGoogleSheets(
-          "update",
-          buildSheetVideoPayload(updatedVideo, getAppOrigin(request)),
-        );
-      }
-      if (updated) {
-        const appOrigin = getAppOrigin(request);
-        await notifyOnCmsLinkGenerated(updated, appOrigin);
-        await maybeSendAssessmentThankYou(
-          { id: updated.studentId, name: updated.studentName, email: updated.studentEmail },
-          appOrigin,
-        );
-        writeAuditLog({
-          userId: user.id,
-          userName: updated.studentName,
-          userEmail: updated.studentEmail,
-          userRole: "student",
-          ipAddress,
-          action: "cms.sync_success",
-          result: "success",
-          entityType: "CMS",
-          entityId: updated.submissionId,
-          details: `Retried CMS upload succeeded: ${cmsResult.cmsUrl}`,
-        });
-      }
-      return json({ success: true, submission: updated || submission });
-    } catch (error) {
-      const message =
-        error instanceof Error ? error.message : "The CMS retry could not be completed.";
-      updateSubmissionCmsStatus(submission.submissionId, {
-        cmsSyncStatus: "failed",
-        cmsSyncError: message,
-      });
-      return err(message, 502);
-    }
-  }
-
-  if (pathname === "/api/student/submissions" && method === "GET") {
-    const user = requireStudentPortalUser(request);
-    const search = url.searchParams.get("search") || undefined;
-    const status = url.searchParams.get("status") || undefined;
-    const list = searchAndFilterSubmissions({ studentId: user.id, search, status }).map(
-      sanitizeSubmissionForStudent,
-    );
-
-    const assignmentSubmissions = SCREENING_ASSIGNMENTS.map((a) => {
-      const matched =
-        list.find((s) => s.assignmentId === a.id) ||
-        list.find((s) => !s.assignmentId && s.title.toLowerCase().includes(a.title.toLowerCase()));
-      return {
-        assignment: a,
-        submission: matched || null,
-      };
-    });
-
-    return json({
-      submissions: list,
-      assignments: SCREENING_ASSIGNMENTS,
-      assignmentSubmissions,
-      reuploadRequests: list.filter((s) => s.reviewStatus === "Reupload Required"),
-    });
-  }
-
-  if (pathname === "/api/student/submissions" && method === "POST") {
-    const rl = checkRateLimit(request, "student_upload", 30, 60_000);
-    if (!rl.allowed) {
-      return err("Upload rate limit reached. Please wait a moment before submitting again.", 429);
-    }
-
-    const user = requireStudentPortalUser(request);
-    let formData: FormData;
-    try {
-      formData = await request.formData();
-    } catch {
-      return err("Invalid multipart/form-data upload payload.", 400);
-    }
-
-    const file = formData.get("file");
-    if (!file || typeof file === "string") {
-      return err("A video recording or uploaded video file is required.", 400);
-    }
-    const fileObj = file as File;
-
-    // Validate student fields
-    const dbProfile = findUserById(user.id);
-    const studentName = sanitizePlainText(
-      (formData.get("studentName") as string) || dbProfile?.name || user.name,
-      100,
-    );
-    const studentEmail = String(
-      (formData.get("studentEmail") as string) || dbProfile?.email || user.email,
-    )
-      .trim()
-      .toLowerCase();
-    const studentPhone = sanitizePlainText(
-      (formData.get("studentPhone") as string) || dbProfile?.phone || user.phone || "",
-      24,
-    );
-    const year = sanitizePlainText((formData.get("year") as string) || dbProfile?.year || "", 40);
-    const semester = sanitizePlainText(
-      (formData.get("semester") as string) || dbProfile?.semester || "",
-      40,
-    );
-    const rawAppInput = sanitizePlainText(
-      (formData.get("applicationNumber") as string) ||
-        dbProfile?.applicationNumber ||
-        user.applicationNumber ||
-        "",
-      32,
-    ).toUpperCase();
-    const applicationNumber = rawAppInput || `STU-${Date.now().toString().slice(-6)}`;
-
-    const fieldErrors: Record<string, string> = {};
-    const nameCheck = validateFullName(studentName);
-    if (!nameCheck.valid && nameCheck.error) fieldErrors["studentName"] = nameCheck.error;
-    const emailCheck = validateEmail(studentEmail);
-    if (!emailCheck.valid && emailCheck.error) fieldErrors["studentEmail"] = emailCheck.error;
-    const phoneCheck = validatePhone(studentPhone);
-    if (!phoneCheck.valid && phoneCheck.error) fieldErrors["studentPhone"] = phoneCheck.error;
-
-    let normalizedYear = dbProfile?.year || "";
-    let normalizedSemester = dbProfile?.semester || "";
-    if (year) {
-      const yearCheck = validateAcademicYear(year);
-      if (!yearCheck.valid && yearCheck.error) fieldErrors["year"] = yearCheck.error;
-      else normalizedYear = yearCheck.normalized;
-    }
-    if (semester) {
-      const semCheck = validateSemester(semester);
-      if (!semCheck.valid && semCheck.error) fieldErrors["semester"] = semCheck.error;
-      else normalizedSemester = semCheck.normalized;
-    }
-
-    const appCheck = validateApplicationNumber(applicationNumber);
-    if (!appCheck.valid && appCheck.error) fieldErrors["applicationNumber"] = appCheck.error;
-
-    const arrayBuffer = await fileObj.arrayBuffer();
-    const buffer = Buffer.from(arrayBuffer);
-    const durationSec = Number(formData.get("durationSec") || 0);
-    const rawAssignmentId = sanitizePlainText(formData.get("assignmentId"), 64) || undefined;
-    const matchedAssignment = getAssignmentById(rawAssignmentId);
-    if (!rawAssignmentId) {
-      return err("Choose one of the five assessment topics before submitting a video.", 400);
-    }
-    if (rawAssignmentId && !matchedAssignment) {
-      return err("The selected assessment topic is invalid.", 400);
-    }
-    if (formData.get("consent") !== "true") {
-      return err("Student consent is required before assessment video storage.", 400);
-    }
-
-    if (matchedAssignment) {
-      const existingAssessment = searchAndFilterSubmissions({ studentId: user.id }).find(
-        (submission) => submission.assignmentId === matchedAssignment.id,
-      );
-      if (existingAssessment) {
-        return err(
-          "A submission already exists for this assessment. Use the existing submission's retry or re-upload flow instead of creating a duplicate.",
-          409,
-        );
-      }
-    }
-
-    const maxDuration = matchedAssignment?.maxDurationSec ?? 600;
-    const minDuration = matchedAssignment?.minDurationSec ?? 1;
-    const validDuration =
-      Number.isFinite(durationSec) && durationSec >= minDuration && durationSec <= maxDuration;
-    if (matchedAssignment && !validDuration) {
-      return json(
-        {
-          success: false,
-          error: `Assessment videos must be between ${minDuration} and ${maxDuration} seconds.`,
-          fieldErrors: {
-            duration: `Assessment videos must be between ${minDuration} and ${maxDuration} seconds.`,
-          },
-        },
-        400,
-      );
-    }
-
-    const videoValidation = validateVideoSubmissionFile({
-      filename: fileObj.name || "recording.webm",
-      mimeType: fileObj.type || "video/webm",
-      fileSize: fileObj.size,
-      durationSec: Number.isFinite(durationSec) && durationSec > 0 ? durationSec : undefined,
-      minDurationSec: minDuration,
-      maxDurationSec: maxDuration,
-      headerBytes: buffer.subarray(0, 16),
-    });
-
-    const combinedErrors = { ...fieldErrors, ...videoValidation.errors };
-    if (Object.keys(combinedErrors).length > 0) {
-      const firstErr = Object.values(combinedErrors)[0] || "Submission validation failed.";
-      return json({ success: false, error: firstErr, fieldErrors: combinedErrors }, 400);
-    }
-
-    // Persist updated student phone / year / semester / applicationNumber on user profile if changed
-    if (
-      dbProfile &&
-      (phoneCheck.normalized !== dbProfile.phone ||
-        normalizedYear !== (dbProfile.year || "") ||
-        normalizedSemester !== (dbProfile.semester || "") ||
-        appCheck.normalized !== dbProfile.applicationNumber)
-    ) {
-      updateRegisteredUser(user.id, {
-        phone: phoneCheck.normalized,
-        ...(normalizedYear ? { year: normalizedYear } : {}),
-        ...(normalizedSemester ? { semester: normalizedSemester } : {}),
-        applicationNumber: appCheck.normalized,
-      });
-    }
-
-    const title =
-      sanitizePlainText(formData.get("title"), 160) ||
-      matchedAssignment?.title ||
-      fileObj.name.replace(/\.[^/.]+$/, "");
-    const description =
-      sanitizePlainText(formData.get("description"), 1000) ||
-      "Student video submission uploaded via TRUSTGRID Student Portal.";
-    const assignmentId = matchedAssignment?.id || rawAssignmentId;
-    const assignmentTitle =
-      sanitizePlainText(formData.get("assignmentTitle"), 160) || matchedAssignment?.title;
-    const submissionMethod =
-      formData.get("submissionMethod") === "recorded" ? "recorded" : "uploaded";
-    const thumbnailUrl = sanitizeThumbnailDataUrl(formData.get("thumbnailUrl"));
-    const visibility = "private";
-    const requestedLanguage =
-      sanitizePlainText(formData.get("language"), 16) || getDefaultTranscriptionLanguage();
-    const autoTranscribe = formData.get("autoTranscribe") !== "false";
-
-    const videoId = `vid-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
-    const submissionId = `sub-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
-    const ext = pathExt(fileObj.name) || (fileObj.type.includes("mp4") ? "mp4" : "webm");
-    const storageKey = `${videoId}.${ext}`;
-
-    await saveVideoFile(storageKey, buffer, fileObj.type || "video/webm");
-
-    let videoRecord: VideoRecord = {
-      id: videoId,
-      title,
-      description,
-      ownerId: user.id,
-      ...(user.organizationId ? { organizationId: user.organizationId } : {}),
-      author: {
-        ...user,
-        name: nameCheck.normalized,
-        email: emailCheck.normalized,
-        phone: phoneCheck.normalized,
-        ...(normalizedYear ? { year: normalizedYear } : {}),
-        ...(normalizedSemester ? { semester: normalizedSemester } : {}),
-        applicationNumber: appCheck.normalized,
-      },
-      originalFilename: fileObj.name || storageKey,
-      storageKey,
-      fileSize: fileObj.size,
-      mimeType: fileObj.type || "video/webm",
-      durationSec: durationSec > 0 ? Math.round(durationSec) : 30,
-      ...(thumbnailUrl ? { thumbnailUrl } : {}),
-      hue: Math.floor(Math.random() * 360),
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-      status: "Needs Review",
-      moderationStatus: "Pending",
-      submissionStatus: "Submitted",
-      visibility,
-      views: 0,
-      favorite: false,
-      shared: visibility !== "private",
-      isSample: false,
-      category: assignmentTitle || "Student Submission",
-      ...(assignmentId ? { assignmentId } : {}),
-      ...(assignmentTitle ? { assignmentTitle } : {}),
-      ...(assignmentId ? { submissionMethod } : {}),
-      ...(normalizedYear ? { year: normalizedYear } : {}),
-      ...(normalizedSemester ? { semester: normalizedSemester } : {}),
-      applicationNumber: appCheck.normalized,
-      studentPhone: phoneCheck.normalized,
-      cmsUrl: `/videos/${videoId}`,
-      cmsSyncStatus: "pending",
-      resubmissionCount: 0,
-      tags: assignmentId ? ["Assignment", assignmentId] : ["Submission"],
-      chapters: [],
-      transcript: [],
-      transcriptionStatus: autoTranscribe ? "Queued" : "Not Started",
-      transcriptionLanguage: requestedLanguage,
-      comments: [],
-    };
-
-    createVideo(videoRecord);
-    let submission = createSubmissionRecord({
-      submissionId,
-      video: videoRecord,
-      studentPhone: phoneCheck.normalized,
-      ...(normalizedYear ? { year: normalizedYear } : {}),
-      ...(normalizedSemester ? { semester: normalizedSemester } : {}),
-      applicationNumber: appCheck.normalized,
-      initialStatus: "Submitted",
-    });
-
-    writeAuditLog({
-      userId: user.id,
-      userName: nameCheck.normalized,
-      userEmail: emailCheck.normalized,
-      userRole: "student",
-      ipAddress,
-      action: "video.upload",
-      result: "success",
-      entityType: "Videos",
-      entityId: videoId,
-      details: `Uploaded "${title}" (${fileObj.size} bytes, ${videoRecord.mimeType})`,
-    });
-
-    writeAuditLog({
-      userId: user.id,
-      userName: nameCheck.normalized,
-      userEmail: emailCheck.normalized,
-      userRole: "student",
-      ipAddress,
-      action: "submission.created",
-      result: "success",
-      entityType: "Submissions",
-      entityId: submissionId,
-      details: `Submitted ${submissionId} for Application #${appCheck.normalized}`,
-    });
-
-    // Trigger WordPress CMS Integration & Link Generation
-    const cmsResult = await syncWordPressSubmission(videoRecord, { fileBuffer: buffer });
-    const appOrigin = getAppOrigin(request);
-    if (cmsResult.synced && cmsResult.cmsUrl && cmsResult.cmsMediaId) {
-      submission =
-        updateSubmissionCmsStatus(submissionId, {
-          cmsSyncStatus: "synced",
-          cmsUrl: cmsResult.cmsUrl,
-          cmsEntryId: cmsResult.cmsEntryId,
-          cmsMediaId: cmsResult.cmsMediaId,
-          cmsMediaUrl: cmsResult.cmsMediaUrl,
-          transitionToPendingReview: true,
-        }) || submission;
-      videoRecord = getVideoById(videoId) || videoRecord;
-
-      writeAuditLog({
-        userId: user.id,
-        userName: nameCheck.normalized,
-        userEmail: emailCheck.normalized,
-        userRole: "student",
-        ipAddress,
-        action: "cms.sync_success",
-        result: "success",
-        entityType: "CMS",
-        entityId: submissionId,
-        details: `Created WordPress CMS record ${cmsResult.cmsEntryId}: ${cmsResult.cmsUrl}`,
-      });
-    } else {
-      const isUnconfigured = (cmsResult.reason || "").includes("not configured");
-      const missingMedia = cmsResult.synced && !cmsResult.cmsMediaId;
-      const cmsFailureReason = missingMedia
-        ? "CMS metadata was created, but the CMS did not return a video media ID. Assessment completion requires a video asset in the CMS."
-        : cmsResult.reason;
-      submission =
-        updateSubmissionCmsStatus(submissionId, {
-          cmsSyncStatus: isUnconfigured && !missingMedia ? "not_configured" : "failed",
-          cmsSyncError: cmsFailureReason,
-          ...(cmsResult.cmsUrl ? { cmsUrl: cmsResult.cmsUrl } : {}),
-          ...(cmsResult.cmsEntryId ? { cmsEntryId: cmsResult.cmsEntryId } : {}),
-          transitionToPendingReview: true,
-        }) || submission;
-      videoRecord = getVideoById(videoId) || videoRecord;
-
-      writeAuditLog({
-        userId: user.id,
-        userName: nameCheck.normalized,
-        userEmail: emailCheck.normalized,
-        userRole: "student",
-        ipAddress,
-        action: "cms.sync_failed",
-        result: "failure",
-        entityType: "CMS",
-        entityId: submissionId,
-        details: cmsResult.reason || "WordPress CMS synchronization failed.",
-      });
-    }
-
-    // Sync video + submission + links to Google Sheets
-    const sheetsResult = await syncVideoToGoogleSheets(
-      "upload",
-      buildSheetVideoPayload(videoRecord, appOrigin),
-    );
-
-    if (autoTranscribe) {
-      enqueueTranscriptionJob(videoId, { language: requestedLanguage });
-    }
-
-    // Trigger automatic Reviewer & Super Admin alerts
-    await notifyOnSubmissionCreated(submission, appOrigin);
-    if (cmsResult.synced && cmsResult.cmsUrl) {
-      await notifyOnCmsLinkGenerated(submission, appOrigin);
-      if (cmsResult.cmsMediaId) {
-        await maybeSendAssessmentThankYou(
-          {
-            id: submission.studentId,
-            name: submission.studentName,
-            email: submission.studentEmail,
-          },
-          appOrigin,
-        );
-      }
-    }
-
-    const playbackToken = generateSignedPlaybackToken(videoId);
-    const playbackUrl = `/api/videos/${videoId}/playback?token=${playbackToken}`;
-
-    return json(
-      {
-        success: true,
-        submission: sanitizeSubmissionForStudent({ ...submission, playbackUrl }),
-        video: videoRecord,
-        playbackUrl,
-        cmsSynced: Boolean(cmsResult.synced && cmsResult.cmsMediaId),
-        cmsUrl: submission.cmsUrl,
-        sheetsSynced: sheetsResult.synced,
-        message:
-          cmsResult.synced && cmsResult.cmsMediaId
-            ? "Video uploaded to the CMS and submitted successfully."
-            : "Video was saved, but CMS media synchronization failed. Retry the upload before treating this assessment as complete.",
-      },
-      201,
-    );
-  }
-
-  const studentSubMatch = pathname.match(/^\/api\/student\/submissions\/([^/]+)(\/(reupload))?$/);
-  if (studentSubMatch && studentSubMatch[1]) {
-    const submissionId = studentSubMatch[1];
-    const subAction = studentSubMatch[3];
-    const user = requireStudentPortalUser(request);
-    const existing = getSubmissionById(submissionId);
-    if (!existing) return err("Submission not found.", 404);
-    if (existing.studentId !== user.id) {
-      return err("Forbidden: You can only view or manage your own submissions.", 403);
-    }
-
-    if (!subAction && method === "GET") {
-      return json({ submission: sanitizeSubmissionForStudent(existing) });
-    }
-
-    if (subAction === "reupload" && method === "POST") {
-      let formData: FormData;
-      try {
-        formData = await request.formData();
-      } catch {
-        return err("Invalid multipart/form-data payload.", 400);
-      }
-
-      const file = formData.get("file");
-      if (!file || typeof file === "string") {
-        return err("Please select or record a replacement video file.", 400);
-      }
-      const fileObj = file as File;
-      const arrayBuffer = await fileObj.arrayBuffer();
-      const buffer = Buffer.from(arrayBuffer);
-      const durationSec = Number(formData.get("durationSec") || 0);
-      const matchedAssignment = getAssignmentById(existing.assignmentId);
-      const submissionMethod =
-        formData.get("submissionMethod") === "recorded" ? "recorded" : "uploaded";
-      const thumbnailUrl = sanitizeThumbnailDataUrl(formData.get("thumbnailUrl"));
-      if (matchedAssignment && formData.get("consent") !== "true") {
-        return err("Student consent is required before replacement video storage.", 400);
-      }
-      if (
-        matchedAssignment &&
-        (!Number.isFinite(durationSec) ||
-          durationSec < matchedAssignment.minDurationSec ||
-          durationSec > matchedAssignment.maxDurationSec)
-      ) {
-        return err(
-          `Assessment videos must be between ${matchedAssignment.minDurationSec} and ${matchedAssignment.maxDurationSec} seconds.`,
-          400,
-        );
-      }
-
-      const videoValidation = validateVideoSubmissionFile({
-        filename: fileObj.name || "reupload.webm",
-        mimeType: fileObj.type || "video/webm",
-        fileSize: fileObj.size,
-        durationSec: Number.isFinite(durationSec) && durationSec > 0 ? durationSec : undefined,
-        minDurationSec: matchedAssignment?.minDurationSec ?? 1,
-        maxDurationSec: matchedAssignment?.maxDurationSec ?? 600,
-        headerBytes: buffer.subarray(0, 16),
-      });
-      if (!videoValidation.valid) {
-        const firstErr = Object.values(videoValidation.errors)[0] || "Video validation failed.";
-        return json({ success: false, error: firstErr, fieldErrors: videoValidation.errors }, 400);
-      }
-
-      const newVideoId = `vid-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
-      const ext = pathExt(fileObj.name) || (fileObj.type.includes("mp4") ? "mp4" : "webm");
-      const storageKey = `${newVideoId}.${ext}`;
-      await saveVideoFile(storageKey, buffer, fileObj.type || "video/webm");
-
-      const newVideo: VideoRecord = {
-        id: newVideoId,
-        title: sanitizePlainText(formData.get("title"), 160) || existing.title,
-        description: sanitizePlainText(formData.get("description"), 1000) || existing.description,
-        ownerId: user.id,
-        author: {
-          ...user,
-          name: existing.studentName,
-          email: existing.studentEmail,
-          phone: existing.studentPhone,
-          applicationNumber: existing.applicationNumber,
-        },
-        originalFilename: fileObj.name || storageKey,
-        storageKey,
-        fileSize: fileObj.size,
-        mimeType: fileObj.type || "video/webm",
-        durationSec: durationSec > 0 ? Math.round(durationSec) : 30,
-        ...(thumbnailUrl ? { thumbnailUrl } : {}),
-        hue: Math.floor(Math.random() * 360),
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
-        status: "Needs Review",
-        moderationStatus: "In Review",
-        submissionStatus: "In Review",
-        visibility: "private",
-        views: 0,
-        favorite: false,
-        shared: false,
-        isSample: false,
-        category: existing.assignmentTitle || "Student Re-upload",
-        ...(existing.assignmentId ? { assignmentId: existing.assignmentId } : {}),
-        ...(existing.assignmentTitle ? { assignmentTitle: existing.assignmentTitle } : {}),
-        ...(existing.assignmentId ? { submissionMethod } : {}),
-        applicationNumber: existing.applicationNumber,
-        studentPhone: existing.studentPhone,
-        cmsUrl: `/videos/${newVideoId}`,
-        cmsSyncStatus: "pending",
-        resubmissionCount: existing.resubmissionCount + 1,
-        tags: ["Resubmission"],
-        chapters: [],
-        transcript: [],
-        transcriptionStatus: "Queued",
-        transcriptionLanguage: getDefaultTranscriptionLanguage(),
-        comments: [],
-      };
-
-      createVideo(newVideo);
-      let updated = resubmitSubmissionVideo(existing.submissionId, newVideo) || existing;
-
-      const cmsResult = await syncWordPressSubmission(newVideo, { fileBuffer: buffer });
-      if (cmsResult.synced && cmsResult.cmsUrl && cmsResult.cmsMediaId) {
-        updated =
-          updateSubmissionCmsStatus(existing.submissionId, {
-            cmsSyncStatus: "synced",
-            cmsUrl: cmsResult.cmsUrl,
-            cmsEntryId: cmsResult.cmsEntryId,
-            cmsMediaId: cmsResult.cmsMediaId,
-            cmsMediaUrl: cmsResult.cmsMediaUrl,
-          }) || updated;
-      } else {
-        const missingMedia = cmsResult.synced && !cmsResult.cmsMediaId;
-        updated =
-          updateSubmissionCmsStatus(existing.submissionId, {
-            cmsSyncStatus:
-              (cmsResult.reason || "").includes("not configured") && !missingMedia
-                ? "not_configured"
-                : "failed",
-            cmsSyncError: missingMedia
-              ? "CMS metadata was created, but the CMS did not return a video media ID."
-              : cmsResult.reason,
-            ...(cmsResult.cmsUrl ? { cmsUrl: cmsResult.cmsUrl } : {}),
-            ...(cmsResult.cmsEntryId ? { cmsEntryId: cmsResult.cmsEntryId } : {}),
-          }) || updated;
-      }
-
-      const appOrigin = getAppOrigin(request);
-      const updatedVideoRecord = getVideoById(newVideoId) || newVideo;
-      await syncVideoToGoogleSheets(
-        "upload",
-        buildSheetVideoPayload(updatedVideoRecord, appOrigin),
-      );
-      enqueueTranscriptionJob(newVideoId, { language: getDefaultTranscriptionLanguage() });
-
-      await notifyOnSubmissionCreated(updated, appOrigin);
-      if (cmsResult.synced && cmsResult.cmsMediaId) {
-        await maybeSendAssessmentThankYou(
-          { id: updated.studentId, name: updated.studentName, email: updated.studentEmail },
-          appOrigin,
-        );
-      }
-
-      writeAuditLog({
-        userId: user.id,
-        userName: existing.studentName,
-        userEmail: existing.studentEmail,
-        userRole: "student",
-        ipAddress,
-        action: "submission.resubmitted",
-        result: "success",
-        entityType: "Submissions",
-        entityId: existing.submissionId,
-        details: `Student submitted re-upload #${updated.resubmissionCount} (new video ${newVideoId})`,
-      });
-
-      return json({
-        success: true,
-        submission: sanitizeSubmissionForStudent(updated),
-        message:
-          cmsResult.synced && cmsResult.cmsMediaId
-            ? "Replacement video uploaded to the CMS and moved back into review."
-            : "Replacement video was saved, but CMS video synchronization failed.",
-      });
-    }
   }
 
   if (pathname === "/api/student/notifications" && method === "GET") {
@@ -1494,8 +861,8 @@ export async function handlePortalApiRequest(
       const updated = markAllNotificationsReadForUser(user);
       return json({ success: true, updated });
     }
-    const ok = markNotificationReadForUser(studentNotifRead[1], user.id);
-    return json({ success: ok });
+    const ok = markNotificationReadForUser(studentNotifRead[1], user);
+    return ok ? json({ success: true }) : err("Notification not found.", 404);
   }
 
   if (pathname === "/api/student/notifications/read-all" && method === "POST") {
@@ -1508,22 +875,52 @@ export async function handlePortalApiRequest(
   // 4. SUPER ADMIN & REVIEWER INDEPENDENT PORTAL AUTH (/api/admin/auth/*)
   // =========================================================================
   if (pathname === "/api/admin/auth/login" && method === "POST") {
-    const rl = checkRateLimit(request, "admin_login", 20, 60_000);
-    if (!rl.allowed) {
-      return err("Too many Admin Portal sign-in attempts. Please wait a minute.", 429);
-    }
-
-    const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
-    if (!body) return err("Invalid request payload.", 400);
-
-    const emailRes = validateEmail(String(body["email"] || ""));
-    const password = typeof body["password"] === "string" ? body["password"] : "";
+    const body = await readJsonObject(request);
+    const emailRes = validateEmail(text(body["email"]));
+    const password = text(body["password"]);
     if (!emailRes.valid || !password) {
       return err(emailRes.error || "Email address and password are required.", 400);
     }
+    const limited = await limitSignIn(request, "admin_login", emailRes.normalized);
+    if (limited) return limited;
+
+    if (isCentralAuthEnabled()) {
+      try {
+        const session = await signInCentralAdmin(
+          emailRes.normalized,
+          password,
+          text(body["mfaCode"]),
+          request,
+        );
+        if (session.step) return centralStepResponse(session);
+        const profile = toCentralAdminProfile(session.identity);
+        const headers = new Headers({
+          "Content-Type": "application/json",
+          "Cache-Control": "no-store",
+        });
+        for (const cookie of session.cookieHeaders) headers.append("Set-Cookie", cookie);
+        headers.append("Set-Cookie", createCsrfCookieHeader(createCsrfToken(), request));
+        return new Response(
+          JSON.stringify({
+            success: true,
+            user: { ...profile, portalRole: session.identity.role },
+            message: "Signed in to Super Admin Portal.",
+          }),
+          { status: 200, headers },
+        );
+      } catch (error) {
+        if (error instanceof CentralAuthError) {
+          return err(error.message, error.status, {
+            fieldErrors: error.code === "mfa_not_enrolled" ? { mfaSetup: error.message } : {},
+          });
+        }
+        throw error;
+      }
+    }
 
     const existing = findUserByEmail(emailRes.normalized);
-    if (!existing || !verifyPassword(password, existing.passwordHash)) {
+    const passwordMatches = verifyUserPassword(password, existing);
+    if (!existing || !passwordMatches) {
       writeAuditLog({
         userId: existing?.id || "anonymous",
         userName: existing?.name || "Unknown",
@@ -1595,11 +992,11 @@ export async function handlePortalApiRequest(
   }
 
   if (pathname === "/api/admin/auth/demo" && method === "POST") {
-    if (process.env["NODE_ENV"] === "production") {
+    if (process.env["NODE_ENV"] === "production" || isCentralAuthEnabled()) {
       return err("Demo authentication is disabled in production.", 404);
     }
-    const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
-    const requested = body?.["role"] === "reviewer" ? "reviewer" : "super_admin";
+    const body = await readJsonObject(request);
+    const requested = body["role"] === "reviewer" ? "reviewer" : "super_admin";
     const allUsers = listRegisteredUsers();
     const preferredEmail =
       requested === "super_admin"
@@ -1631,6 +1028,62 @@ export async function handlePortalApiRequest(
     );
   }
 
+  if (pathname === "/api/admin/auth/mfa/enroll" && method === "POST") {
+    if (!isCentralAuthEnabled()) return err("Central Super Admin MFA is not enabled.", 404);
+    const body = await readJsonObject(request);
+    const email = validateEmail(text(body["email"]));
+    const password = text(body["password"]);
+    if (!email.valid || !password) {
+      return err(email.error || "Email address and password are required.", 400);
+    }
+    const limited = await limitSignIn(request, "admin_mfa_enroll", email.normalized);
+    if (limited) return limited;
+    try {
+      const enrollment = await beginCentralAdminMfaEnrollment(email.normalized, password, request);
+      const headers = new Headers();
+      for (const cookie of enrollment.cookieHeaders) headers.append("Set-Cookie", cookie);
+      return json(
+        { success: true, factorId: enrollment.factorId, qrCode: enrollment.qrCode },
+        200,
+        headers,
+      );
+    } catch (error) {
+      if (error instanceof CentralAuthError) return err(error.message, error.status);
+      throw error;
+    }
+  }
+
+  if (pathname === "/api/admin/auth/mfa/enroll/verify" && method === "POST") {
+    if (!isCentralAuthEnabled()) return err("Central Super Admin MFA is not enabled.", 404);
+    const body = await readJsonObject(request);
+    const factorId = text(body["factorId"]);
+    const code = text(body["code"]);
+    if (!factorId || !/^\d{6}$/.test(code)) {
+      return err("Enter the six-digit authenticator code.", 400);
+    }
+    try {
+      const enrollment = await completeCentralAdminMfaEnrollment(request, factorId, code);
+      const profile = toCentralAdminProfile(enrollment.identity);
+      const headers = new Headers({
+        "Content-Type": "application/json",
+        "Cache-Control": "no-store",
+      });
+      for (const cookie of enrollment.cookieHeaders) headers.append("Set-Cookie", cookie);
+      headers.append("Set-Cookie", createCsrfCookieHeader(createCsrfToken(), request));
+      return new Response(
+        JSON.stringify({
+          success: true,
+          user: { ...profile, portalRole: "super_admin" },
+          message: "Super Admin MFA is enabled.",
+        }),
+        { status: 200, headers },
+      );
+    } catch (error) {
+      if (error instanceof CentralAuthError) return err(error.message, error.status);
+      throw error;
+    }
+  }
+
   if (pathname === "/api/admin/auth/logout" && method === "POST") {
     const profile = getAdminSessionProfile(request);
     if (profile) {
@@ -1647,9 +1100,39 @@ export async function handlePortalApiRequest(
         details: "Signed out of Super Admin Portal.",
       });
     }
-    return json({ success: true, message: "Signed out of Super Admin Portal." }, 200, {
-      "Set-Cookie": clearAdminSessionCookieHeader(request),
-    });
+    const headers = new Headers();
+    headers.append("Set-Cookie", clearAdminSessionCookieHeader(request));
+    if (isCentralAuthEnabled()) {
+      try {
+        for (const cookie of await logoutCentralCandidate(request)) {
+          headers.append("Set-Cookie", cookie);
+        }
+      } catch (error) {
+        for (const cookie of clearCentralAuthCookieHeaders(request)) {
+          headers.append("Set-Cookie", cookie);
+        }
+        if (error instanceof CentralAuthError) {
+          return json(
+            {
+              success: false,
+              message:
+                "You have been signed out on this device, but remote session revocation could not be confirmed.",
+            },
+            error.status,
+            headers,
+          );
+        }
+        throw error;
+      }
+    } else {
+      for (const cookie of clearCentralAuthCookieHeaders(request)) {
+        headers.append("Set-Cookie", cookie);
+      }
+    }
+    for (const cookie of clearCentralAdminMfaCookieHeaders(request)) {
+      headers.append("Set-Cookie", cookie);
+    }
+    return json({ success: true, message: "Signed out of Super Admin Portal." }, 200, headers);
   }
 
   if (pathname === "/api/admin/auth/me" && method === "GET") {
@@ -1664,49 +1147,158 @@ export async function handlePortalApiRequest(
     );
   }
 
+  if (pathname === "/api/admin/central-auth/candidates" && method === "GET") {
+    if (!isCentralAuthEnabled()) return err("Central candidate management is not enabled.", 404);
+    const admin = getCentralAdminIdentity(request);
+    if (!admin || admin.role !== "super_admin") {
+      return err("Super Admin MFA is required for candidate management.", 403);
+    }
+    const page = Number(url.searchParams.get("page") || "1");
+    const pageSize = Number(url.searchParams.get("pageSize") || "25");
+    if (
+      !Number.isInteger(page) ||
+      page < 1 ||
+      !Number.isInteger(pageSize) ||
+      pageSize < 1 ||
+      pageSize > 100
+    ) {
+      return err("Candidate page settings are not valid.", 400);
+    }
+    const dashboard = await getCentralCandidateDashboard({
+      page,
+      pageSize,
+      search: url.searchParams.get("search") || "",
+    });
+    return json({
+      ...dashboard,
+      page,
+      pageSize,
+      otherApplications: {
+        online_application: "Not Integrated",
+        online_testing: "Not Integrated",
+        hackathon_submission: "Not Integrated",
+      },
+    });
+  }
+
+  if (pathname === "/api/admin/central-auth/provision" && method === "POST") {
+    if (!isCentralAuthEnabled()) return err("Central candidate management is not enabled.", 404);
+    const admin = getCentralAdminIdentity(request);
+    if (!admin || admin.role !== "super_admin") {
+      return err("Super Admin MFA is required for candidate provisioning.", 403);
+    }
+    const body = await readJsonObject(request);
+    const candidateIds = body["candidateIds"];
+    if (
+      !Array.isArray(candidateIds) ||
+      !candidateIds.every((candidateId): candidateId is string => typeof candidateId === "string")
+    ) {
+      return err("Select approved candidate IDs to continue.", 400);
+    }
+    const validCandidateIds: string[] = candidateIds;
+    const dryRun = typeof body["dryRun"] === "boolean" ? body["dryRun"] : true;
+    const batchSize =
+      typeof body["batchSize"] === "number" && Number.isInteger(body["batchSize"])
+        ? body["batchSize"]
+        : undefined;
+    try {
+      const report = await provisionCandidates({
+        candidateIds: validCandidateIds,
+        dryRun,
+        ...(batchSize !== undefined ? { batchSize } : {}),
+        actorAuthUserId: admin.authUserId,
+      });
+      await writeCentralAuditLog({
+        actor_auth_user_id: admin.authUserId,
+        action: dryRun ? "candidate.provision_dry_run" : "candidate.provision",
+        result: report.counts.failed > 0 || report.counts.needsReview > 0 ? "failure" : "success",
+        entity_type: "candidate",
+        entity_id: String(validCandidateIds.length),
+        ...(report.counts.failed > 0 || report.counts.needsReview > 0
+          ? { error_code: "partial_provisioning_result" }
+          : {}),
+      });
+      return json({ success: true, dryRun, ...report });
+    } catch (error) {
+      if (error instanceof CentralAuthError) return err(error.message, error.status);
+      throw error;
+    }
+  }
+
+  const videoAccessMatch = pathname.match(
+    /^\/api\/admin\/central-auth\/candidates\/([^/]+)\/video-access$/,
+  );
+  if (videoAccessMatch && method === "POST") {
+    if (!isCentralAuthEnabled()) return err("Central candidate management is not enabled.", 404);
+    const admin = getCentralAdminIdentity(request);
+    if (!admin || admin.role !== "super_admin") {
+      return err("Super Admin MFA is required to change candidate access.", 403);
+    }
+    const statusBody = (await readJsonObject(request))["status"];
+    if (
+      statusBody !== "approved" &&
+      statusBody !== "active" &&
+      statusBody !== "suspended" &&
+      statusBody !== "revoked"
+    ) {
+      return err("Choose a valid Loom access state.", 400);
+    }
+    const candidateId = decodeURIComponent(videoAccessMatch[1] || "");
+    try {
+      await updateCandidateVideoAccess(candidateId, statusBody, admin.authUserId);
+      await writeCentralAuditLog({
+        actor_auth_user_id: admin.authUserId,
+        action: `candidate.video_access.${statusBody}`,
+        result: "success",
+        entity_type: "candidate",
+        entity_id: candidateId,
+      });
+      return json({ success: true, candidateId, status: statusBody });
+    } catch (error) {
+      if (error instanceof CentralAuthError) return err(error.message, error.status);
+      throw error;
+    }
+  }
+
   // =========================================================================
   // 5. SUPER ADMIN & REVIEWER PORTAL APIS (/api/admin/*)
   // =========================================================================
   if (pathname === "/api/admin/dashboard" && method === "GET") {
     requireAdminPortalUser(request, ["super_admin", "reviewer"]);
     const dashboard = computeAdminDashboardStats();
-    const recentSubmissions = searchAndFilterSubmissions().slice(0, 10);
-    const reviewers = listRegisteredUsers()
-      .filter((u) => {
-        const r = getEffectivePortalRole(u);
-        return r === "super_admin" || r === "reviewer";
-      })
-      .map((u) => ({ id: u.id, name: u.name, email: u.email, role: getEffectivePortalRole(u) }));
-    return json({ ...dashboard, recentSubmissions, reviewers });
+    return json({
+      ...dashboard,
+      recentSubmissions: searchAndFilterSubmissions().slice(0, 10).map(toQueueRow),
+    });
+  }
+
+  if (pathname === "/api/admin/reviewers" && method === "GET") {
+    requireAdminPortalUser(request, ["super_admin", "reviewer"]);
+    return json({ reviewers: listReviewers() });
   }
 
   if (pathname === "/api/admin/submissions" && method === "GET") {
     requireAdminPortalUser(request, ["super_admin", "reviewer"]);
-    const minDurStr = url.searchParams.get("minDurationSec");
-    const maxDurStr = url.searchParams.get("maxDurationSec");
-    const minResubStr = url.searchParams.get("minResubmissions");
-
     const submissions = searchAndFilterSubmissions({
       search: url.searchParams.get("search") || undefined,
       status: url.searchParams.get("status") || undefined,
       reviewerId: url.searchParams.get("reviewerId") || undefined,
-      dateFrom: url.searchParams.get("dateFrom") || undefined,
-      dateTo: url.searchParams.get("dateTo") || undefined,
-      submissionDate: url.searchParams.get("submissionDate") || undefined,
-      uploadDate: url.searchParams.get("uploadDate") || undefined,
-      minDurationSec: minDurStr ? Number(minDurStr) : undefined,
-      maxDurationSec: maxDurStr ? Number(maxDurStr) : undefined,
-      minResubmissions: minResubStr ? Number(minResubStr) : undefined,
+      dateFrom: readDateParam(url, "dateFrom"),
+      dateTo: readDateParam(url, "dateTo"),
+      submissionDate: readDateParam(url, "submissionDate"),
+      minDurationSec: readNumberParam(url, "minDurationSec"),
+      maxDurationSec: readNumberParam(url, "maxDurationSec"),
+      minResubmissions: readNumberParam(url, "minResubmissions"),
     });
 
-    return json({ submissions, total: submissions.length });
+    return json({ submissions: submissions.map(toQueueRow), total: submissions.length });
   }
 
   const adminSubDetailMatch = pathname.match(
     /^\/api\/admin\/submissions\/([^/]+)(\/(review|cms-sync))?$/,
   );
   if (adminSubDetailMatch && adminSubDetailMatch[1]) {
-    const submissionId = adminSubDetailMatch[1];
+    const submissionId = decodeURIComponent(adminSubDetailMatch[1]);
     const subAction = adminSubDetailMatch[3];
     const actor = requireAdminPortalUser(request, ["super_admin", "reviewer"]);
 
@@ -1727,8 +1319,7 @@ export async function handlePortalApiRequest(
     }
 
     if (subAction === "review" && method === "POST") {
-      const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
-      if (!body) return err("Invalid request payload.", 400);
+      const body = await readJsonObject(request);
 
       const allowedActions = new Set([
         "start_review",
@@ -1766,12 +1357,8 @@ export async function handlePortalApiRequest(
       }
 
       const updated = result.submission;
-
-      // Sync updated status to WordPress CMS if entry exists
-      const linkedVideo = getVideoById(updated.videoId);
-      if (linkedVideo?.cmsEntryId) {
-        await syncWordPressSubmission(linkedVideo);
-      }
+      // Two reviewers deciding at once: the second save is rejected before anyone is notified.
+      await commitChanges();
 
       // Write audit logs
       const actorRole = getEffectivePortalRole(actor);
@@ -1808,7 +1395,7 @@ export async function handlePortalApiRequest(
           result: "success",
           entityType: "Submissions",
           entityId: updated.submissionId,
-          details: `Status changed from ${previous.reviewStatus} to ${updated.reviewStatus}`,
+          details: `Status changed from ${statusLabel(previous.reviewStatus)} to ${statusLabel(updated.reviewStatus)}`,
         });
       }
 
@@ -1827,8 +1414,16 @@ export async function handlePortalApiRequest(
         });
       }
 
-      // Notify student on terminal/actionable review decisions
-      await notifyOnReviewCompleted(updated, getAppOrigin(request));
+      const appOrigin = getAppOrigin(request);
+      const decided = previous?.reviewStatus !== updated.reviewStatus;
+      runInBackground("review follow-up", async () => {
+        if (decided) await notifyOnReviewCompleted(updated, appOrigin);
+        const linkedVideo = getVideoById(updated.videoId);
+        if (linkedVideo?.cmsEntryId) {
+          const page = await syncWordPressSubmission(linkedVideo);
+          if (!page.synced) console.warn(`[cms] Review status not published: ${page.reason}`);
+        }
+      });
 
       return json({ success: true, submission: updated });
     }
@@ -1839,69 +1434,27 @@ export async function handlePortalApiRequest(
       const video = getVideoById(sub.videoId);
       if (!video) return err("Linked video record not found.", 404);
 
-      const fileBuffer =
-        !video.cmsMediaId && videoFileExists(video.storageKey)
-          ? await readFile(getVideoStoragePath(video.storageKey))
-          : undefined;
-      const cmsRes = await syncWordPressSubmission(video, fileBuffer ? { fileBuffer } : undefined);
-      if (cmsRes.synced && cmsRes.cmsUrl) {
-        const updated = updateSubmissionCmsStatus(sub.submissionId, {
-          cmsSyncStatus: "synced",
-          cmsUrl: cmsRes.cmsUrl,
-          cmsEntryId: cmsRes.cmsEntryId,
-          cmsMediaId: cmsRes.cmsMediaId,
-          cmsMediaUrl: cmsRes.cmsMediaUrl,
-        });
-        const updatedVideo = getVideoById(video.id);
-        if (updatedVideo) {
-          await syncVideoToGoogleSheets(
-            "update",
-            buildSheetVideoPayload(updatedVideo, getAppOrigin(request)),
-          );
-        }
-        if (updated) {
-          const appOrigin = getAppOrigin(request);
-          await notifyOnCmsLinkGenerated(updated, appOrigin);
-          await maybeSendAssessmentThankYou(
-            { id: updated.studentId, name: updated.studentName, email: updated.studentEmail },
-            appOrigin,
-          );
-        }
-        writeAuditLog({
-          userId: actor.id,
-          userName: actor.name,
-          userEmail: actor.email,
-          userRole: getEffectivePortalRole(actor),
-          ipAddress,
-          action: "cms.sync_success",
-          result: "success",
-          entityType: "CMS",
-          entityId: sub.submissionId,
-          details: `Manual CMS sync succeeded: ${cmsRes.cmsUrl}`,
-        });
-        return json({ success: true, submission: updated, cmsUrl: cmsRes.cmsUrl });
-      }
-
-      const failed = updateSubmissionCmsStatus(sub.submissionId, {
-        cmsSyncStatus: "failed",
-        cmsSyncError: cmsRes.reason,
-      });
-      writeAuditLog({
-        userId: actor.id,
-        userName: actor.name,
-        userEmail: actor.email,
-        userRole: getEffectivePortalRole(actor),
-        ipAddress,
-        action: "cms.sync_failed",
-        result: "failure",
-        entityType: "CMS",
-        entityId: sub.submissionId,
-        details: cmsRes.reason || "CMS sync failed.",
-      });
-      return json(
-        { success: false, error: cmsRes.reason || "CMS sync failed.", submission: failed },
-        502,
+      const hasFile = await videoFileExists(video.storageKey);
+      const outcome = await publishSubmission(
+        sub,
+        video,
+        { ...actor, role: getEffectivePortalRole(actor), ipAddress },
+        hasFile ? () => readVideoFile(video.storageKey) : undefined,
       );
+      if (!outcome.published) {
+        return err(outcome.submission.cmsSyncError || "CMS sync failed.", 502, {
+          submission: outcome.submission,
+        });
+      }
+      announceSubmission(outcome.submission, getAppOrigin(request), {
+        isNew: false,
+        published: true,
+      });
+      return json({
+        success: true,
+        submission: outcome.submission,
+        cmsUrl: outcome.submission.cmsUrl,
+      });
     }
   }
 
@@ -1912,7 +1465,7 @@ export async function handlePortalApiRequest(
 
   if (pathname === "/api/admin/reports/daily" && method === "GET") {
     requireAdminPortalUser(request, ["super_admin", "reviewer"]);
-    const reportDate = url.searchParams.get("date") || undefined;
+    const reportDate = readDateParam(url, "date");
     const liveMetrics = buildDailyStatusMetrics(reportDate);
     return json({
       liveSnapshot: liveMetrics,
@@ -1922,15 +1475,28 @@ export async function handlePortalApiRequest(
 
   if (pathname === "/api/admin/reports/daily/send" && method === "POST") {
     const actor = requireAdminPortalUser(request, ["super_admin", "reviewer"]);
-    const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
-    const recipientsOverride = Array.isArray(body["recipients"])
-      ? (body["recipients"] as unknown[])
-          .map((r) => String(r).trim().toLowerCase())
-          .filter((r) => validateEmail(r).valid)
-      : undefined;
+    const limit = checkRateLimit(request, "daily_report", 10, 60 * 60_000);
+    if (!limit.allowed) {
+      return tooManyRequests(
+        "Too many reports were sent in the last hour. Please try again later.",
+        limit.retryAfterSec,
+      );
+    }
+    const body = await readJsonObject(request);
+    const requested = Array.isArray(body["recipients"]) ? body["recipients"].map(String) : [];
+    if (requested.length > 10) return err("Send the report to at most 10 recipients.", 400);
+    const invalid = requested.filter((email) => !validateEmail(email).valid);
+    if (invalid.length > 0) {
+      return err(`These email addresses are not valid: ${invalid.join(", ").slice(0, 200)}`, 400);
+    }
+    const recipientsOverride = requested.map((email) => validateEmail(email).normalized);
+    const reportDate = text(body["reportDate"]) || undefined;
+    if (reportDate && !isCalendarDate(reportDate)) {
+      return err("The report date must use the format YYYY-MM-DD.", 400);
+    }
 
     const report = await generateDailyStatusReport({
-      reportDate: typeof body["reportDate"] === "string" ? body["reportDate"] : undefined,
+      reportDate,
       triggeredBy: "manual",
       sendEmail: body["sendEmail"] !== false,
       recipientsOverride,
@@ -1954,7 +1520,7 @@ export async function handlePortalApiRequest(
 
   if (pathname === "/api/admin/reports/daily/pdf" && method === "GET") {
     requireAdminPortalUser(request, ["super_admin", "reviewer"]);
-    const reportDate = url.searchParams.get("date") || new Date().toISOString().slice(0, 10);
+    const reportDate = readDateParam(url, "date") ?? new Date().toISOString().slice(0, 10);
     const live = buildDailyStatusMetrics(reportDate);
     const report = listDailyReports().find((r) => r.reportDate === reportDate) || {
       id: `rpt-${reportDate}-live`,
@@ -2021,7 +1587,10 @@ export async function handlePortalApiRequest(
 
   if (pathname === "/api/admin/cms/sheets-query" && method === "GET") {
     requireAdminPortalUser(request, ["super_admin"]);
-    const tab = sanitizePlainText(url.searchParams.get("tab") || "Submissions", 40);
+    const tab = url.searchParams.get("tab") || "Submissions";
+    if (!Object.hasOwn(SHEET_SCHEMA, tab) && !["AssessmentTopics", "DailyReports"].includes(tab)) {
+      return err("Unknown worksheet.", 400);
+    }
     const result = await querySheetsViaAppsScript(tab);
     return json({ tab, ...result });
   }
@@ -2029,9 +1598,14 @@ export async function handlePortalApiRequest(
   if (pathname === "/api/admin/cms/sync-student-pages" && method === "POST") {
     const actor = requireAdminPortalUser(request, ["super_admin"]);
     const origin = getAppOrigin(request);
-    const studentUsers = listRegisteredUsers().filter(
-      (u) => getEffectivePortalRole(u) === "student",
-    );
+    const students = listRegisteredUsers()
+      .filter((u) => getEffectivePortalRole(u) === "student")
+      .sort((a, b) => (a.id < b.id ? -1 : 1));
+    // Each student takes several WordPress calls, so a request does what it can in this time and
+    // returns where the next one should continue.
+    const after = url.searchParams.get("after") ?? "";
+    const deadline = Date.now() + STUDENT_PAGE_BATCH_MS;
+    let next: string | null = null;
     const results: Array<{
       studentId: string;
       name: string;
@@ -2043,7 +1617,11 @@ export async function handlePortalApiRequest(
       error?: string;
     }> = [];
 
-    for (const student of studentUsers) {
+    for (const student of students.filter((u) => u.id > after)) {
+      if (results.length > 0 && Date.now() > deadline) {
+        next = results.at(-1)!.studentId;
+        break;
+      }
       const pageRes = await ensureStudentWordPressPage(student, origin);
       const studentVideos = searchAndFilterSubmissions({ studentId: student.id })
         .map((sub) => getVideoById(sub.videoId))
@@ -2057,31 +1635,36 @@ export async function handlePortalApiRequest(
 
       for (const vid of studentVideos) {
         const buffer =
-          !vid.cmsMediaId && videoFileExists(vid.storageKey)
-            ? await readFile(getVideoStoragePath(vid.storageKey))
+          !vid.cmsMediaId && (await videoFileExists(vid.storageKey))
+            ? await readVideoFile(vid.storageKey)
             : undefined;
         const vidRes = await syncWordPressSubmission(
           vid,
           buffer ? { fileBuffer: buffer } : undefined,
         );
-        if (vidRes.synced && vidRes.cmsUrl && vidRes.cmsEntryId) {
-          latestPageId = vidRes.cmsEntryId;
-          latestPageUrl = vidRes.cmsUrl;
-          updateSubmissionCmsStatus(vid.id, {
-            cmsSyncStatus: "synced",
-            cmsUrl: vidRes.cmsUrl,
-            cmsEntryId: vidRes.cmsEntryId,
-            ...(vidRes.cmsMediaId ? { cmsMediaId: vidRes.cmsMediaId } : {}),
-            ...(vidRes.cmsMediaUrl ? { cmsMediaUrl: vidRes.cmsMediaUrl } : {}),
-          });
-          const refreshed = getVideoById(vid.id);
-          if (refreshed) {
-            await syncVideoToGoogleSheets("update", buildSheetVideoPayload(refreshed, origin));
-          }
-          videosSynced++;
-        } else {
+        const published = Boolean(vidRes.synced && vidRes.cmsUrl && vidRes.cmsMediaId);
+        const owner = updateSubmissionCmsStatus(vid.id, {
+          cmsSyncStatus: published ? "synced" : "failed",
+          cmsUrl: vidRes.cmsUrl,
+          cmsEntryId: vidRes.cmsEntryId,
+          cmsMediaId: vidRes.cmsMediaId,
+          cmsMediaUrl: vidRes.cmsMediaUrl,
+          ...(published ? {} : { cmsSyncError: vidRes.reason ?? "No video media in WordPress." }),
+        });
+        if (!published) {
           lastError = vidRes.reason || lastError;
+          continue;
         }
+        latestPageId = vidRes.cmsEntryId;
+        latestPageUrl = vidRes.cmsUrl;
+        const refreshed = getVideoById(vid.id);
+        if (refreshed) {
+          await syncVideoToGoogleSheets(
+            "update",
+            buildSheetVideoPayload(refreshed, origin, owner?.submissionId),
+          );
+        }
+        videosSynced++;
       }
 
       const refreshedStudent = findUserById(student.id) || student;
@@ -2112,7 +1695,7 @@ export async function handlePortalApiRequest(
       details: `Synchronized ${results.length} candidate WordPress pages`,
     });
 
-    return json({ success: true, totalStudents: results.length, results });
+    return json({ success: true, totalStudents: students.length, results, next });
   }
 
   // Strictly Super Admin ONLY: User & Role Management
@@ -2127,29 +1710,68 @@ export async function handlePortalApiRequest(
 
   if (pathname === "/api/admin/users" && method === "POST") {
     const actor = requireAdminPortalUser(request, ["super_admin"]);
-    const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
-    if (!body) return err("Invalid request payload.", 400);
-
-    const nameRes = validateFullName(String(body["name"] || ""));
-    const emailRes = validateEmail(String(body["email"] || ""));
-    const password = typeof body["password"] === "string" ? body["password"] : "";
-    const phone = sanitizePlainText(body["phone"], 24);
-    const applicationNumber = sanitizePlainText(body["applicationNumber"], 32).toUpperCase();
-    const rawRole = String(body["role"] || "reviewer");
-
+    const body = await readJsonObject(request);
+    const nameRes = validateFullName(text(body["name"]));
+    const emailRes = validateEmail(text(body["email"]));
     if (!nameRes.valid) return err(nameRes.error || "Invalid name.", 400);
     if (!emailRes.valid) return err(emailRes.error || "Invalid email.", 400);
-    if (password.length < 8) return err("Password must be at least 8 characters long.", 400);
+
+    const role = text(body["role"]) || "reviewer";
+    if (role !== "student" && role !== "reviewer" && role !== "super_admin") {
+      return err("Role must be student, reviewer or super_admin.", 400);
+    }
+    const details = {
+      name: nameRes.normalized,
+      email: emailRes.normalized,
+      phone: text(body["phone"]).trim(),
+      dateOfBirth: text(body["dateOfBirth"]),
+    };
+    if (role === "student" && isCentralAuthEnabled()) {
+      const created = await createCentralStudent(request, details);
+      if (created instanceof Response) return created;
+      writeAuditLog({
+        userId: actor.id,
+        userName: actor.name,
+        userEmail: actor.email,
+        userRole: "super_admin",
+        ipAddress,
+        action: "admin.user_created",
+        result: "success",
+        entityType: "Users",
+        entityId: created.id,
+        details: `Super Admin created student account for ${created.email}`,
+      });
+      return json({ success: true, user: { ...created, portalRole: role } }, 201);
+    }
+
+    // A student's password is made from the details. Staff get the one typed here.
+    const automatic =
+      role === "student" && !text(body["password"]) && buildStudentPassword(details);
+    const missing = automatic && Object.values(automatic.fieldErrors)[0];
+    if (missing) return err(missing, 400, { fieldErrors: automatic.fieldErrors });
+    const password = automatic ? automatic.password : text(body["password"]);
+    const passwordRes = validatePassword(password);
+    if (!passwordRes.valid) return err(passwordRes.error || "Invalid password.", 400);
+    let phone = "";
+    if (text(body["phone"]).trim()) {
+      const phoneRes = validatePhone(text(body["phone"]));
+      if (!phoneRes.valid) return err(phoneRes.error || "Invalid phone number.", 400);
+      phone = phoneRes.normalized;
+    }
+    let applicationNumber = role === "student" ? generateApplicationNumber() : "";
+    if (text(body["applicationNumber"]).trim()) {
+      const appRes = validateApplicationNumber(text(body["applicationNumber"]));
+      if (!appRes.valid) return err(appRes.error || "Invalid application number.", 400);
+      applicationNumber = appRes.normalized;
+    }
     if (findUserByEmail(emailRes.normalized)) {
       return err("An account with this email address already exists.", 409);
     }
+    if (role === "student" && phone && findStudentByPhone(phone)) return err(PHONE_TAKEN, 409);
+    if (findStudentByApplicationNumber(applicationNumber)) {
+      return err(APPLICATION_NUMBER_TAKEN, 409);
+    }
 
-    const allowedRoles: Record<string, "student" | "reviewer" | "super_admin"> = {
-      student: "student",
-      reviewer: "reviewer",
-      super_admin: "super_admin",
-    };
-    const role = allowedRoles[rawRole] || "reviewer";
     const created = createRegisteredUser({
       name: nameRes.normalized,
       email: emailRes.normalized,
@@ -2167,8 +1789,8 @@ export async function handlePortalApiRequest(
       userCategory: role,
       invitedBy: actor.id,
     });
-
-    await syncUserToGoogleSheets("register", created);
+    await commitChanges();
+    runInBackground("user row", () => syncUserToGoogleSheets("register", created));
     writeAuditLog({
       userId: actor.id,
       userName: actor.name,
@@ -2188,21 +1810,39 @@ export async function handlePortalApiRequest(
   const adminUserPatchMatch = pathname.match(/^\/api\/admin\/users\/([^/]+)$/);
   if (adminUserPatchMatch && adminUserPatchMatch[1] && method === "PATCH") {
     const actor = requireAdminPortalUser(request, ["super_admin"]);
-    const targetId = adminUserPatchMatch[1];
-    const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
-    if (!body) return err("Invalid request payload.", 400);
+    const targetId = decodeURIComponent(adminUserPatchMatch[1]);
+    const body = await readJsonObject(request);
+    const roleUpdate = body["role"];
+    const statusUpdate = body["accountStatus"];
+    if (
+      roleUpdate !== undefined &&
+      roleUpdate !== "student" &&
+      roleUpdate !== "reviewer" &&
+      roleUpdate !== "super_admin"
+    ) {
+      return err("Role must be student, reviewer or super_admin.", 400);
+    }
+    if (statusUpdate !== undefined && statusUpdate !== "active" && statusUpdate !== "suspended") {
+      return err("Account status must be active or suspended.", 400);
+    }
+    if (roleUpdate === undefined && statusUpdate === undefined) {
+      return err("Provide a role or account status to change.", 400);
+    }
 
-    const roleMap: Record<string, "student" | "reviewer" | "super_admin"> = {
-      student: "student",
-      reviewer: "reviewer",
-      super_admin: "super_admin",
-    };
-    const roleUpdate =
-      typeof body["role"] === "string" && roleMap[body["role"]] ? roleMap[body["role"]] : undefined;
-    const statusUpdate =
-      body["accountStatus"] === "active" || body["accountStatus"] === "suspended"
-        ? body["accountStatus"]
-        : undefined;
+    const target = findUserById(targetId);
+    if (!target) return err("User not found.", 404);
+    const losesAdminAccess =
+      getEffectivePortalRole(target) === "super_admin" &&
+      ((roleUpdate !== undefined && roleUpdate !== "super_admin") || statusUpdate === "suspended");
+    if (losesAdminAccess) {
+      if (target.id === actor.id) return err("You cannot remove your own admin access.", 400);
+      if (isEnvironmentManagedUser(target)) {
+        return err("The primary administrator is set in the server configuration.", 400);
+      }
+      if (countActiveSuperAdmins(target.id) === 0) {
+        return err("At least one active Super Admin must remain.", 400);
+      }
+    }
 
     const updated = updateRegisteredUser(targetId, {
       ...(roleUpdate ? { role: roleUpdate, userCategory: roleUpdate } : {}),
@@ -2210,7 +1850,8 @@ export async function handlePortalApiRequest(
     });
     if (!updated) return err("User not found.", 404);
 
-    await syncUserToGoogleSheets("update_profile", updated);
+    await commitChanges();
+    runInBackground("user row", () => syncUserToGoogleSheets("update_profile", updated));
     writeAuditLog({
       userId: actor.id,
       userName: actor.name,
@@ -2230,9 +1871,36 @@ export async function handlePortalApiRequest(
     });
   }
 
+  const resetLinkMatch = pathname.match(/^\/api\/admin\/users\/([^/]+)\/reset-link$/);
+  if (resetLinkMatch?.[1] && method === "POST") {
+    const actor = requireAdminPortalUser(request, ["super_admin"]);
+    const target = findUserById(decodeURIComponent(resetLinkMatch[1]));
+    if (!target) return err("User not found.", 404);
+    if (isEnvironmentManagedUser(target)) {
+      return err("The primary administrator's password is set in the server configuration.", 400);
+    }
+    const link = createPasswordResetLink(request, target.id);
+    if (!link) {
+      return err("Set APPLICATION_BASE_URL on the server before creating reset links.", 503);
+    }
+    writeAuditLog({
+      userId: actor.id,
+      userName: actor.name,
+      userEmail: actor.email,
+      userRole: "super_admin",
+      ipAddress,
+      action: "admin.user_reset_link_created",
+      result: "success",
+      entityType: "Users",
+      entityId: target.id,
+      details: `Created a password reset link for ${target.email}`,
+    });
+    return json({ success: true, link, expiresInMinutes: 60 });
+  }
+
   if (adminUserPatchMatch && adminUserPatchMatch[1] && method === "DELETE") {
     const actor = requireAdminPortalUser(request, ["super_admin"]);
-    const targetId = adminUserPatchMatch[1];
+    const targetId = decodeURIComponent(adminUserPatchMatch[1]);
     const target = findUserById(targetId);
     if (!target) return err("User not found.", 404);
     if (
@@ -2245,6 +1913,7 @@ export async function handlePortalApiRequest(
 
     const removed = deleteRegisteredUser(targetId);
     if (!removed) return err("User not found.", 404);
+    await commitChanges();
 
     const sheetsResult = await syncUserToGoogleSheets("delete", removed);
     writeAuditLog({
@@ -2295,23 +1964,13 @@ export async function handlePortalApiRequest(
 
   if (pathname === "/api/admin/audit-logs" && method === "GET") {
     requireAdminPortalUser(request, ["super_admin", "reviewer"]);
-    const logs = queryAuditLogs({
-      search: url.searchParams.get("search") || undefined,
-      action: url.searchParams.get("action") || undefined,
-      result: url.searchParams.get("result") || undefined,
-      startDate: url.searchParams.get("startDate") || undefined,
-      endDate: url.searchParams.get("endDate") || undefined,
-    });
+    const logs = queryAuditLogs(readAuditFilters(url));
     return json({ logs });
   }
 
   if (pathname === "/api/admin/audit-logs/export" && method === "GET") {
     requireAdminPortalUser(request, ["super_admin", "reviewer"]);
-    const logs = queryAuditLogs({
-      search: url.searchParams.get("search") || undefined,
-      action: url.searchParams.get("action") || undefined,
-      result: url.searchParams.get("result") || undefined,
-    });
+    const logs = queryAuditLogs({ ...readAuditFilters(url), limit: 5000 });
     return new Response(formatAuditLogsCsv(logs), {
       status: 200,
       headers: {
@@ -2329,8 +1988,8 @@ export async function handlePortalApiRequest(
   const adminNotifRead = pathname.match(/^\/api\/admin\/notifications\/([^/]+)\/read$/);
   if (adminNotifRead && adminNotifRead[1] && method === "POST") {
     const actor = requireAdminPortalUser(request, ["super_admin", "reviewer"]);
-    const ok = markNotificationReadForUser(adminNotifRead[1], actor.id);
-    return json({ success: ok });
+    const ok = markNotificationReadForUser(adminNotifRead[1], actor);
+    return ok ? json({ success: true }) : err("Notification not found.", 404);
   }
 
   if (pathname === "/api/admin/notifications/read-all" && method === "POST") {
@@ -2340,8 +1999,4 @@ export async function handlePortalApiRequest(
   }
 
   return null;
-}
-
-export function isForbiddenError(e: unknown): e is ForbiddenError {
-  return e instanceof ForbiddenError;
 }

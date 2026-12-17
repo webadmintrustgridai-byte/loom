@@ -1,5 +1,4 @@
-import fs from "node:fs";
-import path from "node:path";
+import { getDefaultDataFilePath, readJsonFileSync, writeJsonFileSync } from "./json-persistence";
 import {
   deleteRecord,
   generateUniqueId,
@@ -31,35 +30,18 @@ export interface MetadataRepository {
 }
 
 function getLocalEntitiesDbPath(): string {
-  return (
-    process.env["CMS_ENTITIES_DB_FILE"] || path.join(process.cwd(), "data", "cms-entities-db.json")
-  );
+  return process.env["CMS_ENTITIES_DB_FILE"] || getDefaultDataFilePath("cms-entities-db.json");
 }
 
 type LocalStore = Record<string, Record<string, string>[]>;
 
 function loadLocalStore(): LocalStore {
-  try {
-    const dbPath = getLocalEntitiesDbPath();
-    if (fs.existsSync(dbPath)) {
-      const raw = fs.readFileSync(dbPath, "utf-8");
-      return JSON.parse(raw) as LocalStore;
-    }
-  } catch {
-    // Fallback to empty
-  }
-  return {};
+  const parsed = readJsonFileSync(getLocalEntitiesDbPath(), "CMS entities");
+  return parsed && typeof parsed === "object" ? (parsed as LocalStore) : {};
 }
 
 function saveLocalStore(store: LocalStore): void {
-  const dbPath = getLocalEntitiesDbPath();
-  const dir = path.dirname(dbPath);
-  if (!fs.existsSync(dir)) {
-    fs.mkdirSync(dir, { recursive: true });
-  }
-  const tmp = `${dbPath}.tmp.${Date.now()}`;
-  fs.writeFileSync(tmp, JSON.stringify(store, null, 2), "utf-8");
-  fs.renameSync(tmp, dbPath);
+  writeJsonFileSync(getLocalEntitiesDbPath(), store, "CMS entities");
 }
 
 /**

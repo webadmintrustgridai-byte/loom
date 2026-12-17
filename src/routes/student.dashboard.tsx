@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { Link, createFileRoute } from "@tanstack/react-router";
 import {
   CheckCircle2,
@@ -15,8 +15,10 @@ import {
   XCircle,
 } from "lucide-react";
 import { toast } from "sonner";
-import { apiFetch } from "../lib/csrf-fetch";
-import { useStudentStore } from "../lib/student-store";
+import { Notice } from "../components/feedback";
+import { requestJson } from "../lib/csrf-fetch";
+import { isDelivered, useStudentStore } from "../lib/student-store";
+import { statusLabel } from "../lib/utils";
 import { formatDuration } from "../lib/videos";
 
 export const Route = createFileRoute("/student/dashboard")({
@@ -26,7 +28,7 @@ export const Route = createFileRoute("/student/dashboard")({
   component: StudentDashboardPage,
 });
 
-type AssessmentStatus = "To Do" | "Recording" | "Uploading" | "Completed" | "Failed";
+type AssessmentStatus = "To Do" | "Processing" | "Completed" | "Failed";
 
 const TOPIC_ICONS = [UserCheck, Code2, ShieldAlert, Compass, Globe2];
 
@@ -36,36 +38,35 @@ function statusBadgeClass(status: AssessmentStatus) {
       return "bg-emerald-50 text-emerald-700 border-emerald-200";
     case "Failed":
       return "bg-rose-50 text-rose-700 border-rose-200";
-    case "Uploading":
+    case "Processing":
       return "bg-orange-50 text-orange-800 border-orange-200";
-    case "Recording":
-      return "bg-blue-50 text-blue-700 border-blue-200";
     case "To Do":
       return "bg-slate-100 text-slate-700 border-slate-200";
   }
 }
 
 function StudentDashboardPage() {
-  const { user, submissions, reuploadRequests, assignments, loadingData, refreshSubmissions } =
-    useStudentStore();
-  const [recordingAssignmentId, setRecordingAssignmentId] = useState<string | null>(null);
+  const {
+    user,
+    submissions,
+    reuploadRequests,
+    assignments,
+    loadingData,
+    dataError,
+    refreshSubmissions,
+  } = useStudentStore();
   const [retryingSubmissionId, setRetryingSubmissionId] = useState<string | null>(null);
   const [revealedQuestions, setRevealedQuestions] = useState<string[]>([]);
-
-  useEffect(() => {
-    setRecordingAssignmentId(window.sessionStorage.getItem("assessment-recording"));
-  }, []);
 
   const assessmentSubmissions = assignments.map((assignment) =>
     submissions.find((submission) => submission.assignmentId === assignment.id),
   );
-  const completedCount = assessmentSubmissions.filter(
-    (submission) => submission?.cmsSyncStatus === "synced" && Boolean(submission.cmsMediaId),
-  ).length;
+  const completedCount = assessmentSubmissions.filter(isDelivered).length;
   const failedCount = assessmentSubmissions.filter(
     (submission) =>
       submission &&
-      (submission.cmsSyncStatus === "failed" ||
+      (submission.reviewStatus === "Reupload Required" ||
+        submission.cmsSyncStatus === "failed" ||
         submission.cmsSyncStatus === "not_configured" ||
         (submission.cmsSyncStatus === "synced" && !submission.cmsMediaId)),
   ).length;
@@ -77,50 +78,27 @@ function StudentDashboardPage() {
   );
 
   const getAssessmentStatus = (
-    assignmentId: string,
     submission: (typeof submissions)[number] | undefined,
   ): AssessmentStatus => {
-    if (submission?.cmsSyncStatus === "synced" && submission.cmsMediaId) return "Completed";
-    if (
-      submission &&
-      (submission.cmsSyncStatus === "failed" ||
-        submission.cmsSyncStatus === "not_configured" ||
-        (submission.cmsSyncStatus === "synced" && !submission.cmsMediaId))
-    ) {
-      return "Failed";
-    }
-    if (submission?.cmsSyncStatus === "pending") return "Uploading";
-    if (recordingAssignmentId === assignmentId) return "Recording";
-    return "To Do";
+    if (!submission) return "To Do";
+    if (isDelivered(submission)) return "Completed";
+    return submission.cmsSyncStatus === "pending" ? "Processing" : "Failed";
   };
 
   const retryUpload = async (submissionId: string) => {
     setRetryingSubmissionId(submissionId);
-    try {
-      const response = await apiFetch(
-        `/api/student/submissions/${encodeURIComponent(submissionId)}/cms-sync`,
-        { method: "POST" },
-      );
-      const result = (await response.json().catch(() => ({}))) as {
-        success?: boolean;
-        error?: string;
-      };
-      if (!response.ok || !result.success) {
-        toast.error(result.error || "Upload retry failed.");
-        return;
-      }
-      toast.success("Video uploaded successfully.");
-      await refreshSubmissions();
-    } catch {
-      toast.error("Network error while retrying upload.");
-    } finally {
-      setRetryingSubmissionId(null);
-    }
+    const result = await requestJson(
+      `/api/student/submissions/${encodeURIComponent(submissionId)}/cms-sync`,
+      { method: "POST" },
+    );
+    setRetryingSubmissionId(null);
+    if (result.ok) toast.success("Video submitted.");
+    else toast.error(result.error);
+    await refreshSubmissions();
   };
 
   const nextPendingAssignment = assignments.find((assignment, index) => {
-    const sub = assessmentSubmissions[index];
-    return !(sub?.cmsSyncStatus === "synced" && Boolean(sub.cmsMediaId));
+    return !isDelivered(assessmentSubmissions[index]);
   });
 
   const currentDateLabel = new Date().toLocaleDateString(undefined, {
@@ -131,6 +109,12 @@ function StudentDashboardPage() {
 
   return (
     <div className="space-y-6">
+      {dataError && (
+        <Notice onRetry={() => void refreshSubmissions()}>
+          Your submissions could not be loaded, so the progress below may be out of date.{" "}
+          {dataError}
+        </Notice>
+      )}
       {/* Student Profile & Assessment Progress Header */}
       <section className="rounded-3xl bg-gradient-to-br from-indigo-600 via-indigo-700 to-slate-900 p-6 text-white shadow-lg sm:p-8">
         <div className="flex flex-col gap-6 md:flex-row md:items-center md:justify-between">
@@ -142,8 +126,9 @@ function StudentDashboardPage() {
               Hello, {user?.name || "Student"}
             </h1>
             <p className="mt-1.5 text-sm text-indigo-100">
-              Phone: {user?.phone || "Not set"} · Total Videos Required: {assignments.length} ·
-              Completed Videos: {completedCount} · Pending Videos: {pendingCount}
+              {pendingCount === 0
+                ? "All five videos are submitted."
+                : `${completedCount} of ${assignments.length} videos submitted, ${pendingCount} to go.`}
             </p>
             {nextPendingAssignment && (
               <div className="mt-4 flex flex-wrap gap-2.5">
@@ -191,82 +176,26 @@ function StudentDashboardPage() {
         </div>
       </section>
 
-      {/* Progress Statistics Grid */}
-      <section className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-6">
-        <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs transition-colors hover:border-indigo-200">
-          <div className="flex items-center justify-between text-slate-500">
-            <span className="text-[11px] font-semibold uppercase tracking-wide">
-              Total Assessments
-            </span>
-            <span className="grid h-7 w-7 place-items-center rounded-lg bg-indigo-50 text-indigo-600">
-              <FileVideo2 className="h-4 w-4" />
-            </span>
+      <dl className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+        {[
+          { label: "Completed", value: completedCount, icon: CheckCircle2 },
+          { label: "Still to do", value: pendingCount, icon: Clock },
+          { label: "Need another try", value: failedCount, icon: XCircle },
+          {
+            label: "Total recorded",
+            value: formatDuration(totalRecordingDuration),
+            icon: FileVideo2,
+          },
+        ].map(({ label, value, icon: Icon }) => (
+          <div key={label} className="rounded-2xl border border-slate-200 bg-white p-4">
+            <dt className="flex items-center justify-between gap-2 text-xs font-semibold text-slate-600">
+              {label}
+              <Icon className="h-4 w-4 text-slate-600" aria-hidden="true" />
+            </dt>
+            <dd className="mt-1 text-2xl font-bold text-slate-900">{value}</dd>
           </div>
-          <p className="mt-2 text-2xl font-bold text-slate-900">{assignments.length}</p>
-        </div>
-
-        <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs transition-colors hover:border-emerald-200">
-          <div className="flex items-center justify-between text-slate-500">
-            <span className="text-[11px] font-semibold uppercase tracking-wide">
-              Completed Assessments
-            </span>
-            <span className="grid h-7 w-7 place-items-center rounded-lg bg-emerald-50 text-emerald-600">
-              <CheckCircle2 className="h-4 w-4" />
-            </span>
-          </div>
-          <p className="mt-2 text-2xl font-bold text-slate-900">{completedCount}</p>
-        </div>
-
-        <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs transition-colors hover:border-slate-300">
-          <div className="flex items-center justify-between text-slate-500">
-            <span className="text-[11px] font-semibold uppercase tracking-wide">
-              Pending Assessments
-            </span>
-            <span className="grid h-7 w-7 place-items-center rounded-lg bg-slate-100 text-slate-600">
-              <Clock className="h-4 w-4" />
-            </span>
-          </div>
-          <p className="mt-2 text-2xl font-bold text-slate-900">{pendingCount}</p>
-        </div>
-
-        <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs transition-colors hover:border-rose-200">
-          <div className="flex items-center justify-between text-slate-500">
-            <span className="text-[11px] font-semibold uppercase tracking-wide">
-              Failed Uploads
-            </span>
-            <span className="grid h-7 w-7 place-items-center rounded-lg bg-rose-50 text-rose-600">
-              <XCircle className="h-4 w-4" />
-            </span>
-          </div>
-          <p className="mt-2 text-2xl font-bold text-slate-900">{failedCount}</p>
-        </div>
-
-        <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs transition-colors hover:border-indigo-200">
-          <div className="flex items-center justify-between text-slate-500">
-            <span className="text-[11px] font-semibold uppercase tracking-wide">
-              Total Recording Duration
-            </span>
-            <span className="grid h-7 w-7 place-items-center rounded-lg bg-indigo-50 text-indigo-600">
-              <Clock className="h-4 w-4" />
-            </span>
-          </div>
-          <p className="mt-2 text-2xl font-bold text-slate-900">
-            {formatDuration(totalRecordingDuration)}
-          </p>
-        </div>
-
-        <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs transition-colors hover:border-emerald-200">
-          <div className="flex items-center justify-between text-slate-500">
-            <span className="text-[11px] font-semibold uppercase tracking-wide">
-              Overall Completion
-            </span>
-            <span className="grid h-7 w-7 place-items-center rounded-lg bg-emerald-50 text-emerald-600">
-              <CheckCircle2 className="h-4 w-4" />
-            </span>
-          </div>
-          <p className="mt-2 text-2xl font-bold text-slate-900">{completionPercentage}%</p>
-        </div>
-      </section>
+        ))}
+      </dl>
 
       {completedCount === assignments.length && (
         <div className="rounded-2xl border border-emerald-200 bg-emerald-50 px-5 py-4 text-sm font-semibold text-emerald-900">
@@ -294,7 +223,7 @@ function StudentDashboardPage() {
                       <strong>Reviewer Notes:</strong> {item.comments}
                     </p>
                   )}
-                  <p className="mt-1 text-[11px] text-slate-500">
+                  <p className="mt-1 text-[11px] text-slate-600">
                     Resubmissions so far: {item.resubmissionCount}
                   </p>
                 </div>
@@ -305,7 +234,7 @@ function StudentDashboardPage() {
                       resubmit: item.submissionId,
                       ...(item.assignmentId ? { assignmentId: item.assignmentId } : {}),
                     }}
-                    className="inline-flex items-center gap-1.5 rounded-xl bg-amber-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-amber-700"
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-amber-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-amber-800"
                   >
                     <Video className="h-3.5 w-3.5" />
                     Re-record Video
@@ -333,17 +262,18 @@ function StudentDashboardPage() {
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h2 className="text-lg font-bold text-slate-900">Assessment Video Checklist</h2>
-            <p className="text-xs text-slate-500">
+            <p className="text-xs text-slate-600">
               Complete all five 2–3 minute video assessments.
             </p>
           </div>
-          {loadingData && <span className="text-xs text-slate-500">Syncing status...</span>}
+          {loadingData && <span className="text-xs text-slate-600">Updating status…</span>}
         </div>
 
         <div className="overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-xs">
           {assignments.map((assignment, index) => {
             const matched = submissions.find((s) => s.assignmentId === assignment.id);
-            const status = getAssessmentStatus(assignment.id, matched);
+            const status = getAssessmentStatus(matched);
+            const canReplace = Boolean(matched?.canReplaceVideo);
             const questionsVisible = revealedQuestions.includes(assignment.id);
             const TopicIcon = TOPIC_ICONS[index] || Video;
             return (
@@ -356,9 +286,9 @@ function StudentDashboardPage() {
                     <span
                       className={`grid h-10 w-10 shrink-0 place-items-center rounded-xl ${
                         status === "Completed"
-                          ? "bg-emerald-50 text-emerald-600"
+                          ? "bg-emerald-50 text-emerald-700"
                           : status === "Failed"
-                            ? "bg-rose-50 text-rose-600"
+                            ? "bg-rose-50 text-rose-700"
                             : "bg-indigo-50 text-indigo-700"
                       }`}
                     >
@@ -376,15 +306,15 @@ function StudentDashboardPage() {
                           {status}
                         </span>
                         {matched && (
-                          <span className="rounded-full border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-[10px] font-semibold text-indigo-700">
-                            {matched.reviewStatus}
+                          <span className="rounded-full border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-[11px] font-semibold text-indigo-700">
+                            {statusLabel(matched.reviewStatus)}
                           </span>
                         )}
                       </div>
                       <p className="mt-1 text-xs leading-relaxed text-slate-600">
                         <strong>Focus:</strong> {assignment.focus}
                       </p>
-                      <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] font-medium text-slate-500">
+                      <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] font-medium text-slate-600">
                         <span>Recommended duration: 2–3 minutes</span>
                         {matched && (
                           <span>
@@ -405,6 +335,7 @@ function StudentDashboardPage() {
                   <div className="flex flex-wrap items-center gap-2 lg:justify-end">
                     <button
                       type="button"
+                      aria-expanded={questionsVisible}
                       onClick={() =>
                         setRevealedQuestions((current) =>
                           questionsVisible
@@ -417,40 +348,32 @@ function StudentDashboardPage() {
                       {questionsVisible ? "Hide Questions" : "View Questions"}
                     </button>
 
-                    {matched ? (
+                    {matched && (
                       <Link
                         to="/student/submissions/$submissionId"
                         params={{ submissionId: matched.submissionId }}
                         className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
                       >
                         <FileVideo2 className="h-3.5 w-3.5" />
-                        Preview Video
+                        View submission
                       </Link>
-                    ) : (
-                      <button
-                        type="button"
-                        disabled
-                        title="Record or upload a video first to preview"
-                        className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-400 cursor-not-allowed"
-                      >
-                        <FileVideo2 className="h-3.5 w-3.5" />
-                        Preview Video
-                      </button>
                     )}
 
-                    {status === "Failed" && matched ? (
+                    {canReplace && matched ? (
                       <>
-                        <button
-                          type="button"
-                          onClick={() => void retryUpload(matched.submissionId)}
-                          disabled={retryingSubmissionId === matched.submissionId}
-                          className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-3 py-2 text-xs font-semibold text-white hover:bg-rose-700 disabled:opacity-60"
-                        >
-                          <RefreshCw className="h-3.5 w-3.5" />
-                          {retryingSubmissionId === matched.submissionId
-                            ? "Retrying..."
-                            : "Retry Upload"}
-                        </button>
+                        {status === "Failed" && (
+                          <button
+                            type="button"
+                            onClick={() => void retryUpload(matched.submissionId)}
+                            disabled={retryingSubmissionId === matched.submissionId}
+                            className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-3 py-2 text-xs font-semibold text-white hover:bg-rose-700 disabled:opacity-60"
+                          >
+                            <RefreshCw className="h-3.5 w-3.5" />
+                            {retryingSubmissionId === matched.submissionId
+                              ? "Retrying…"
+                              : "Retry Upload"}
+                          </button>
+                        )}
                         <Link
                           to="/student/record"
                           search={{ resubmit: matched.submissionId, assignmentId: assignment.id }}

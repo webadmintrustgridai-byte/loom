@@ -1,7 +1,20 @@
 import crypto from "node:crypto";
 import type { PortalRole, VideoAuthor, VideoRecord } from "./types";
 import { findUserById, getEffectivePortalRole, toSafeUser, type SafeUserProfile } from "./users";
-import { signJwt, verifyJwt, SecuritySecretError } from "./security";
+import {
+  getSessionSecret,
+  parseCookies,
+  signJwt,
+  verifyJwt,
+  SecuritySecretError,
+} from "./security";
+import {
+  getCentralAdminIdentity,
+  getCentralCandidateIdentity,
+  toCentralAdminProfile,
+  toCentralCandidateProfile,
+} from "./central-session-context";
+import { isCentralAuthEnabled } from "./central-auth";
 
 export const SESSION_COOKIE_NAME = "loom_session";
 export const ADMIN_SESSION_COOKIE_NAME = "trustgrid_admin_session";
@@ -28,15 +41,7 @@ export class ForbiddenError extends Error {
   }
 }
 
-function getSessionSecret(): string {
-  const secret = process.env["SESSION_SECRET"];
-  if (process.env["NODE_ENV"] === "production") {
-    if (!secret || secret.length < 32) throw new SessionConfigurationError();
-    return secret;
-  }
-  return secret || "loom-studio-session-secret-2026";
-}
-
+/** Personas for the development-only quick sign-in buttons. Never resolved in production. */
 export const KNOWN_USERS: Record<string, VideoAuthor> = {
   "u-1": {
     id: "u-1",
@@ -72,10 +77,17 @@ export const KNOWN_USERS: Record<string, VideoAuthor> = {
   },
 };
 
+function findDemoUser(userId: string): VideoAuthor | null {
+  if (process.env["NODE_ENV"] === "production") return null;
+  return KNOWN_USERS[userId] ?? null;
+}
+
 export type SessionPayload = {
   userId: string;
   role: string;
   portal?: "student" | "admin";
+  /** Absent on sessions issued before this claim existed. */
+  issuedAt?: number;
   exp: number;
 };
 
@@ -106,6 +118,7 @@ export function verifySessionToken(token: string): SessionPayload | null {
         userId: claims.sub,
         role: claims.role,
         portal: claims.portal,
+        issuedAt: claims.iat,
         exp: claims.exp,
       };
     } catch (err) {
@@ -138,19 +151,6 @@ export function verifySessionToken(token: string): SessionPayload | null {
   } catch {
     return null;
   }
-}
-
-function parseCookies(cookieHeader: string | null): Record<string, string> {
-  if (!cookieHeader) return {};
-  const result: Record<string, string> = {};
-  for (const part of cookieHeader.split(";")) {
-    const eqIdx = part.indexOf("=");
-    if (eqIdx <= 0) continue;
-    const key = part.slice(0, eqIdx).trim();
-    const val = part.slice(eqIdx + 1).trim();
-    if (key) result[key] = decodeURIComponent(val);
-  }
-  return result;
 }
 
 function buildCookieString(
@@ -200,14 +200,25 @@ export function getSessionFromRequest(
   const cookies = parseCookies(request.headers.get("cookie"));
   const rawToken = cookies[cookieName];
   if (!rawToken) return null;
-  return verifySessionToken(rawToken);
+  const session = verifySessionToken(rawToken);
+  return session && isSessionCurrent(session.userId, session.issuedAt) ? session : null;
+}
+
+/** Changing a password signs out every device that was using the old one. */
+function isSessionCurrent(userId: string, issuedAt: number | undefined): boolean {
+  const changedAt = findUserById(userId)?.passwordChangedAt;
+  if (!changedAt) return true;
+  return (issuedAt ?? 0) >= Math.floor(new Date(changedAt).getTime() / 1000);
 }
 
 function profileFromUserId(userId: string, fallbackRole?: string): SafeUserProfile | null {
   const dbUser = findUserById(userId);
-  if (dbUser) return toSafeUser(dbUser);
+  if (dbUser) {
+    if (dbUser.accountStatus === "suspended") return null;
+    return toSafeUser(dbUser);
+  }
 
-  const demoUser = KNOWN_USERS[userId];
+  const demoUser = findDemoUser(userId);
   if (demoUser) {
     return {
       id: demoUser.id,
@@ -239,6 +250,7 @@ function profileFromUserId(userId: string, fallbackRole?: string): SafeUserProfi
 function authorFromUserId(userId: string): VideoAuthor | null {
   const dbUser = findUserById(userId);
   if (dbUser) {
+    if (dbUser.accountStatus === "suspended") return null;
     return {
       id: dbUser.id,
       name: dbUser.name,
@@ -252,22 +264,30 @@ function authorFromUserId(userId: string): VideoAuthor | null {
       avatar: dbUser.name.slice(0, 2).toUpperCase(),
     };
   }
-  return KNOWN_USERS[userId] || null;
+  return findDemoUser(userId);
 }
 
 /**
  * Resolves the currently logged-in Student user profile from Student HttpOnly JWT cookie.
  */
 export function getSessionUserProfile(request: Request): SafeUserProfile | null {
+  const centralIdentity = getCentralCandidateIdentity(request);
+  if (centralIdentity) return toCentralCandidateProfile(centralIdentity);
   const session = getSessionFromRequest(request, SESSION_COOKIE_NAME);
   if (!session) return null;
-  return profileFromUserId(session.userId, session.role);
+  const profile = profileFromUserId(session.userId, session.role);
+  if (isCentralAuthEnabled() && profile?.userCategory === "student") return null;
+  return profile;
 }
 
 /**
  * Resolves the currently logged-in Admin or Reviewer profile from Admin HttpOnly JWT cookie.
  */
 export function getAdminSessionProfile(request: Request): SafeUserProfile | null {
+  const centralAdmin = getCentralAdminIdentity(request);
+  if (centralAdmin) return toCentralAdminProfile(centralAdmin);
+  if (isCentralAuthEnabled()) return null;
+
   const adminSession = getSessionFromRequest(request, ADMIN_SESSION_COOKIE_NAME);
   if (adminSession) {
     const profile = profileFromUserId(adminSession.userId, adminSession.role);
@@ -305,17 +325,50 @@ export function isStrictSuperAdminRole(user: {
  * Extract authenticated user from HttpOnly JWT cookies, Bearer JWT, or (non-prod) dev headers.
  */
 export function getOptionalAuthenticatedUser(request: Request): VideoAuthor | null {
+  const centralIdentity = getCentralCandidateIdentity(request);
+  if (centralIdentity) {
+    return {
+      id: centralIdentity.portalUserId,
+      candidateId: centralIdentity.candidateId,
+      name: centralIdentity.fullName,
+      email: centralIdentity.email,
+      phone: centralIdentity.mobileNumber,
+      role: "student",
+      userCategory: "student",
+      avatar: centralIdentity.fullName.slice(0, 2).toUpperCase(),
+    };
+  }
+  const centralAdmin = getCentralAdminIdentity(request);
+  if (centralAdmin) {
+    return {
+      id: centralAdmin.authUserId,
+      name: centralAdmin.fullName,
+      email: centralAdmin.email,
+      role: centralAdmin.role,
+      userCategory: centralAdmin.role,
+      avatar: centralAdmin.fullName.slice(0, 2).toUpperCase(),
+    };
+  }
+
   // 1. Check Admin Portal JWT cookie first if present, then Student Portal JWT cookie
   const adminSession = getSessionFromRequest(request, ADMIN_SESSION_COOKIE_NAME);
   if (adminSession) {
     const author = authorFromUserId(adminSession.userId);
-    if (author && isAdminOrReviewerRole(author)) return author;
+    if (author && isAdminOrReviewerRole(author) && !isCentralAuthEnabled()) return author;
   }
 
   const session = getSessionFromRequest(request, SESSION_COOKIE_NAME);
   if (session) {
     const author = authorFromUserId(session.userId);
-    if (author) return author;
+    if (
+      author &&
+      !(
+        isCentralAuthEnabled() &&
+        (author.userCategory === "student" || isAdminOrReviewerRole(author))
+      )
+    ) {
+      return author;
+    }
   }
 
   // 2. Check standard Bearer JWT token if sent via Authorization header
@@ -324,52 +377,52 @@ export function getOptionalAuthenticatedUser(request: Request): VideoAuthor | nu
     const bearer = authHeader.substring(7).trim();
     if (bearer.split(".").length === 3) {
       const claims = verifyJwt(bearer);
-      if (claims) {
+      if (claims && isSessionCurrent(claims.sub, claims.iat)) {
         const author = authorFromUserId(claims.sub);
-        if (author) return author;
+        if (
+          author &&
+          !(
+            isCentralAuthEnabled() &&
+            (author.userCategory === "student" || isAdminOrReviewerRole(author))
+          )
+        ) {
+          return author;
+        }
       }
     }
   }
 
-  if (process.env["NODE_ENV"] === "production") return null;
-
-  // 3. Development / test header identity fallback (blocked in production)
-  const userIdHeader = request.headers.get("x-user-id");
-  let userId: string | null = null;
-  if (authHeader && authHeader.startsWith("Bearer ")) {
-    const tokenVal = authHeader.substring(7).trim();
-    if (tokenVal.split(".").length !== 3) {
-      userId = tokenVal;
-    }
-  } else if (userIdHeader) {
-    userId = userIdHeader.trim();
-  }
-
-  if (!userId) return null;
-
-  return (
-    authorFromUserId(userId) || {
-      id: userId,
-      name: "Authenticated Student",
-      email: `${userId}@trustgrid.internal`,
-      role: "student",
-      userCategory: "student",
-      avatar: "AS",
-    }
-  );
+  return null;
 }
 
 export function getAuthenticatedUser(request: Request): VideoAuthor {
   const user = getOptionalAuthenticatedUser(request);
   if (user) return user;
-  if (process.env["NODE_ENV"] === "production") throw new AuthenticationRequiredError();
-  return KNOWN_USERS["u-1"]!;
+  throw new AuthenticationRequiredError();
 }
 
 /**
  * Strict Student Portal authentication: requires valid Student session (or test user in non-prod).
  */
 export function requireStudentPortalUser(request: Request): VideoAuthor {
+  if (getCentralAdminIdentity(request)) {
+    throw new ForbiddenError("Administrator accounts must use the Admin Portal.");
+  }
+  const centralIdentity = getCentralCandidateIdentity(request);
+  if (centralIdentity) {
+    return {
+      id: centralIdentity.portalUserId,
+      candidateId: centralIdentity.candidateId,
+      name: centralIdentity.fullName,
+      email: centralIdentity.email,
+      phone: centralIdentity.mobileNumber,
+      role: "student",
+      userCategory: "student",
+      avatar: centralIdentity.fullName.slice(0, 2).toUpperCase(),
+    };
+  }
+  if (isCentralAuthEnabled()) throw new AuthenticationRequiredError();
+
   const session = getSessionFromRequest(request, SESSION_COOKIE_NAME);
   if (session) {
     const author = authorFromUserId(session.userId);
@@ -386,16 +439,11 @@ export function requireStudentPortalUser(request: Request): VideoAuthor {
     const bearer = authHeader.substring(7).trim();
     if (bearer.split(".").length === 3) {
       const claims = verifyJwt(bearer);
-      if (claims && claims.portal === "student") {
+      if (claims && claims.portal === "student" && isSessionCurrent(claims.sub, claims.iat)) {
         const author = authorFromUserId(claims.sub);
         if (author && !isAdminOrReviewerRole(author)) return author;
       }
     }
-  }
-
-  if (process.env["NODE_ENV"] !== "production") {
-    const opt = getOptionalAuthenticatedUser(request);
-    if (opt && !isAdminOrReviewerRole(opt)) return opt;
   }
 
   throw new AuthenticationRequiredError();

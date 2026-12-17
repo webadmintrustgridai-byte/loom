@@ -1,10 +1,13 @@
-import fs from "node:fs";
-import path from "node:path";
 import crypto from "node:crypto";
 import { listVideos } from "./db";
 import { listRegisteredUsers, type SafeUserProfile } from "./users";
 import type { EnterpriseRole, OrganizationType, UserCategory, VideoAuthor } from "./types";
-import { getDefaultDataFilePath, getFileMtimeMs, writeJsonFileSync } from "./json-persistence";
+import {
+  getDefaultDataFilePath,
+  getFileMtimeMs,
+  readJsonFileSync,
+  writeJsonFileSync,
+} from "./json-persistence";
 
 export type SubscriptionPlan = "free" | "pro" | "enterprise" | "campus";
 export type SubscriptionStatus = "active" | "trial" | "past_due" | "suspended";
@@ -140,13 +143,6 @@ let cachedState: EnterpriseDbState | null = null;
 let cachedPath: string | null = null;
 let cachedMtimeMs: number | null = null;
 
-function ensureDir(filePath: string): void {
-  const dir = path.dirname(filePath);
-  if (!fs.existsSync(dir)) {
-    fs.mkdirSync(dir, { recursive: true });
-  }
-}
-
 function defaultState(): EnterpriseDbState {
   return {
     organizations: [],
@@ -160,26 +156,18 @@ function loadEnterpriseDb(): EnterpriseDbState {
   const dbPath = getEnterpriseDbPath();
   const currentMtime = getFileMtimeMs(dbPath);
   if (cachedState && cachedPath === dbPath && cachedMtimeMs === currentMtime) return cachedState;
-  ensureDir(dbPath);
-  try {
-    if (fs.existsSync(dbPath)) {
-      const raw = fs.readFileSync(dbPath, "utf-8");
-      const parsed = JSON.parse(raw) as Partial<EnterpriseDbState>;
-      cachedState = {
-        organizations: Array.isArray(parsed.organizations) ? parsed.organizations : [],
-        invitations: Array.isArray(parsed.invitations) ? parsed.invitations : [],
-        activityLogs: Array.isArray(parsed.activityLogs) ? parsed.activityLogs : [],
-        permissions:
-          Array.isArray(parsed.permissions) && parsed.permissions.length > 0
-            ? parsed.permissions
-            : DEFAULT_PERMISSIONS.map((p) => ({ ...p })),
-      };
-    } else {
-      cachedState = defaultState();
-    }
-  } catch {
-    cachedState = defaultState();
-  }
+  const parsed = readJsonFileSync(dbPath, "enterprise database") as
+    Partial<EnterpriseDbState> | undefined;
+  const defaults = defaultState();
+  cachedState = {
+    organizations: Array.isArray(parsed?.organizations) ? parsed.organizations : [],
+    invitations: Array.isArray(parsed?.invitations) ? parsed.invitations : [],
+    activityLogs: Array.isArray(parsed?.activityLogs) ? parsed.activityLogs : [],
+    permissions:
+      Array.isArray(parsed?.permissions) && parsed.permissions.length > 0
+        ? parsed.permissions
+        : defaults.permissions,
+  };
   cachedPath = dbPath;
   cachedMtimeMs = currentMtime;
   return cachedState;

@@ -1,209 +1,263 @@
-import { useEffect, useState, type FormEvent } from "react";
-import { Link, useNavigate } from "@tanstack/react-router";
-import { AlertCircle, Mail, Phone, User, Video } from "lucide-react";
-import { Logo } from "./logo";
+import { useState, type FormEvent } from "react";
+import { Link, useNavigate, useRouterState, useSearch } from "@tanstack/react-router";
+import { CalendarDays, Loader2, LockKeyhole, Mail, Phone, User } from "lucide-react";
 import { useStudentStore } from "../lib/student-store";
-import { validateEmail, validateFullName, validatePhone } from "../lib/validation";
+import {
+  PASSWORD_RULE,
+  validateBirthDate,
+  validateEmail,
+  validateFullName,
+  validatePhone,
+} from "../lib/validation";
+import { Notice } from "./feedback";
+import { PasswordField, TextField } from "./form-field";
+import { Logo } from "./logo";
 
 type Props = {
   initialMode: "login" | "register";
 };
 
+type Errors = Partial<
+  Record<"name" | "email" | "phone" | "dateOfBirth" | "password", string | undefined>
+>;
+
+const tabClass =
+  "rounded-xl px-3 py-2 text-center text-xs font-semibold text-slate-700 hover:text-slate-900 aria-[current=page]:bg-white aria-[current=page]:text-slate-900 aria-[current=page]:shadow-xs";
+
 export function StudentPortalAuth({ initialMode }: Props) {
+  const registering = initialMode === "register";
+  const { registered } = useSearch({ strict: false });
   const { login, register } = useStudentStore();
   const navigate = useNavigate();
+  const pathname = useRouterState({ select: (s) => s.location.pathname });
   const [name, setName] = useState("");
   const [phone, setPhone] = useState("");
   const [email, setEmail] = useState("");
-  const [error, setError] = useState<string | null>(null);
+  const [password, setPassword] = useState("");
+  const [dateOfBirth, setDateOfBirth] = useState("");
+  const [errors, setErrors] = useState<Errors>({});
+  const [formError, setFormError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [codeRequested, setCodeRequested] = useState(false);
+  const [code, setCode] = useState("");
 
-  useEffect(() => {
-    setError(null);
-  }, [initialMode]);
+  const emailCheck = validateEmail(email);
 
-  const handleSubmit = async (event: FormEvent) => {
+  const validate = (): Errors => {
+    const found: Errors = { email: emailCheck.error };
+    if (registering) {
+      found.name = validateFullName(name).error;
+      found.phone = validatePhone(phone).error;
+      found.dateOfBirth = validateBirthDate(dateOfBirth).error;
+    } else if (!password) {
+      found.password = "Enter your password.";
+    }
+    return Object.fromEntries(Object.entries(found).filter(([, message]) => message)) as Errors;
+  };
+
+  const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    setError(null);
+    if (submitting) return;
+    const form = event.currentTarget;
+    const focusFirstError = () =>
+      requestAnimationFrame(() =>
+        form.querySelector<HTMLInputElement>('[aria-invalid="true"]')?.focus(),
+      );
 
-    const emailCheck = validateEmail(email);
-    const phoneCheck = validatePhone(phone);
-
-    if (initialMode === "register") {
-      const nameCheck = validateFullName(name);
-      if (!nameCheck.valid) {
-        setError(nameCheck.error || "Enter your full name.");
-        return;
-      }
-      if (!emailCheck.valid) {
-        setError(emailCheck.error || "Enter a valid email address.");
-        return;
-      }
-      if (!phoneCheck.valid) {
-        setError(phoneCheck.error || "Enter a valid mobile number.");
-        return;
-      }
-    } else {
-      if (!emailCheck.valid) {
-        setError(emailCheck.error || "Enter your registered email address.");
-        return;
-      }
-      if (!phoneCheck.valid) {
-        setError(phoneCheck.error || "Enter your registered mobile number.");
-        return;
-      }
+    setFormError(null);
+    const found = validate();
+    setErrors(found);
+    if (Object.keys(found).length > 0) {
+      focusFirstError();
+      return;
     }
 
     setSubmitting(true);
-    try {
-      const result =
-        initialMode === "register"
-          ? await register({
-              name: validateFullName(name).normalized,
-              phone: phoneCheck.normalized,
-              email: emailCheck.normalized,
-            })
-          : await login({
-              email: emailCheck.normalized,
-              phone: phoneCheck.normalized,
-            });
-      if (!result.ok) {
-        setError(result.error || "Unable to continue to your student dashboard.");
-        return;
-      }
+    const result = registering
+      ? await register({
+          name: validateFullName(name).normalized,
+          email: emailCheck.normalized,
+          phone: validatePhone(phone).normalized,
+          dateOfBirth,
+        })
+      : await login(emailCheck.normalized, password, codeRequested ? code : undefined);
+    setSubmitting(false);
+
+    if (!result.ok && result.fieldErrors?.["code"]) {
+      setCode("");
+      setCodeRequested(true);
+      setFormError(null);
+      return;
+    }
+    if (!result.ok) {
+      if (result.fieldErrors?.["restart"]) setCodeRequested(false);
+      setErrors((result.fieldErrors ?? {}) as Errors);
+      setFormError(result.error ?? "Please try again.");
+      focusFirstError();
+      return;
+    }
+    if (registering && !result.signedIn) {
+      await navigate({ to: "/student/login", search: { registered: true } });
+      return;
+    }
+    // Someone who opened a specific page stays there once they are signed in.
+    if (pathname === "/student/login" || pathname === "/student/signup") {
       await navigate({ to: "/student/dashboard" });
-    } finally {
-      setSubmitting(false);
     }
   };
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-gradient-to-br from-slate-50 via-indigo-50/40 to-white p-4 py-10">
-      <div className="w-full max-w-lg rounded-3xl border border-slate-200/80 bg-white p-7 shadow-xl shadow-slate-200/50 sm:p-8">
-        <div className="flex items-center justify-between">
-          <Logo />
-          <span className="inline-flex items-center gap-1.5 rounded-full bg-indigo-50 px-3 py-1 text-xs font-semibold text-indigo-700">
-            <Video className="h-3.5 w-3.5" />
-            Student Portal
-          </span>
+    <main className="flex min-h-screen items-center justify-center bg-slate-50 p-4 py-10">
+      <div className="w-full max-w-md rounded-3xl border border-slate-200 bg-white p-6 shadow-sm sm:p-8">
+        <div className="flex items-center justify-between gap-3">
+          <Logo asLink={false} />
+          <p className="text-xs font-semibold text-indigo-700">Student Portal</p>
         </div>
 
-        <div className="mt-6 grid grid-cols-2 gap-1.5 rounded-2xl bg-slate-100 p-1">
+        <nav
+          aria-label="Account"
+          className="mt-6 grid grid-cols-2 gap-1.5 rounded-2xl bg-slate-100 p-1"
+        >
           <Link
             to="/student/signup"
-            className={`rounded-xl px-3 py-2 text-center text-xs font-semibold transition-colors ${
-              initialMode === "register"
-                ? "bg-white text-slate-900 shadow-xs"
-                : "text-slate-600 hover:text-slate-900"
-            }`}
+            aria-current={registering ? "page" : undefined}
+            className={tabClass}
           >
-            Create Account
+            Create account
           </Link>
           <Link
             to="/student/login"
-            className={`rounded-xl px-3 py-2 text-center text-xs font-semibold transition-colors ${
-              initialMode === "login"
-                ? "bg-white text-slate-900 shadow-xs"
-                : "text-slate-600 hover:text-slate-900"
-            }`}
+            aria-current={registering ? undefined : "page"}
+            className={tabClass}
           >
-            Sign In
+            Sign in
           </Link>
-        </div>
+        </nav>
 
-        <h1 className="mt-5 text-2xl font-bold tracking-tight text-slate-900">
-          {initialMode === "register" ? "Create your student account" : "Sign in"}
+        <h1 className="mt-6 text-2xl font-bold tracking-tight text-slate-900">
+          {registering ? "Create your student account" : "Sign in"}
         </h1>
 
-        <form onSubmit={handleSubmit} className="mt-6 space-y-4" noValidate>
-          {error && (
-            <div className="flex items-start gap-2.5 rounded-2xl border border-rose-200 bg-rose-50 px-3.5 py-3 text-sm text-rose-700">
-              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-              <span>{error}</span>
-            </div>
+        <form onSubmit={(event) => void handleSubmit(event)} className="mt-5 space-y-4" noValidate>
+          {formError && <Notice>{formError}</Notice>}
+          {registered && !registering && !formError && (
+            <Notice tone="success">
+              Your account is ready. Sign in below. Your password is {PASSWORD_RULE}
+            </Notice>
           )}
 
-          {initialMode === "register" && (
-            <div>
-              <label htmlFor="student-name" className="block text-xs font-semibold text-slate-700">
-                Student Name *
-              </label>
-              <div className="relative mt-1.5">
-                <User className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-                <input
-                  id="student-name"
-                  autoComplete="name"
-                  required
-                  value={name}
-                  onChange={(event) => setName(event.target.value)}
-                  placeholder="Enter your full name"
-                  className="w-full rounded-xl border border-slate-200 py-2.5 pl-10 pr-3.5 text-sm outline-none focus:border-indigo-500"
-                />
-              </div>
-            </div>
+          {registering && (
+            <TextField
+              label="Full name"
+              icon={User}
+              autoComplete="name"
+              required
+              maxLength={100}
+              value={name}
+              onChange={(event) => setName(event.target.value)}
+              error={errors.name}
+            />
           )}
-
-          <div>
-            <label htmlFor="student-email" className="block text-xs font-semibold text-slate-700">
-              Email Address *
-            </label>
-            <div className="relative mt-1.5">
-              <Mail className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-              <input
-                id="student-email"
-                type="email"
-                autoComplete="email"
-                placeholder="you@college.edu"
-                required
-                value={email}
-                onChange={(event) => setEmail(event.target.value)}
-                className="w-full rounded-xl border border-slate-200 py-2.5 pl-10 pr-3.5 text-sm outline-none focus:border-indigo-500"
-              />
-            </div>
-          </div>
-
-          <div>
-            <label htmlFor="student-phone" className="block text-xs font-semibold text-slate-700">
-              Mobile Number *
-            </label>
-            <div className="relative mt-1.5">
-              <Phone className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-              <input
-                id="student-phone"
-                type="tel"
-                autoComplete="tel"
-                required
-                value={phone}
-                onChange={(event) => setPhone(event.target.value)}
-                placeholder="+91 98765 43210"
-                className="w-full rounded-xl border border-slate-200 py-2.5 pl-10 pr-3.5 text-sm outline-none focus:border-indigo-500"
-              />
-            </div>
-          </div>
+          <TextField
+            label="Email address"
+            icon={Mail}
+            type="email"
+            autoComplete="email"
+            inputMode="email"
+            required
+            maxLength={254}
+            value={email}
+            onChange={(event) => setEmail(event.target.value)}
+            error={errors.email}
+            hint={
+              registering &&
+              emailCheck.suggestion && (
+                <>
+                  Did you mean{" "}
+                  <button
+                    type="button"
+                    onClick={() => setEmail(emailCheck.suggestion!)}
+                    className="font-semibold text-indigo-700 underline"
+                  >
+                    {emailCheck.suggestion}
+                  </button>
+                  ?
+                </>
+              )
+            }
+          />
+          {registering && (
+            <TextField
+              label="Phone number"
+              icon={Phone}
+              type="tel"
+              autoComplete="tel"
+              inputMode="tel"
+              required
+              maxLength={24}
+              placeholder="+91 98765 43210"
+              value={phone}
+              onChange={(event) => setPhone(event.target.value)}
+              error={errors.phone}
+            />
+          )}
+          {registering ? (
+            <TextField
+              label="Date of birth"
+              icon={CalendarDays}
+              type="date"
+              autoComplete="bday"
+              required
+              value={dateOfBirth}
+              onChange={(event) => setDateOfBirth(event.target.value)}
+              error={errors.dateOfBirth}
+              hint={`Your password is created for you: ${PASSWORD_RULE}`}
+            />
+          ) : (
+            <PasswordField
+              label="Password"
+              icon={LockKeyhole}
+              autoComplete="current-password"
+              required
+              maxLength={128}
+              value={password}
+              onChange={(event) => setPassword(event.target.value)}
+              error={errors.password}
+            />
+          )}
+          {!registering && codeRequested && (
+            <TextField
+              label="Sign-in code"
+              icon={Mail}
+              autoComplete="one-time-code"
+              inputMode="numeric"
+              required
+              autoFocus
+              maxLength={10}
+              value={code}
+              onChange={(event) => setCode(event.target.value.replace(/\D/g, ""))}
+              hint="Enter the code we sent to your registered email address."
+            />
+          )}
 
           <button
             type="submit"
             disabled={submitting}
-            className="flex w-full items-center justify-center gap-2 rounded-xl bg-indigo-600 px-4 py-3 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-60"
+            className="flex w-full items-center justify-center gap-2 rounded-xl bg-indigo-600 px-4 py-3 text-sm font-semibold text-white hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-60"
           >
-            {submitting
-              ? "Please wait..."
-              : initialMode === "register"
-                ? "Create Account & Continue"
-                : "Sign In"}
+            {submitting && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
+            {registering ? "Create account" : "Sign in"}
           </button>
         </form>
 
-        <p className="mt-5 text-center text-sm text-slate-600">
-          {initialMode === "register" ? "Already registered?" : "New student?"}{" "}
-          <Link
-            to={initialMode === "register" ? "/student/login" : "/student/signup"}
-            className="font-semibold text-indigo-700 hover:underline"
-          >
-            {initialMode === "register" ? "Sign in" : "Create an account"}
-          </Link>
-        </p>
+        {!registering && (
+          <p className="mt-5 text-center text-sm text-slate-600">
+            <Link to="/forgot-password" className="font-semibold text-indigo-700 hover:underline">
+              Forgot your password, or never set one?
+            </Link>
+          </p>
+        )}
       </div>
-    </div>
+    </main>
   );
 }

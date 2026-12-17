@@ -18,6 +18,8 @@ export interface ScreeningAssignment {
 
 export const MIN_ASSIGNMENT_DURATION_SEC = 120;
 export const MAX_ASSIGNMENT_DURATION_SEC = 180;
+// Recorders stop up to a second late and containers round, so allow a small margin.
+const DURATION_TOLERANCE_SEC = 2;
 
 export const SCREENING_ASSIGNMENTS: ScreeningAssignment[] = [
   {
@@ -179,6 +181,16 @@ export const SCREENING_ASSIGNMENTS: ScreeningAssignment[] = [
     ],
   },
 ];
+
+export function isWithinAssignmentDuration(
+  durationSec: number,
+  assignment: Pick<ScreeningAssignment, "minDurationSec" | "maxDurationSec">,
+): boolean {
+  return (
+    durationSec >= assignment.minDurationSec - DURATION_TOLERANCE_SEC &&
+    durationSec <= assignment.maxDurationSec + DURATION_TOLERANCE_SEC
+  );
+}
 
 export function getAssignmentById(id: string | undefined): ScreeningAssignment | undefined {
   if (!id) return undefined;

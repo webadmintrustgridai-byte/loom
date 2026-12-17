@@ -79,23 +79,23 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
     meta: [
       { charSet: "utf-8" },
       { name: "viewport", content: "width=device-width, initial-scale=1" },
-      { title: "TRUSTGRID — AI Video & Analytics Platform" },
+      { title: "TRUSTGRID — Student Video Assessment" },
       {
         name: "description",
         content:
-          "TRUSTGRID (AI SDE/FDE Internship 2028 G3): Record your screen and camera with virtual backgrounds, collaborate with async video, and analyze presentations.",
+          "Record or upload your TRUSTGRID video assessments and follow their review in one place.",
       },
-      { property: "og:title", content: "TRUSTGRID — AI Video & Analytics Platform" },
+      { property: "og:title", content: "TRUSTGRID — Student Video Assessment" },
       {
         property: "og:description",
-        content:
-          "Record your screen and camera, collaborate with async video messages, and manage content.",
+        content: "Record or upload your video assessments and follow their review.",
       },
       { property: "og:type", content: "website" },
       { name: "twitter:card", content: "summary_large_image" },
     ],
     links: [
       { rel: "preconnect", href: "https://fonts.googleapis.com" },
+      { rel: "preconnect", href: "https://fonts.gstatic.com", crossOrigin: "anonymous" },
       {
         rel: "stylesheet",
         href: "https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap",

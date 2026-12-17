@@ -857,6 +857,17 @@ export function formatDuration(sec: number) {
   return `${m}:${s.toString().padStart(2, "0")}`;
 }
 
+/** Elapsed time in words, for spans such as a review that took two days. */
+export function formatElapsed(sec: number) {
+  const minutes = Math.round(sec / 60);
+  if (sec < 60) return `${Math.round(sec)} sec`;
+  if (minutes < 60) return `${minutes} min`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return minutes % 60 ? `${hours} h ${minutes % 60} min` : `${hours} h`;
+  const days = Math.floor(hours / 24);
+  return `${days} ${days === 1 ? "day" : "days"}${hours % 24 ? ` ${hours % 24} h` : ""}`;
+}
+
 export function formatDate(iso: string) {
   return new Date(iso).toLocaleDateString(undefined, {
     month: "short",

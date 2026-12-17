@@ -1,8 +1,10 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import { CheckCircle2, Database, ExternalLink, Globe, RefreshCw, XCircle } from "lucide-react";
 import { toast } from "sonner";
-import { apiFetch } from "../lib/csrf-fetch";
+import { DataTable, type Column } from "../components/data-table";
+import { LoadingPanel, Notice } from "../components/feedback";
+import { requestJson, type ApiResult } from "../lib/csrf-fetch";
 
 export const Route = createFileRoute("/admin/cms")({
   head: () => ({
@@ -50,6 +52,12 @@ type StudentPageSyncResult = {
   error?: string;
 };
 
+type StudentPageBatch = {
+  results: StudentPageSyncResult[];
+  totalStudents: number;
+  next: string | null;
+};
+
 const SHEET_TABS = [
   "VideoLinks",
   "Submissions",
@@ -65,27 +73,25 @@ const SHEET_TABS = [
 function AdminCmsPage() {
   const [status, setStatus] = useState<CmsStatusPayload | null>(null);
   const [failedRows, setFailedRows] = useState<FailedSubmission[]>([]);
-  const [selectedTab, setSelectedTab] = useState("Submissions");
+  const [selectedTab, setSelectedTab] = useState<string | null>(null);
   const [sheetRows, setSheetRows] = useState<Array<Record<string, unknown>>>([]);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [sheetError, setSheetError] = useState<string | null>(null);
   const [loadingSheet, setLoadingSheet] = useState(false);
-  const [inspectorView, setInspectorView] = useState<"table" | "json">("table");
   const [studentPageResults, setStudentPageResults] = useState<StudentPageSyncResult[]>([]);
-  const [syncingPages, setSyncingPages] = useState(false);
+  const [pageProgress, setPageProgress] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   const loadAll = useCallback(async () => {
-    const [sRes, qRes] = await Promise.all([
-      fetch("/api/admin/cms/status", { credentials: "include" }),
-      fetch("/api/admin/submissions", { credentials: "include" }),
+    const [health, queue] = await Promise.all([
+      requestJson<CmsStatusPayload>("/api/admin/cms/status"),
+      requestJson<{ submissions: FailedSubmission[] }>("/api/admin/submissions"),
     ]);
-    if (sRes.ok) {
-      setStatus((await sRes.json()) as CmsStatusPayload);
+    if (health.ok) setStatus(health.data);
+    if (queue.ok) {
+      setFailedRows(queue.data.submissions.filter((s) => s.cmsSyncStatus !== "synced"));
     }
-    if (qRes.ok) {
-      const data = (await qRes.json()) as { submissions?: FailedSubmission[] };
-      setFailedRows((data.submissions || []).filter((s) => s.cmsSyncStatus !== "synced"));
-    }
+    setLoadError(!health.ok ? health.error : !queue.ok ? queue.error : null);
   }, []);
 
   useEffect(() => {
@@ -94,22 +100,18 @@ function AdminCmsPage() {
 
   const handleBootstrap = async () => {
     setBusy(true);
-    try {
-      const res = await apiFetch("/api/admin/cms/sheets-bootstrap", {
-        method: "POST",
-      });
-      const data = (await res.json().catch(() => ({}))) as {
-        success?: boolean;
-        error?: string;
-      };
-      if (!res.ok || !data.success) {
-        toast.error(data.error || "Google Sheets initialization failed.");
-        return;
-      }
-      toast.success("Google Sheets schema synchronized.");
+    const result = await requestJson<{ success: boolean; error?: string }>(
+      "/api/admin/cms/sheets-bootstrap",
+      { method: "POST" },
+    );
+    setBusy(false);
+    if (result.ok && result.data.success) {
+      toast.success("Google Sheets is set up.");
       await loadAll();
-    } finally {
-      setBusy(false);
+    } else {
+      toast.error(
+        (result.ok ? result.data.error : result.error) ?? "Google Sheets could not be set up.",
+      );
     }
   };
 
@@ -117,74 +119,63 @@ function AdminCmsPage() {
     setSelectedTab(tab);
     setLoadingSheet(true);
     setSheetError(null);
-    try {
-      const res = await fetch(`/api/admin/cms/sheets-query?tab=${encodeURIComponent(tab)}`, {
-        credentials: "include",
-      });
-      if (res.ok) {
-        const data = (await res.json()) as {
-          records?: Array<Record<string, unknown>>;
-          rows?: Array<Record<string, unknown>>;
-          error?: string;
-        };
-        if (data.error) {
-          setSheetError(data.error);
-          toast.warning(data.error);
-        }
-        const resolvedRows = Array.isArray(data.records)
-          ? data.records
-          : Array.isArray(data.rows)
-            ? data.rows
-            : [];
-        setSheetRows(resolvedRows);
-      }
-    } finally {
-      setLoadingSheet(false);
-    }
+    setSheetRows([]);
+    const result = await requestJson<{
+      records: Array<Record<string, unknown>>;
+      error?: string;
+    }>(`/api/admin/cms/sheets-query?tab=${encodeURIComponent(tab)}`);
+    if (result.ok) setSheetRows(result.data.records);
+    setSheetError((result.ok ? result.data.error : result.error) ?? null);
+    setLoadingSheet(false);
   };
+  const sheetColumns = useMemo<Column<Record<string, unknown>>[]>(
+    () =>
+      Object.keys(sheetRows[0] ?? {}).map((name, index) => ({
+        id: name,
+        header: name,
+        required: index === 0,
+        value: (row) => String(row[name] ?? ""),
+        cell: (row) => <SheetCell value={String(row[name] ?? "")} />,
+      })),
+    [sheetRows],
+  );
 
   const retrySync = async (id: string) => {
     setBusy(true);
-    try {
-      const res = await apiFetch(`/api/admin/submissions/${encodeURIComponent(id)}/cms-sync`, {
-        method: "POST",
-      });
-      const data = (await res.json().catch(() => ({}))) as {
-        success?: boolean;
-        cmsUrl?: string;
-        error?: string;
-      };
-      if (!res.ok || !data.success) {
-        toast.error(data.error || "CMS sync failed.");
-      } else {
-        toast.success("CMS link generated", { description: data.cmsUrl });
-        await loadAll();
-      }
-    } finally {
-      setBusy(false);
-    }
+    const result = await requestJson(`/api/admin/submissions/${encodeURIComponent(id)}/cms-sync`, {
+      method: "POST",
+    });
+    setBusy(false);
+    if (result.ok) toast.success("Published to the CMS.");
+    else toast.error(result.error);
+    await loadAll();
   };
 
   const syncAllStudentPages = async () => {
-    setSyncingPages(true);
-    try {
-      const res = await apiFetch("/api/admin/cms/sync-student-pages", { method: "POST" });
-      const data = (await res.json().catch(() => ({}))) as {
-        success?: boolean;
-        results?: StudentPageSyncResult[];
-        error?: string;
-      };
-      if (!res.ok || !data.success) {
-        toast.error(data.error || "Could not synchronize student WordPress pages.");
+    const results: StudentPageSyncResult[] = [];
+    let next: string | null = "";
+    setPageProgress("Updating pages…");
+    while (next !== null) {
+      const batch: ApiResult<StudentPageBatch> = await requestJson<StudentPageBatch>(
+        `/api/admin/cms/sync-student-pages?after=${encodeURIComponent(next)}`,
+        { method: "POST" },
+      );
+      if (!batch.ok) {
+        setPageProgress(null);
+        toast.error(`Stopped after ${results.length} student pages. ${batch.error}`);
         return;
       }
-      setStudentPageResults(Array.isArray(data.results) ? data.results : []);
-      const syncedCount = (data.results || []).filter((r) => r.synced).length;
-      toast.success(`Synchronized ${syncedCount} student WordPress page(s).`);
-      await loadAll();
-    } finally {
-      setSyncingPages(false);
+      results.push(...batch.data.results);
+      next = batch.data.next;
+      setStudentPageResults([...results]);
+      setPageProgress(`Updating pages… ${results.length} of ${batch.data.totalStudents}`);
     }
+    setPageProgress(null);
+    const synced = results.filter((r) => r.synced).length;
+    toast[synced === results.length ? "success" : "warning"](
+      `${synced} of ${results.length} student pages are up to date.`,
+    );
+    await loadAll();
   };
 
   return (
@@ -192,11 +183,10 @@ function AdminCmsPage() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-slate-900">
-            CMS &amp; Google Sheets Integration
+            CMS and Google Sheets
           </h1>
           <p className="mt-1 text-sm text-slate-600">
-            Monitor WordPress CMS publishing, initialize Google Sheets database tabs, and retry
-            pending synchronizations.
+            Check both connections and retry anything that did not go through.
           </p>
         </div>
         <button
@@ -209,12 +199,14 @@ function AdminCmsPage() {
         </button>
       </div>
 
+      {loadError && <Notice onRetry={() => void loadAll()}>{loadError}</Notice>}
+      {!status && !loadError && <LoadingPanel label="Checking connections…" />}
       {/* Health Cards */}
       {status && (
         <section className="grid gap-5 md:grid-cols-2">
           <div className="rounded-3xl border border-slate-200 bg-white p-6 space-y-3">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2 font-bold text-slate-900">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex min-w-0 items-center gap-2 break-all font-bold text-slate-900">
                 <Globe className="h-5 w-5 text-indigo-600" />
                 WordPress CMS ({status.wordpress.cmsOrigin || "Not Configured"})
               </div>
@@ -224,12 +216,12 @@ function AdminCmsPage() {
                 </span>
               ) : (
                 <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2.5 py-0.5 text-xs font-semibold text-amber-800">
-                  <XCircle className="h-3.5 w-3.5" /> Auth / Connection Attention
+                  <XCircle className="h-3.5 w-3.5" /> Needs attention
                 </span>
               )}
             </div>
             <p className="text-xs text-slate-600">
-              Configured: {status.wordpress.configured ? "Yes (Server Env)" : "No"} · Post Type:{" "}
+              Configured: {status.wordpress.configured ? "Yes" : "No"} · Post Type:{" "}
               <code>{status.wordpress.postType}</code>
               {status.wordpress.authenticatedUser
                 ? ` · Authenticated as ${status.wordpress.authenticatedUser}`
@@ -242,18 +234,18 @@ function AdminCmsPage() {
             )}
             <button
               type="button"
-              disabled={syncingPages}
+              disabled={pageProgress !== null}
               onClick={() => void syncAllStudentPages()}
               className="rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-60"
             >
-              {syncingPages ? "Syncing Student Pages..." : "Sync All Student WordPress Pages"}
+              {pageProgress ?? "Sync All Student WordPress Pages"}
             </button>
           </div>
 
           <div className="rounded-3xl border border-slate-200 bg-white p-6 space-y-3">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2 font-bold text-slate-900">
-                <Database className="h-5 w-5 text-emerald-600" />
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex min-w-0 items-center gap-2 break-all font-bold text-slate-900">
+                <Database className="h-5 w-5 text-emerald-700" />
                 Google Sheets + Apps Script DB
               </div>
               {(status.googleSheets.webhookConfigured && status.googleSheets.webhookReachable) ||
@@ -313,7 +305,7 @@ function AdminCmsPage() {
                     {student.name}
                     {student.applicationNumber ? ` (${student.applicationNumber})` : ""}
                   </p>
-                  <p className="text-slate-500">
+                  <p className="text-slate-600">
                     Videos synced: {student.videosSynced}
                     {student.wordpressPageId ? ` · Page ID ${student.wordpressPageId}` : ""}
                     {student.error ? ` · ${student.error}` : ""}
@@ -347,7 +339,7 @@ function AdminCmsPage() {
         </h2>
         {failedRows.length === 0 ? (
           <p className="text-xs text-emerald-700 font-medium">
-            All submissions are synchronized cleanly with CMS.
+            Every submission is up to date in the CMS.
           </p>
         ) : (
           <div className="divide-y divide-slate-100">
@@ -360,7 +352,7 @@ function AdminCmsPage() {
                   <p className="font-semibold text-slate-900">
                     {row.title} ({row.studentName})
                   </p>
-                  <p className="text-slate-500">
+                  <p className="text-slate-600">
                     Status: {row.cmsSyncStatus} {row.cmsSyncError ? `· ${row.cmsSyncError}` : ""}
                   </p>
                 </div>
@@ -383,7 +375,7 @@ function AdminCmsPage() {
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h2 className="text-base font-bold text-slate-900">Google Sheets Live Inspector</h2>
-            <p className="text-xs text-slate-500">
+            <p className="text-xs text-slate-600">
               Inspect rows directly from your Apps Script database tabs.
             </p>
           </div>
@@ -404,90 +396,43 @@ function AdminCmsPage() {
                 </button>
               ))}
             </div>
-            <div className="inline-flex rounded-lg border border-slate-200 p-0.5 text-[11px] font-semibold">
-              <button
-                type="button"
-                onClick={() => setInspectorView("table")}
-                className={`rounded-md px-2.5 py-1 ${
-                  inspectorView === "table" ? "bg-slate-900 text-white" : "text-slate-600"
-                }`}
-              >
-                Table
-              </button>
-              <button
-                type="button"
-                onClick={() => setInspectorView("json")}
-                className={`rounded-md px-2.5 py-1 ${
-                  inspectorView === "json" ? "bg-slate-900 text-white" : "text-slate-600"
-                }`}
-              >
-                JSON
-              </button>
-            </div>
           </div>
         </div>
-        {sheetError && (
-          <div className="rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-800">
-            {sheetError}
-          </div>
-        )}
-        {loadingSheet ? (
-          <p className="text-xs text-slate-500">Querying Apps Script database...</p>
-        ) : sheetRows.length === 0 ? (
-          <p className="text-xs text-slate-500">
-            Select a worksheet tab above to fetch live rows from your Google Apps Script Web App.
-          </p>
-        ) : inspectorView === "json" ? (
-          <pre className="max-h-72 overflow-auto rounded-2xl bg-slate-950 p-4 text-[11px] text-emerald-300">
-            {JSON.stringify(sheetRows.slice(0, 25), null, 2)}
-          </pre>
+        {sheetError && <Notice tone="warning">{sheetError}</Notice>}
+        {selectedTab === null ? (
+          <p className="text-xs text-slate-600">Choose a worksheet to see its rows.</p>
         ) : (
-          <div className="max-h-80 overflow-auto rounded-2xl border border-slate-200">
-            <table className="w-full text-left text-xs">
-              <thead className="sticky top-0 bg-slate-50 text-[11px] uppercase tracking-wide text-slate-500">
-                <tr>
-                  {Object.keys(sheetRows[0] || {}).map((col) => (
-                    <th key={col} className="whitespace-nowrap border-b border-slate-200 px-3 py-2">
-                      {col}
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {sheetRows.slice(0, 25).map((row, rowIndex) => (
-                  <tr key={rowIndex} className="hover:bg-slate-50">
-                    {Object.keys(sheetRows[0] || {}).map((col) => {
-                      const cell = String(row[col] ?? "");
-                      const isHttp = /^https?:\/\//i.test(cell);
-                      return (
-                        <td
-                          key={col}
-                          className="max-w-[260px] truncate whitespace-nowrap px-3 py-2 text-slate-700"
-                          title={cell}
-                        >
-                          {isHttp ? (
-                            <a
-                              href={cell}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="inline-flex items-center gap-1 font-semibold text-indigo-600 hover:underline"
-                            >
-                              Open Link
-                              <ExternalLink className="h-3 w-3 shrink-0" />
-                            </a>
-                          ) : (
-                            cell || "—"
-                          )}
-                        </td>
-                      );
-                    })}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          !sheetError && (
+            <DataTable
+              key={selectedTab}
+              name={`Sheet ${selectedTab}`}
+              columns={sheetColumns}
+              rows={sheetRows}
+              rowKey={(row) => JSON.stringify(row)}
+              loading={loadingSheet}
+              emptyMessage="This worksheet is empty."
+              searchPlaceholder="Search this worksheet"
+            />
+          )
         )}
       </section>
     </div>
+  );
+}
+
+function SheetCell({ value }: { value: string }) {
+  if (!/^https?:\/\//i.test(value)) {
+    return <span className="block max-w-64 truncate @4xl:whitespace-nowrap">{value || "—"}</span>;
+  }
+  return (
+    <a
+      href={value}
+      target="_blank"
+      rel="noreferrer"
+      className="inline-flex items-center gap-1 font-semibold text-indigo-700 hover:underline"
+    >
+      Open link
+      <ExternalLink className="h-3 w-3 shrink-0" aria-hidden="true" />
+    </a>
   );
 }

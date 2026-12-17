@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import {
   Area,
@@ -17,7 +17,10 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { formatDuration } from "../lib/videos";
+import { DataTable, type Column } from "../components/data-table";
+import { LoadingPanel, Notice } from "../components/feedback";
+import { requestJson } from "../lib/csrf-fetch";
+import { formatElapsed } from "../lib/videos";
 
 export const Route = createFileRoute("/admin/analytics")({
   head: () => ({
@@ -32,7 +35,8 @@ type AnalyticsPayload = {
     reviewedTotal: number;
     approvalRatePct: number;
     rejectionRatePct: number;
-    cmsSuccessRatePct: number;
+    /** Null until something has been sent to the CMS. */
+    cmsSuccessRatePct: number | null;
     cmsSynced: number;
     cmsFailed: number;
   };
@@ -69,44 +73,66 @@ type AnalyticsPayload = {
 
 const PIE_COLORS = ["#10b981", "#e11d48", "#f59e0b", "#6366f1"];
 
+type ReviewerRow = AnalyticsPayload["reviewerPerformance"][number];
+
+const REVIEWER_COLUMNS: Column<ReviewerRow>[] = [
+  {
+    id: "name",
+    header: "Reviewer",
+    required: true,
+    value: (row) => row.reviewerName,
+    cell: (row) => <span className="font-semibold text-slate-900">{row.reviewerName}</span>,
+  },
+  ...(
+    [
+      ["completed", "Completed"],
+      ["approved", "Approved"],
+      ["rejected", "Rejected"],
+      ["reupload", "New video requested"],
+    ] as const
+  ).map(([id, header]) => ({
+    id,
+    header,
+    value: (row: ReviewerRow) => row[id],
+    cell: (row: ReviewerRow) => row[id],
+  })),
+  {
+    id: "time",
+    header: "Average review time",
+    value: (row) => row.avgReviewTimeSec,
+    cell: (row) => (row.completed > 0 ? formatElapsed(row.avgReviewTimeSec) : "—"),
+  },
+];
+
 function AdminAnalyticsPage() {
   const [data, setData] = useState<AnalyticsPayload | null>(null);
-  const [mounted, setMounted] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
-  useEffect(() => {
-    setMounted(true);
-    fetch("/api/admin/analytics", { credentials: "include" })
-      .then((r) => (r.ok ? r.json() : null))
-      .then((d: AnalyticsPayload | null) => {
-        if (d) setData(d);
-      })
-      .catch(() => {});
+  const load = useCallback(async () => {
+    const result = await requestJson<AnalyticsPayload>("/api/admin/analytics");
+    if (result.ok) setData(result.data);
+    setLoadError(result.ok ? null : result.error);
   }, []);
+  useEffect(() => {
+    void load();
+  }, [load]);
 
-  if (!data) {
-    return (
-      <div className="rounded-3xl border border-slate-200 bg-white p-12 text-center text-sm text-slate-500">
-        Loading analytics telemetry...
-      </div>
-    );
-  }
+  if (loadError) return <Notice onRetry={() => void load()}>{loadError}</Notice>;
+  if (!data) return <LoadingPanel label="Loading analytics…" />;
 
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-2xl font-bold tracking-tight text-slate-900">
-          Analytics &amp; Performance Trends
-        </h1>
+        <h1 className="text-2xl font-bold tracking-tight text-slate-900">Analytics</h1>
         <p className="mt-1 text-sm text-slate-600">
-          Daily, weekly, and monthly upload volume alongside review outcome rates and CMS sync
-          reliability.
+          How many videos arrive, how reviews turn out, and how reliably they reach the CMS.
         </p>
       </div>
 
       {/* Top Rate KPIs */}
       <section className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <div className="rounded-2xl border border-slate-200 bg-white p-5">
-          <p className="text-xs font-semibold text-slate-500">Total Submissions</p>
+          <p className="text-xs font-semibold text-slate-600">Total Submissions</p>
           <p className="mt-1 text-3xl font-bold text-slate-900">{data.summary.totalSubmissions}</p>
         </div>
         <div className="rounded-2xl border border-emerald-200 bg-emerald-50/50 p-5">
@@ -122,12 +148,16 @@ function AdminAnalyticsPage() {
         <div className="rounded-2xl border border-indigo-200 bg-indigo-50/50 p-5">
           <p className="text-xs font-semibold text-indigo-700">CMS Upload Success Rate</p>
           <p className="mt-1 text-3xl font-bold text-indigo-900">
-            {data.summary.cmsSuccessRatePct}%
+            {data.summary.cmsSuccessRatePct === null ? "—" : `${data.summary.cmsSuccessRatePct}%`}
           </p>
         </div>
       </section>
 
-      {mounted && (
+      {data.summary.totalSubmissions === 0 ? (
+        <p className="rounded-2xl border border-dashed border-slate-300 bg-white p-10 text-center text-sm text-slate-600">
+          Charts appear once the first video has been submitted.
+        </p>
+      ) : (
         <section className="grid gap-6 lg:grid-cols-2">
           {/* Daily Upload Trend */}
           <div className="rounded-3xl border border-slate-200 bg-white p-5 shadow-xs">
@@ -294,44 +324,17 @@ function AdminAnalyticsPage() {
         </section>
       )}
 
-      {/* Reviewer Performance Table */}
-      <section className="rounded-3xl border border-slate-200 bg-white shadow-xs overflow-hidden">
-        <div className="border-b border-slate-100 px-6 py-4">
-          <h2 className="text-base font-bold text-slate-900">Reviewer Performance</h2>
-        </div>
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs">
-            <thead className="bg-slate-50 text-slate-500 uppercase tracking-wider">
-              <tr>
-                <th className="px-5 py-3 font-semibold">Reviewer</th>
-                <th className="px-5 py-3 font-semibold">Completed</th>
-                <th className="px-5 py-3 font-semibold">Approved</th>
-                <th className="px-5 py-3 font-semibold">Rejected</th>
-                <th className="px-5 py-3 font-semibold">Re-upload Requested</th>
-                <th className="px-5 py-3 font-semibold">Avg Review Time</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {data.reviewerPerformance.map((r) => (
-                <tr key={r.reviewerId}>
-                  <td className="px-5 py-3 font-semibold text-slate-900">{r.reviewerName}</td>
-                  <td className="px-5 py-3">{r.completed}</td>
-                  <td className="px-5 py-3 text-emerald-700 font-semibold">{r.approved}</td>
-                  <td className="px-5 py-3 text-rose-700 font-semibold">{r.rejected}</td>
-                  <td className="px-5 py-3 text-amber-700 font-semibold">{r.reupload}</td>
-                  <td className="px-5 py-3 font-mono">{formatDuration(r.avgReviewTimeSec)}</td>
-                </tr>
-              ))}
-              {data.reviewerPerformance.length === 0 && (
-                <tr>
-                  <td colSpan={6} className="px-5 py-8 text-center text-slate-500">
-                    No reviewer activity recorded yet.
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
-        </div>
+      <section className="space-y-3">
+        <h2 className="text-base font-bold text-slate-900">Reviewers</h2>
+        <DataTable
+          name="Reviewer performance"
+          columns={REVIEWER_COLUMNS}
+          rows={data.reviewerPerformance}
+          rowKey={(row) => row.reviewerId}
+          emptyMessage="No one has reviewed a submission yet."
+          searchPlaceholder="Reviewer name"
+          initialSort={{ column: "completed", direction: "desc" }}
+        />
       </section>
     </div>
   );

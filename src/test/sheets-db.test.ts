@@ -14,6 +14,7 @@ import {
 } from "@/server/sheets";
 import { metadataRepository } from "@/server/db-adapter";
 import { handleApiRequest } from "@/server/api";
+import { asUser } from "./helpers";
 
 describe("Google Sheets Metadata Database & Modular Adapter", () => {
   it("defines the spreadsheet tabs without storing password hashes", () => {
@@ -198,9 +199,13 @@ describe("Google Sheets Metadata Database & Modular Adapter", () => {
 
     try {
       const statusRes = await handleApiRequest(
-        new Request("http://localhost/api/sheets/status", { method: "GET" }),
+        new Request("http://localhost/api/sheets/status", { headers: asUser("u-1") }),
       );
       expect(statusRes.status).toBe(200);
+      const anonymousRes = await handleApiRequest(
+        new Request("http://localhost/api/sheets/status"),
+      );
+      expect(anonymousRes.status).toBe(401);
       const statusJson = (await statusRes.json()) as {
         configured: boolean;
         schemaTabs: string[];
@@ -213,7 +218,7 @@ describe("Google Sheets Metadata Database & Modular Adapter", () => {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
-            Authorization: "Bearer u-1",
+            ...asUser("u-1"),
           },
           body: JSON.stringify({ tag_name: "Architecture" }),
         }),
@@ -221,7 +226,7 @@ describe("Google Sheets Metadata Database & Modular Adapter", () => {
       expect(postRes.status).toBe(201);
 
       const getRes = await handleApiRequest(
-        new Request("http://localhost/api/cms/Tags?search=arch", { method: "GET" }),
+        new Request("http://localhost/api/cms/Tags?search=arch", { headers: asUser("u-2") }),
       );
       expect(getRes.status).toBe(200);
       const getData = (await getRes.json()) as { records: Record<string, string>[] };

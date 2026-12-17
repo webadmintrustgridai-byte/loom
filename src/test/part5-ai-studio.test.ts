@@ -4,6 +4,7 @@ import path from "node:path";
 import os from "node:os";
 import { evaluateBodyLanguageGuidance } from "../lib/product-video-compositor";
 import { analyzeSpeechTranscript } from "../server/ai-api";
+import { asUser } from "./helpers";
 
 describe("Part 5: AI Video Generation, Consent, Speech & Body Language Augmentation", () => {
   let tempDir: string;
@@ -31,7 +32,7 @@ describe("Part 5: AI Video Generation, Consent, Speech & Body Language Augmentat
     const { handleApiRequest } = await import("../server/api");
 
     const statusRes = await handleApiRequest(
-      new Request("http://localhost/api/ai/providers/status"),
+      new Request("http://localhost/api/ai/providers/status", { headers: asUser("u-1") }),
     );
     expect(statusRes.status).toBe(200);
     const status = (await statusRes.json()) as {
@@ -46,7 +47,7 @@ describe("Part 5: AI Video Generation, Consent, Speech & Body Language Augmentat
     const scriptRes = await handleApiRequest(
       new Request("http://localhost/api/ai/script", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...asUser("u-1") },
         body: JSON.stringify({ productName: "Loom Pro", durationSec: 30, language: "English" }),
       }),
     );
@@ -61,7 +62,7 @@ describe("Part 5: AI Video Generation, Consent, Speech & Body Language Augmentat
     const deniedRes = await handleApiRequest(
       new Request("http://localhost/api/ai/avatars", {
         method: "POST",
-        headers: { "Content-Type": "application/json", "x-user-id": "u-1" },
+        headers: { "Content-Type": "application/json", ...asUser("u-1") },
         body: JSON.stringify({
           name: "Ruba Twin",
           category: "authorized_resemblance",
@@ -75,7 +76,7 @@ describe("Part 5: AI Video Generation, Consent, Speech & Body Language Augmentat
     const okRes = await handleApiRequest(
       new Request("http://localhost/api/ai/avatars", {
         method: "POST",
-        headers: { "Content-Type": "application/json", "x-user-id": "u-1" },
+        headers: { "Content-Type": "application/json", ...asUser("u-1") },
         body: JSON.stringify({
           name: "Ruba Twin",
           category: "authorized_resemblance",

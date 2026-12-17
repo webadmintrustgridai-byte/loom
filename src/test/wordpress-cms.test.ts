@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { VideoRecord } from "@/server/types";
-import { createRegisteredUser, findUserById } from "@/server/users";
+import { createRegisteredUser, findUserById, updateRegisteredUser } from "@/server/users";
 import { ensureStudentWordPressPage, syncWordPressSubmission } from "@/server/wordpress";
 
 const video: VideoRecord = {
@@ -267,6 +267,19 @@ describe("private WordPress submission synchronization", () => {
             { status: 200 },
           );
         }
+        if (method === "GET" && url.includes("slug=")) {
+          return new Response(JSON.stringify([]), { status: 200 });
+        }
+        if (method === "GET" && url.includes("/wp-json/wp/v2/pages/205?")) {
+          return new Response(
+            JSON.stringify({
+              id: 205,
+              link: "https://cms.govenics.com/student-video-assessment/student-stu-test001/",
+              content: { raw: storedPageContent },
+            }),
+            { status: 200 },
+          );
+        }
         if (method === "POST" && url.endsWith("/wp-json/wp/v2/pages")) {
           const parsed = JSON.parse(String(init?.body || "{}")) as {
             content?: string;
@@ -357,6 +370,20 @@ describe("private WordPress submission synchronization", () => {
       expect(storedPageContent.indexOf("vid-001")).toBeLessThan(
         storedPageContent.indexOf("vid-002"),
       );
+
+      // Step 3: Publishing an older video must not undo a corrected application number
+      updateRegisteredUser(student.id, { applicationNumber: "STU-FIXED01" });
+      const res3 = await syncWordPressSubmission({
+        ...video,
+        id: "vid-001",
+        ownerId: student.id,
+        applicationNumber: "STU-TEST001",
+        author: { id: student.id, name: student.name, email: student.email },
+        submissionStatus: "Approved",
+      });
+      expect(res3.synced).toBe(true);
+      expect(findUserById(student.id)?.applicationNumber).toBe("STU-FIXED01");
+      expect(storedPageContent).toContain("STU-FIXED01");
     } finally {
       if (prevUsersDb === undefined) delete process.env["USERS_DATABASE_FILE"];
       else process.env["USERS_DATABASE_FILE"] = prevUsersDb;

@@ -1,8 +1,11 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { createFileRoute } from "@tanstack/react-router";
-import { AlertCircle, CheckCircle2, Mail, Save, UserCircle2 } from "lucide-react";
+import { CheckCircle2, Save, UserCircle2 } from "lucide-react";
 import { toast } from "sonner";
-import { useStudentStore } from "../lib/student-store";
+import { Notice } from "../components/feedback";
+import { TextField } from "../components/form-field";
+import { PasswordForm } from "../components/password-form";
+import { isDelivered, useStudentStore } from "../lib/student-store";
 import { validateFullName, validatePhone } from "../lib/validation";
 
 export const Route = createFileRoute("/student/profile")({
@@ -28,10 +31,9 @@ function StudentProfilePage() {
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
-  const completedVideos = assignments.filter((assignment) => {
-    const match = submissions.find((s) => s.assignmentId === assignment.id);
-    return match?.cmsSyncStatus === "synced" && Boolean(match.cmsMediaId);
-  }).length;
+  const completedVideos = assignments.filter((assignment) =>
+    isDelivered(submissions.find((s) => s.assignmentId === assignment.id)),
+  ).length;
   const completionPercentage = Math.round((completedVideos / assignments.length) * 100);
 
   const handleSave = async (e: FormEvent) => {
@@ -46,7 +48,7 @@ function StudentProfilePage() {
 
     if (Object.keys(errors).length > 0) {
       setFieldErrors(errors);
-      setFormError("Please fix the validation errors before saving.");
+      setFormError("Please correct the highlighted fields before saving.");
       return;
     }
 
@@ -59,14 +61,14 @@ function StudentProfilePage() {
     setSaving(false);
 
     if (!res.ok) {
-      setFormError(res.error || "Could not update profile.");
+      setFormError(res.error || "We could not update your profile.");
       if (res.fieldErrors) setFieldErrors(res.fieldErrors);
       return;
     }
 
     setName(nCheck.normalized);
     setPhone(pCheck.normalized);
-    toast.success("Student profile updated successfully.");
+    toast.success("Your profile has been updated.");
   };
 
   return (
@@ -79,7 +81,7 @@ function StudentProfilePage() {
           <div>
             <h1 className="text-2xl font-bold tracking-tight text-slate-900">Student Profile</h1>
             <p className="mt-0.5 text-sm text-slate-600">
-              Verified candidate identity and five-video assessment completion status.
+              Your details and your progress with the five videos.
             </p>
           </div>
         </div>
@@ -91,40 +93,21 @@ function StudentProfilePage() {
       </div>
 
       <form
-        onSubmit={handleSave}
+        onSubmit={(event) => void handleSave(event)}
         className="space-y-5 rounded-3xl border border-slate-200 bg-white p-6 shadow-xs"
         noValidate
       >
-        {formError && (
-          <div className="flex items-start gap-2 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">
-            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-            <span>{formError}</span>
-          </div>
-        )}
+        {formError && <Notice>{formError}</Notice>}
 
         <div className="grid gap-4 sm:grid-cols-2">
-          <div>
-            <label className="block text-xs font-semibold text-slate-700">Student ID</label>
-            <input
-              type="text"
-              disabled
-              value={user?.id || ""}
-              className="mt-1.5 w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 font-mono text-sm text-slate-500"
-            />
-          </div>
-
-          <div>
-            <label className="block text-xs font-semibold text-slate-700">Email Address</label>
-            <div className="relative mt-1.5">
-              <Mail className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-              <input
-                type="email"
-                disabled
-                value={user?.email || ""}
-                className="w-full rounded-xl border border-slate-200 bg-slate-50 py-2.5 pl-10 pr-3.5 text-sm text-slate-500"
-              />
-            </div>
-          </div>
+          <TextField
+            className="sm:col-span-2"
+            label="Email address"
+            type="email"
+            value={user?.email ?? ""}
+            readOnly
+            hint="Your email address identifies your account and cannot be changed."
+          />
 
           <div className="sm:col-span-2">
             <div className="flex items-center justify-between text-xs font-semibold text-slate-700">
@@ -134,7 +117,7 @@ function StudentProfilePage() {
               </span>
             </div>
             <div className="mt-2 flex items-center gap-3 rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3">
-              <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
+              <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-700" />
               <div className="h-2.5 flex-1 overflow-hidden rounded-full bg-slate-200">
                 <div
                   className="h-full rounded-full bg-emerald-500 transition-all"
@@ -145,37 +128,25 @@ function StudentProfilePage() {
             </div>
           </div>
 
-          <div>
-            <label htmlFor="profile-name" className="block text-xs font-semibold text-slate-700">
-              Student Name *
-            </label>
-            <input
-              id="profile-name"
-              type="text"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              className="mt-1.5 w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm outline-none focus:border-indigo-500"
-            />
-            {fieldErrors["name"] && (
-              <p className="mt-1 text-xs text-rose-600">{fieldErrors["name"]}</p>
-            )}
-          </div>
-
-          <div>
-            <label htmlFor="profile-phone" className="block text-xs font-semibold text-slate-700">
-              Phone Number *
-            </label>
-            <input
-              id="profile-phone"
-              type="tel"
-              value={phone}
-              onChange={(e) => setPhone(e.target.value)}
-              className="mt-1.5 w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm outline-none focus:border-indigo-500"
-            />
-            {fieldErrors["phone"] && (
-              <p className="mt-1 text-xs text-rose-600">{fieldErrors["phone"]}</p>
-            )}
-          </div>
+          <TextField
+            label="Full name"
+            required
+            maxLength={100}
+            autoComplete="name"
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            error={fieldErrors["name"]}
+          />
+          <TextField
+            label="Phone number"
+            required
+            type="tel"
+            maxLength={24}
+            autoComplete="tel"
+            value={phone}
+            onChange={(e) => setPhone(e.target.value)}
+            error={fieldErrors["phone"]}
+          />
         </div>
 
         <button
@@ -184,9 +155,23 @@ function StudentProfilePage() {
           className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-indigo-700 disabled:opacity-60"
         >
           <Save className="h-4 w-4" />
-          {saving ? "Saving..." : "Save Profile"}
+          {saving ? "Saving…" : "Save profile"}
         </button>
       </form>
+
+      <section className="space-y-4 rounded-3xl border border-slate-200 bg-white p-6">
+        <div>
+          <h2 className="text-base font-bold text-slate-900">Change password</h2>
+          <p className="mt-1 text-xs text-slate-600">This signs you out on every other device.</p>
+        </div>
+        <div className="max-w-sm">
+          <PasswordForm
+            endpoint="/api/student/auth/password"
+            askCurrent
+            onSuccess={() => toast.success("Your password has been changed.")}
+          />
+        </div>
+      </section>
     </div>
   );
 }

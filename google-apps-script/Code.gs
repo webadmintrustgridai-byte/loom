@@ -89,6 +89,7 @@ const SCHEMA = {
     "rejection_reason",
     "resubmission_count",
     "updated_at",
+    "candidate_id",
   ],
   Submissions: [
     "submission_id",
@@ -121,6 +122,7 @@ const SCHEMA = {
     "comments",
     "rejection_reason",
     "resubmission_count",
+    "candidate_id",
   ],
   VideoLinks: [
     "video_id",
@@ -145,6 +147,7 @@ const SCHEMA = {
     "review_status",
     "submitted_at",
     "updated_at",
+    "candidate_id",
   ],
   AssessmentTopics: [
     "topic_id",
@@ -585,6 +588,7 @@ function syncVideoLinksRow(ss, payload) {
       existing && existing.submitted_at,
     ),
     updated_at: new Date().toISOString(),
+    candidate_id: pickNonEmpty(payload.candidate_id, existing && existing.candidate_id),
   };
 
   upsertRow(linkSheet, "VideoLinks", "video_id", linkRecord);
@@ -1519,6 +1523,7 @@ function doPost(e) {
         resubmission_count: video.resubmissionCount || 0,
         created_at: video.createdAt || new Date().toISOString(),
         updated_at: video.updatedAt || new Date().toISOString(),
+        candidate_id: video.candidateId || "",
       };
     } else if (body.entity && SCHEMA[body.entity]) {
       tab = body.entity;
@@ -1658,9 +1663,15 @@ function doPost(e) {
     ) {
       const video = body.video;
       const subSheet = getOrCreateSheet(ss, "Submissions");
-      const existingSub = findRowById(subSheet, "Submissions", "submission_id", record.video_id);
+      // One row per submission: use the app's submission ID, or the row that already has this video.
+      const existingSub =
+        findRowById(subSheet, "Submissions", "submission_id", video.submissionId || record.video_id) ||
+        findRowById(subSheet, "Submissions", "video_id", record.video_id);
+      const submissionId =
+        video.submissionId || (existingSub && existingSub.submission_id) || record.video_id;
       const submission = {
-        submission_id: record.video_id,
+        candidate_id: record.candidate_id || (existingSub && existingSub.candidate_id) || "",
+        submission_id: submissionId,
         student_id: record.owner_id,
         student_name: record.author_name,
         student_email: record.author_email,
@@ -1694,9 +1705,15 @@ function doPost(e) {
       };
       upsertRow(subSheet, "Submissions", "submission_id", submission);
 
+      if (submissionId !== record.video_id) {
+        // Remove the duplicate row that earlier versions created under the video ID.
+        deleteRowById(subSheet, "Submissions", "submission_id", record.video_id);
+      }
+
       syncVideoLinksRow(ss, {
         video_id: record.video_id,
-        submission_id: record.video_id,
+        submission_id: submissionId,
+        candidate_id: record.candidate_id,
         student_id: record.owner_id,
         student_name: record.author_name,
         student_email: record.author_email,
@@ -1751,8 +1768,10 @@ function doPost(e) {
       syncUserVideoLinks(ss, record.student_id, record.student_email);
     }
 
-    if (body.entity === "video" && action === "upload") notifyReviewers(record);
+    const sendsOwnEmails = body.entity === "video" && body.video.suppressEmails === true;
+    if (body.entity === "video" && action === "upload" && !sendsOwnEmails) notifyReviewers(record);
     if (
+      !sendsOwnEmails &&
       body.entity === "video" &&
       action === "update" &&
       previousVideo &&

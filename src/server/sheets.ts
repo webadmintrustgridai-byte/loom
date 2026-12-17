@@ -1,4 +1,6 @@
 import crypto from "node:crypto";
+import { fetchWithTimeout } from "./background";
+import { centralAuth, isCentralAuthEnabled } from "./central-auth";
 import type { VideoRecord } from "./types";
 
 export const SHEET_SCHEMA = {
@@ -61,6 +63,7 @@ export const SHEET_SCHEMA = {
     "rejection_reason",
     "resubmission_count",
     "updated_at",
+    "candidate_id",
   ],
   Submissions: [
     "submission_id",
@@ -93,6 +96,7 @@ export const SHEET_SCHEMA = {
     "comments",
     "rejection_reason",
     "resubmission_count",
+    "candidate_id",
   ],
   VideoLinks: [
     "video_id",
@@ -117,6 +121,7 @@ export const SHEET_SCHEMA = {
     "review_status",
     "submitted_at",
     "updated_at",
+    "candidate_id",
   ],
   Reviews: [
     "review_id",
@@ -193,6 +198,8 @@ export type SheetUserPayload = {
 
 export type SheetVideoPayload = {
   id: string;
+  candidateId?: string | undefined;
+  submissionId?: string | undefined;
   title: string;
   description?: string | undefined;
   ownerId: string;
@@ -292,7 +299,11 @@ export function buildVideoLinks(input: {
   };
 }
 
-export function buildSheetVideoPayload(v: VideoRecord, appOrigin?: string): SheetVideoPayload {
+export function buildSheetVideoPayload(
+  v: VideoRecord,
+  appOrigin?: string,
+  submissionId?: string,
+): SheetVideoPayload {
   const links = buildVideoLinks({
     videoId: v.id,
     cmsUrl: v.cmsUrl,
@@ -302,9 +313,13 @@ export function buildSheetVideoPayload(v: VideoRecord, appOrigin?: string): Shee
 
   return {
     id: v.id,
+    ...(submissionId ? { submissionId } : {}),
     title: v.title,
     description: v.description,
     ownerId: v.ownerId,
+    ...(v.candidateId || v.author.candidateId
+      ? { candidateId: v.candidateId || v.author.candidateId }
+      : {}),
     authorName: v.author.name,
     authorEmail: v.author.email,
     authorPhone: v.studentPhone || v.author.phone,
@@ -410,7 +425,48 @@ function base64UrlEncode(input: string | Buffer): string {
     .replace(/\//g, "_");
 }
 
-async function postWebhook(payload: Record<string, unknown>): Promise<SheetSyncResult> {
+type WebhookPayload = Record<string, unknown> & {
+  record?: Record<string, unknown>;
+  user?: Record<string, unknown>;
+  video?: Record<string, unknown>;
+};
+
+/** Saves the record in Supabase first, so a failed Google Sheets write is retried, not lost. */
+async function postWebhook(payload: WebhookPayload): Promise<SheetSyncResult> {
+  if (!isCentralAuthEnabled() || !process.env["GOOGLE_SHEETS_WEBHOOK_URL"]?.trim()) {
+    return sendWebhook(payload);
+  }
+  const entity = String(payload["entity"]);
+  const record = payload.user ?? payload.video ?? payload.record ?? {};
+  const idColumn = SHEET_SCHEMA[entity as SheetTabName]?.[0];
+  const recordId = record["id"] ?? (idColumn ? record[idColumn] : undefined);
+  const candidateId = record["candidateId"] || record["candidate_id"];
+  try {
+    const outcome = await centralAuth.syncRecord(
+      {
+        recordType: entity,
+        // Each payload is a full copy of the record, so only the latest one needs to be kept.
+        recordKey: String(recordId ?? `${String(payload["action"])}:${crypto.randomUUID()}`),
+        candidateId: typeof candidateId === "string" ? candidateId : null,
+        payload,
+      },
+      sendWebhook,
+    );
+    return outcome.state === "synced"
+      ? { synced: true, provider: "webhook" }
+      : { synced: false, provider: "webhook", reason: outcome.error };
+  } catch (error) {
+    console.warn("[sheets] Supabase did not store the sync record; sending directly.", error);
+    return sendWebhook(payload);
+  }
+}
+
+/** Sends again what Google Sheets has not confirmed yet. Run by the daily cron. */
+export function retryPendingSheetSyncs() {
+  return centralAuth.retryPending(sendWebhook, 40);
+}
+
+async function sendWebhook(payload: Record<string, unknown>): Promise<SheetSyncResult> {
   const webhookUrl = process.env["GOOGLE_SHEETS_WEBHOOK_URL"]?.trim();
   if (!webhookUrl) return { synced: false, reason: "Webhook not configured" };
   const secret = process.env["GOOGLE_SHEETS_WEBHOOK_SECRET"]?.trim();
@@ -423,7 +479,7 @@ async function postWebhook(payload: Record<string, unknown>): Promise<SheetSyncR
   }
 
   try {
-    const res = await fetch(webhookUrl, {
+    const res = await fetchWithTimeout(webhookUrl, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ ...payload, apiSecret: secret }),
@@ -474,7 +530,7 @@ async function getGoogleAccessToken(clientEmail: string, privateKeyRaw: string):
   const signature = base64UrlEncode(signer.sign(privateKey));
   const assertion = `${signInput}.${signature}`;
 
-  const tokenRes = await fetch("https://oauth2.googleapis.com/token", {
+  const tokenRes = await fetchWithTimeout("https://oauth2.googleapis.com/token", {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({
@@ -512,7 +568,7 @@ async function sheetsFetch(url: string, init: RequestInit = {}): Promise<Respons
 
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     const accessToken = await getGoogleAccessToken(cfg.clientEmail, cfg.privateKey);
-    const res = await fetch(url, {
+    const res = await fetchWithTimeout(url, {
       ...init,
       headers: {
         Authorization: `Bearer ${accessToken}`,
@@ -801,7 +857,7 @@ export async function insertRecord<T extends Record<string, unknown>>(
     await sheetsFetch(
       `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
         cfg.spreadsheetId,
-      )}/values/${encodeURIComponent(range)}:append?valueInputOption=USER_ENTERED`,
+      )}/values/${encodeURIComponent(range)}:append?valueInputOption=RAW`,
       {
         method: "POST",
         body: JSON.stringify({ values: [rowValues] }),
@@ -840,7 +896,7 @@ export async function updateRecord(
     await sheetsFetch(
       `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
         cfg.spreadsheetId,
-      )}/values/${encodeURIComponent(range)}?valueInputOption=USER_ENTERED`,
+      )}/values/${encodeURIComponent(range)}?valueInputOption=RAW`,
       {
         method: "PUT",
         body: JSON.stringify({ values: [rowValues] }),
@@ -907,7 +963,7 @@ export async function testSheetsConnection(): Promise<SheetsConnectionStatus> {
 
   if (webhookUrl) {
     try {
-      const res = await fetch(webhookUrl, { method: "GET" });
+      const res = await fetchWithTimeout(webhookUrl, { method: "GET" }, 8_000);
       webhookReachable = res.ok;
     } catch {
       webhookReachable = false;
@@ -1119,9 +1175,13 @@ export async function syncVideoToGoogleSheets(
   const videoLink = video.videoLink || links.videoLink;
   const webhookVideo = {
     id: video.id,
+    submissionId: video.submissionId,
+    // The app emails reviewers itself; without this the script would send a second message.
+    suppressEmails: true,
     title: video.title,
     description: video.description,
     ownerId: video.ownerId,
+    candidateId: video.candidateId,
     authorName: video.authorName,
     authorEmail: video.authorEmail,
     authorPhone: video.authorPhone,
@@ -1165,9 +1225,11 @@ export async function syncVideoToGoogleSheets(
   }
 
   try {
+    const submissionId = video.submissionId || video.id;
     const videoLinksRow = {
       video_id: video.id,
-      submission_id: video.id,
+      candidate_id: video.candidateId || "",
+      submission_id: submissionId,
       student_id: video.ownerId,
       student_name: video.authorName,
       student_email: video.authorEmail,
@@ -1195,6 +1257,7 @@ export async function syncVideoToGoogleSheets(
         "Videos",
         {
           video_id: video.id,
+          candidate_id: video.candidateId || "",
           title: video.title,
           description: video.description || "",
           owner_id: video.ownerId,
@@ -1234,7 +1297,8 @@ export async function syncVideoToGoogleSheets(
       await insertRecord(
         "Submissions",
         {
-          submission_id: video.id,
+          submission_id: submissionId,
+          candidate_id: video.candidateId || "",
           student_id: video.ownerId,
           student_name: video.authorName,
           student_email: video.authorEmail,
@@ -1270,6 +1334,7 @@ export async function syncVideoToGoogleSheets(
       await insertRecord("VideoLinks", videoLinksRow, ["video_id"]);
     } else if (action === "update") {
       await updateRecord("Videos", "video_id", video.id, {
+        candidate_id: video.candidateId || "",
         title: video.title,
         description: video.description || "",
         category_id: video.category,
@@ -1294,7 +1359,7 @@ export async function syncVideoToGoogleSheets(
         resubmission_count: video.resubmissionCount || 0,
         updated_at: video.updatedAt,
       });
-      await updateRecord("Submissions", "submission_id", video.id, {
+      await updateRecord("Submissions", "submission_id", submissionId, {
         topic_id: video.assignmentId || "",
         title: video.title,
         submission_method: video.submissionMethod || "",
@@ -1318,7 +1383,7 @@ export async function syncVideoToGoogleSheets(
       }
     } else if (action === "delete") {
       await deleteRecord("Videos", "video_id", video.id);
-      await deleteRecord("Submissions", "submission_id", video.id);
+      await deleteRecord("Submissions", "submission_id", submissionId);
       await deleteRecord("VideoLinks", "video_id", video.id);
     }
 
@@ -1448,6 +1513,7 @@ export async function syncSubmissionToGoogleSheets(
   sub: {
     submissionId: string;
     studentId: string;
+    candidateId?: string | undefined;
     studentName: string;
     studentEmail: string;
     studentPhone: string;
@@ -1488,6 +1554,7 @@ export async function syncSubmissionToGoogleSheets(
   const videoLink = sub.videoLink || links.videoLink;
   const row = {
     submission_id: sub.submissionId,
+    candidate_id: sub.candidateId || "",
     student_id: sub.studentId,
     student_name: sub.studentName,
     student_email: sub.studentEmail,
@@ -1525,6 +1592,7 @@ export async function syncSubmissionToGoogleSheets(
     try {
       const videoLinksRow = {
         video_id: sub.videoId,
+        candidate_id: sub.candidateId || "",
         submission_id: sub.submissionId,
         student_id: sub.studentId,
         student_name: sub.studentName,
@@ -1724,7 +1792,7 @@ export async function querySheetsViaAppsScript(
     };
   }
   try {
-    const res = await fetch(webhookUrl, {
+    const res = await fetchWithTimeout(webhookUrl, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({

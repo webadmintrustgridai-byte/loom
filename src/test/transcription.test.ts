@@ -4,6 +4,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
+import { asUser, buildWebm } from "./helpers";
 
 describe("Automatic Speech-to-Text Transcription", () => {
   let tempDir: string;
@@ -41,18 +42,14 @@ describe("Automatic Speech-to-Text Transcription", () => {
     expect(statusJson.provider).toBeNull();
 
     const formData = new FormData();
-    formData.append(
-      "file",
-      new Blob([Buffer.from("RIFF....WAVEfmt ")], { type: "video/webm" }),
-      "demo.webm",
-    );
+    formData.append("file", new Blob([buildWebm(5)], { type: "video/webm" }), "demo.webm");
     formData.append("title", "Unconfigured STT Test");
     formData.append("autoTranscribe", "false");
 
     const uploadRes = await handleApiRequest(
       new Request("http://localhost/api/videos/upload", {
         method: "POST",
-        headers: { "x-user-id": "u-1" },
+        headers: { ...asUser("u-1") },
         body: formData,
       }),
     );
@@ -69,11 +66,7 @@ describe("Automatic Speech-to-Text Transcription", () => {
     const { handleApiRequest } = await import("../server/api");
 
     const formData = new FormData();
-    formData.append(
-      "file",
-      new Blob([Buffer.from("webm-binary-content")], { type: "video/webm" }),
-      "private-note.webm",
-    );
+    formData.append("file", new Blob([buildWebm(5)], { type: "video/webm" }), "private-note.webm");
     formData.append("title", "Private Note");
     formData.append("visibility", "private");
     formData.append("language", "es");
@@ -82,7 +75,7 @@ describe("Automatic Speech-to-Text Transcription", () => {
     const uploadRes = await handleApiRequest(
       new Request("http://localhost/api/videos/upload", {
         method: "POST",
-        headers: { "x-user-id": "u-owner-1" },
+        headers: { ...asUser("u-2") },
         body: formData,
       }),
     );
@@ -95,7 +88,7 @@ describe("Automatic Speech-to-Text Transcription", () => {
     // Another user cannot read private transcript
     const forbiddenRes = await handleApiRequest(
       new Request(`http://localhost/api/videos/${uploadJson.video.id}/transcript`, {
-        headers: { "x-user-id": "u-other-user" },
+        headers: { ...asUser("u-4") },
       }),
     );
     expect(forbiddenRes.status).toBe(403);
@@ -103,7 +96,7 @@ describe("Automatic Speech-to-Text Transcription", () => {
     // Owner can read transcript status
     const ownerRes = await handleApiRequest(
       new Request(`http://localhost/api/videos/${uploadJson.video.id}/transcript`, {
-        headers: { "x-user-id": "u-owner-1" },
+        headers: { ...asUser("u-2") },
       }),
     );
     expect(ownerRes.status).toBe(200);
@@ -121,18 +114,14 @@ describe("Automatic Speech-to-Text Transcription", () => {
     const { processTranscriptionJob } = await import("../server/transcription");
 
     const formData = new FormData();
-    formData.append(
-      "file",
-      new Blob([Buffer.from("audio-bytes")], { type: "video/webm" }),
-      "speech.webm",
-    );
+    formData.append("file", new Blob([buildWebm(5)], { type: "video/webm" }), "speech.webm");
     formData.append("title", "Speech Video");
     formData.append("autoTranscribe", "false");
 
     const uploadRes = await handleApiRequest(
       new Request("http://localhost/api/videos/upload", {
         method: "POST",
-        headers: { "x-user-id": "u-1" },
+        headers: { ...asUser("u-1") },
         body: formData,
       }),
     );

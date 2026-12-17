@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { blobSource, readContainerDuration, withWebmDuration } from "./video-container";
 import {
   createInitialAttireSettings,
   createInitialBackgroundSettings,
@@ -157,21 +158,21 @@ function formatMediaError(err: unknown, context: "screen" | "camera" | "mic" | "
       return "Media permission was denied by the browser.";
     }
     if (name === "NotFoundError" || name === "DevicesNotFoundError") {
-      if (context === "camera") return "No camera device was detected on this system.";
-      if (context === "mic") return "No microphone device was detected on this system.";
-      return "Requested media device could not be found.";
+      if (context === "camera") return "No camera was found on this device.";
+      if (context === "mic") return "No microphone was found on this device.";
+      return "The selected camera or microphone was not found.";
     }
     if (name === "NotReadableError" || name === "TrackStartError") {
       return "Camera or microphone is already in use by another application or browser tab.";
     }
     if (name === "OverconstrainedError") {
-      return "The selected camera or resolution constraint is not supported by your hardware.";
+      return "Your camera does not support the selected quality. Choose a lower quality or another camera.";
     }
     if (name === "AbortError") {
-      return "Capture setup was cancelled before recording started.";
+      return "Recording was cancelled before it started.";
     }
   }
-  return err instanceof Error ? err.message : "Unable to access media devices.";
+  return err instanceof Error ? err.message : "We could not access your camera or microphone.";
 }
 
 function clampPipLayout(layout: PipLayout): PipLayout {
@@ -720,7 +721,8 @@ export function useRecorder(
   const enableCameraPreview = useCallback(
     async (deviceId?: string) => {
       if (!hasUserMediaApi()) {
-        const msg = "Camera capture (getUserMedia) is not supported in this browser.";
+        const msg =
+          "This browser cannot use your camera. Please use an up-to-date version of Chrome, Edge, Firefox or Safari.";
         setPermissions((p) => ({ ...p, camera: "unsupported" }));
         setError(msg);
         return null;
@@ -905,13 +907,17 @@ export function useRecorder(
 
       try {
         if (!window.isSecureContext) {
-          throw new Error("Screen and camera capture require HTTPS or localhost.");
+          throw new Error("Recording only works on a secure (https) address.");
         }
         if (typeof MediaRecorder === "undefined") {
-          throw new Error("MediaRecorder API is not supported in this browser.");
+          throw new Error(
+            "This browser cannot record video. Please use an up-to-date version of Chrome, Edge, Firefox or Safari.",
+          );
         }
         if (!navigator.mediaDevices) {
-          throw new Error("Media devices API is unavailable in this browser.");
+          throw new Error(
+            "This browser cannot record video. Please use an up-to-date version of Chrome, Edge, Firefox or Safari.",
+          );
         }
 
         // Automatically ensure default background settings & segmenter are active when recording starts
@@ -1032,7 +1038,9 @@ export function useRecorder(
         // 1. CAMERA ONLY MODE (Composited with Video Background + Presenter Name Overlay)
         if (mode === "camera") {
           if (!hasUserMediaApi()) {
-            throw new Error("Camera capture (getUserMedia) is not supported in this browser.");
+            throw new Error(
+              "This browser cannot use your camera. Please use an up-to-date version of Chrome, Edge, Firefox or Safari.",
+            );
           }
 
           let camStream: MediaStream;
@@ -1107,7 +1115,7 @@ export function useRecorder(
             canvas.width = dims.width;
             canvas.height = dims.height;
             const ctx = canvas.getContext("2d");
-            if (!ctx) throw new Error("Could not initialize 2D canvas context.");
+            if (!ctx) throw new Error("The recording could not start. Please try again.");
 
             const camVid = document.createElement("video");
             camVid.autoplay = true;
@@ -1173,7 +1181,9 @@ export function useRecorder(
         // 1B. AUDIO-ONLY RECORDING MODE (Microphone stream + Studio Visualizer canvas track when supported)
         else if (mode === "audio") {
           if (!hasUserMediaApi()) {
-            throw new Error("Microphone capture (getUserMedia) is not supported in this browser.");
+            throw new Error(
+              "This browser cannot use your microphone. Please use an up-to-date version of Chrome, Edge, Firefox or Safari.",
+            );
           }
           micStream = await acquireMic();
           if (!micStream || micStream.getAudioTracks().length === 0) {
@@ -1187,7 +1197,7 @@ export function useRecorder(
             canvas.width = 1280;
             canvas.height = 720;
             const ctx = canvas.getContext("2d");
-            if (!ctx) throw new Error("Could not initialize 2D canvas context.");
+            if (!ctx) throw new Error("The recording could not start. Please try again.");
             hiddenElementsRef.current = { canvas };
 
             startCompositorTicker(canvas, (now) => {
@@ -1250,7 +1260,9 @@ export function useRecorder(
         // 2. FULL SCREEN VIDEO MODE (Composited with Presenter Name Overlay when supported)
         else if (mode === "screen") {
           if (!hasDisplayMediaApi()) {
-            throw new Error("Screen capture (getDisplayMedia) is not supported in this browser.");
+            throw new Error(
+              "This browser cannot record your screen. Please record with your camera instead.",
+            );
           }
 
           let dispStream: MediaStream;
@@ -1292,7 +1304,7 @@ export function useRecorder(
             canvas.width = dims.width;
             canvas.height = dims.height;
             const ctx = canvas.getContext("2d");
-            if (!ctx) throw new Error("Could not initialize 2D canvas context.");
+            if (!ctx) throw new Error("The recording could not start. Please try again.");
 
             const screenVid = document.createElement("video");
             screenVid.autoplay = true;
@@ -1341,10 +1353,14 @@ export function useRecorder(
         // 3. PRESENTATION MODE (Screen + Segmented Movable/Resizable Camera PiP + Lower-Third)
         else {
           if (!hasDisplayMediaApi()) {
-            throw new Error("Screen capture (getDisplayMedia) is not supported in this browser.");
+            throw new Error(
+              "This browser cannot record your screen. Please record with your camera instead.",
+            );
           }
           if (!capabilities.canvasCaptureSupported) {
-            throw new Error("Canvas stream compositing is not supported in this browser.");
+            throw new Error(
+              "This browser cannot record your screen and camera together. Please record with your camera instead.",
+            );
           }
 
           let dispStream: MediaStream;
@@ -1414,7 +1430,7 @@ export function useRecorder(
           canvas.height = dims.height;
           const ctx = canvas.getContext("2d");
           if (!ctx) {
-            throw new Error("Could not initialize 2D canvas context for Presentation Mode.");
+            throw new Error("Screen and camera recording could not start. Please try again.");
           }
 
           const screenVid = document.createElement("video");
@@ -1571,10 +1587,13 @@ export function useRecorder(
             ];
         const selectedMime = supportedMimes.find((m) => MediaRecorder.isTypeSupported(m)) || "";
 
-        const rec = new MediaRecorder(
-          recordStream,
-          selectedMime ? { mimeType: selectedMime } : undefined,
-        );
+        // Set explicitly because browser defaults differ widely. These keep a three-minute
+        // answer clear while staying small enough to upload on a home connection.
+        const rec = new MediaRecorder(recordStream, {
+          ...(selectedMime ? { mimeType: selectedMime } : {}),
+          videoBitsPerSecond: dims.height > 720 ? 2_500_000 : 1_200_000,
+          audioBitsPerSecond: 64_000,
+        });
 
         chunksRef.current = [];
         rec.ondataavailable = (e) => {
@@ -1584,7 +1603,7 @@ export function useRecorder(
         };
 
         rec.onerror = () => {
-          setError("A MediaRecorder encoding error occurred during capture.");
+          setError("Something went wrong while recording. Please record your video again.");
         };
 
         rec.onstop = () => {
@@ -1593,18 +1612,29 @@ export function useRecorder(
           stopTracks();
 
           const finalMime = rec.mimeType || selectedMime || "video/webm";
-          const blob = new Blob(chunksRef.current, { type: finalMime });
-          const url = URL.createObjectURL(blob);
-          resultUrlRef.current = url;
-
-          setResult({
-            url,
-            blob,
-            mimeType: finalMime,
-            durationSec: Math.max(1, finalDuration),
-            sizeBytes: blob.size,
-          });
-          updateStatus("stopped");
+          const recorded = new Blob(chunksRef.current, { type: finalMime });
+          void (async () => {
+            // The clock keeps running when the browser stops sending frames (for example in a
+            // background tab), so report what was actually saved.
+            const savedDuration =
+              (await readContainerDuration(blobSource(recorded))) ?? Math.max(1, finalDuration);
+            const blob = await withWebmDuration(recorded, savedDuration);
+            const url = URL.createObjectURL(blob);
+            resultUrlRef.current = url;
+            if (finalDuration - savedDuration > 5) {
+              setDeviceNotice(
+                "Part of this recording was not captured, usually because this tab was in the background. Check the preview before you submit.",
+              );
+            }
+            setResult({
+              url,
+              blob,
+              mimeType: finalMime,
+              durationSec: savedDuration,
+              sizeBytes: blob.size,
+            });
+            updateStatus("stopped");
+          })();
         };
 
         recorderRef.current = rec;
@@ -1648,10 +1678,10 @@ export function useRecorder(
           pauseTimer();
           updateStatus("paused");
         } catch {
-          setDeviceNotice("Pause is not supported by this browser codec.");
+          setDeviceNotice("This browser cannot pause a recording.");
         }
       } else {
-        setDeviceNotice("Pause is not supported by this browser codec.");
+        setDeviceNotice("This browser cannot pause a recording.");
       }
     }
   }, [pauseTimer, updateStatus]);
@@ -1664,7 +1694,7 @@ export function useRecorder(
           startTimer();
           updateStatus("recording");
         } catch {
-          setDeviceNotice("Resume is not supported by this browser codec.");
+          setDeviceNotice("This browser could not resume the recording.");
         }
       }
     }
@@ -1673,6 +1703,18 @@ export function useRecorder(
   const toggleFacingMode = useCallback(() => {
     setFacingMode((prev) => (prev === "user" ? "environment" : "user"));
     setSelectedCameraId("");
+  }, []);
+
+  useEffect(() => {
+    const warnWhenHidden = () => {
+      if (document.hidden && statusRef.current === "recording") {
+        setDeviceNotice(
+          "Keep this tab visible while you record. The browser stops capturing video when it is hidden.",
+        );
+      }
+    };
+    document.addEventListener("visibilitychange", warnWhenHidden);
+    return () => document.removeEventListener("visibilitychange", warnWhenHidden);
   }, []);
 
   const stop = useCallback(() => {

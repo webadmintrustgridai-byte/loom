@@ -13,11 +13,12 @@ export const Route = createFileRoute("/videos/$videoId")({
 type PublicVideoPayload = {
   id: string;
   title: string;
-  authorName: string;
+  authorName?: string;
+  /** Present instead of authorName when staff open the page. */
+  author?: { name: string };
   durationSec: number;
   createdAt: string;
   playbackUrl: string;
-  cmsUrl?: string;
   description?: string;
 };
 
@@ -43,7 +44,7 @@ function StandaloneVideoViewerPage() {
         }
         setVideo({
           ...data.video,
-          playbackUrl: data.playbackUrl || `/api/videos/${videoId}/stream`,
+          playbackUrl: data.playbackUrl ?? "",
         });
       })
       .catch(() => {
@@ -74,7 +75,7 @@ function StandaloneVideoViewerPage() {
   if (!video) {
     return (
       <div className="min-h-screen bg-slate-950 text-slate-300 flex items-center justify-center text-sm">
-        Loading video playback...
+        Loading video…
       </div>
     );
   }
@@ -113,7 +114,7 @@ function StandaloneVideoViewerPage() {
         <div className="rounded-2xl border border-slate-800 bg-slate-900 p-5">
           <h1 className="text-lg font-bold">{video.title}</h1>
           <p className="mt-1 text-xs text-slate-400">
-            By {video.authorName} · {formatDuration(video.durationSec)}
+            {video.authorName || video.author?.name} · {formatDuration(video.durationSec)}
           </p>
           {video.description && <p className="mt-3 text-xs text-slate-300">{video.description}</p>}
         </div>

@@ -1,4 +1,5 @@
 import { getAuthenticatedUser } from "./auth";
+import { err, json, readJsonObject } from "./http";
 import {
   canAccessAnalyticsReport,
   createAnalyticsReport,
@@ -7,17 +8,6 @@ import {
   getAnalyticsReportById,
   listScopedAnalyticsReports,
 } from "./analytics-engine";
-
-function json(data: unknown, status = 200): Response {
-  return new Response(JSON.stringify(data), {
-    status,
-    headers: { "Content-Type": "application/json" },
-  });
-}
-
-function err(message: string, status = 400): Response {
-  return json({ error: message }, status);
-}
 
 export async function handleAnalyticsApiRequest(
   request: Request,
@@ -34,8 +24,8 @@ export async function handleAnalyticsApiRequest(
   }
 
   if (pathname === "/api/analytics/reports" && method === "POST") {
-    const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
-    if (!body || typeof body["videoId"] !== "string" || !body["videoId"].trim()) {
+    const body = await readJsonObject(request);
+    if (typeof body["videoId"] !== "string" || !body["videoId"].trim()) {
       return err("videoId is required.", 400);
     }
 

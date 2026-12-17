@@ -11,6 +11,8 @@ import {
   validatePhone,
 } from "../lib/validation";
 
+import { buildMp4, buildWebm, videoFile } from "./helpers";
+
 const TMP_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), "trustgrid-platform-e2e-"));
 
 process.env["DATABASE_FILE"] = path.join(TMP_ROOT, "videos-db.json");
@@ -112,6 +114,11 @@ function extractCookiesFromResponse(res: Response, current: Record<string, strin
   return Object.entries(current)
     .map(([k, v]) => `${k}=${v}`)
     .join("; ");
+}
+
+/** Emails and spreadsheet rows are sent after the response, so give them a moment to finish. */
+function settleBackgroundWork(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 150));
 }
 
 describe("Production Platform Complete Verification Suite", () => {
@@ -453,17 +460,14 @@ describe("Production Platform Complete Verification Suite", () => {
 
     // 5. Valid MP4 Student Submission -> CMS sync -> Notifications -> Review Queue
     const validForm = new FormData();
-    validForm.append(
-      "file",
-      new File([buildValidMp4Bytes().buffer as ArrayBuffer], "assignment1.mp4", {
-        type: "video/mp4",
-      }),
-    );
+    validForm.append("file", videoFile(buildMp4(150), "assignment1.mp4", "video/mp4"));
     validForm.append("title", "Assignment 1 <script>alert(1)</script> Intro");
     validForm.append("description", "Structured walkthrough of AI agents");
     validForm.append("assignmentId", "assignment-1");
     validForm.append("assignmentTitle", "Personal Introduction & Core Strengths");
     validForm.append("durationSec", "120");
+    // A student cannot redirect notifications by naming another address.
+    validForm.append("studentEmail", "attacker@example.com");
     validForm.append("consent", "true");
 
     const submitRes = await api(
@@ -479,12 +483,17 @@ describe("Production Platform Complete Verification Suite", () => {
         title: string;
         cmsUrl?: string;
         cmsMediaId?: string;
+        studentEmail: string;
+        durationSec: number;
       };
       cmsSynced: boolean;
-      cmsUrl: string;
     };
     expect(submitJson.cmsSynced).toBe(true);
-    expect(submitJson.cmsUrl).toContain("https://cms.govenics.com/");
+    expect(submitJson.submission.studentEmail).toBe("rohan.verma@university.edu");
+    // The length comes from the file, not from the 120 seconds claimed in the form.
+    expect(submitJson.submission.durationSec).toBe(150);
+    // Students never receive links into the CMS.
+    expect(submitText).not.toContain("cms.govenics.com");
     expect(submitJson.submission.cmsMediaId).toBe("7001");
     expect(submitJson.submission.title).not.toContain("<script>");
 
@@ -496,12 +505,7 @@ describe("Production Platform Complete Verification Suite", () => {
     const submissionId = submitJson.submission.submissionId;
 
     const shortAssessment = new FormData();
-    shortAssessment.append(
-      "file",
-      new File([buildValidMp4Bytes().buffer as ArrayBuffer], "short-assessment.mp4", {
-        type: "video/mp4",
-      }),
-    );
+    shortAssessment.append("file", videoFile(buildMp4(100), "short-assessment.mp4", "video/mp4"));
     shortAssessment.append("studentName", "Rohan Verma");
     shortAssessment.append("studentEmail", "rohan.verma@university.edu");
     shortAssessment.append("studentPhone", "+91 98765 12345");
@@ -509,7 +513,7 @@ describe("Production Platform Complete Verification Suite", () => {
     shortAssessment.append("semester", "Semester 1");
     shortAssessment.append("applicationNumber", "APP-2026-901");
     shortAssessment.append("assignmentId", "assignment-2");
-    shortAssessment.append("durationSec", "119");
+    shortAssessment.append("durationSec", "150");
     shortAssessment.append("consent", "true");
     const shortAssessmentResponse = await api(
       "/api/student/submissions",
@@ -519,12 +523,7 @@ describe("Production Platform Complete Verification Suite", () => {
     expect(shortAssessmentResponse.status).toBe(400);
 
     const duplicateAssessment = new FormData();
-    duplicateAssessment.append(
-      "file",
-      new File([buildValidMp4Bytes().buffer as ArrayBuffer], "duplicate.mp4", {
-        type: "video/mp4",
-      }),
-    );
+    duplicateAssessment.append("file", videoFile(buildMp4(150), "duplicate.mp4", "video/mp4"));
     duplicateAssessment.append("studentName", "Rohan Verma");
     duplicateAssessment.append("studentEmail", "rohan.verma@university.edu");
     duplicateAssessment.append("studentPhone", "+91 98765 12345");
@@ -543,14 +542,9 @@ describe("Production Platform Complete Verification Suite", () => {
 
     // Reject > 180s video for assessment topics
     const longAssessment = new FormData();
-    longAssessment.append(
-      "file",
-      new File([buildValidMp4Bytes().buffer as ArrayBuffer], "too-long.mp4", {
-        type: "video/mp4",
-      }),
-    );
+    longAssessment.append("file", videoFile(buildMp4(200), "too-long.mp4", "video/mp4"));
     longAssessment.append("assignmentId", "assignment-2");
-    longAssessment.append("durationSec", "181");
+    longAssessment.append("durationSec", "150");
     longAssessment.append("consent", "true");
     const longAssessmentRes = await api(
       "/api/student/submissions",
@@ -562,12 +556,7 @@ describe("Production Platform Complete Verification Suite", () => {
     // Failed CMS media upload leaves cmsSyncStatus="failed", then retry recovers cleanly
     simulateMediaFailure = true;
     const failedCmsForm = new FormData();
-    failedCmsForm.append(
-      "file",
-      new File([buildValidMp4Bytes().buffer as ArrayBuffer], "topic3.mp4", {
-        type: "video/mp4",
-      }),
-    );
+    failedCmsForm.append("file", videoFile(buildMp4(150), "topic3.mp4", "video/mp4"));
     failedCmsForm.append("assignmentId", "assignment-3");
     failedCmsForm.append("durationSec", "150");
     failedCmsForm.append("submissionMethod", "recorded");
@@ -600,22 +589,17 @@ describe("Production Platform Complete Verification Suite", () => {
     expect(retryCmsJson.submission.cmsSyncStatus).toBe("synced");
     expect(retryCmsJson.submission.cmsMediaId).toBe("7001");
 
-    // Controlled 5-minute (300s) sample video capacity check on general upload endpoint
-    const fiveMinForm = new FormData();
-    fiveMinForm.append(
-      "file",
-      new File([buildValidMp4Bytes(4096).buffer as ArrayBuffer], "five-min-capacity.mp4", {
-        type: "video/mp4",
-      }),
-    );
-    fiveMinForm.append("title", "Five-Minute Capacity Benchmark");
-    fiveMinForm.append("durationSec", "300");
-    const fiveMinRes = await api(
+    // The general library endpoint would bypass consent, topic and length rules for students.
+    const libraryForm = new FormData();
+    libraryForm.append("file", videoFile(buildMp4(300), "library.mp4", "video/mp4"));
+    libraryForm.append("title", "Bypass attempt");
+    const libraryRes = await api(
       "/api/videos/upload",
-      { method: "POST", body: fiveMinForm },
+      { method: "POST", body: libraryForm },
       studentJar,
     );
-    expect(fiveMinRes.status).toBe(201);
+    expect(libraryRes.status).toBe(403);
+    await settleBackgroundWork();
 
     // Verify Super Admin & Reviewer received automatic notifications
     const revNotifsRes = await api("/api/admin/notifications", { method: "GET" }, reviewerJar);
@@ -688,12 +672,7 @@ describe("Production Platform Complete Verification Suite", () => {
 
     // Student re-uploads replacement WEBM video -> moves back to In Review with resubmissionCount = 1
     const resubmitForm = new FormData();
-    resubmitForm.append(
-      "file",
-      new File([buildValidWebmBytes().buffer as ArrayBuffer], "attempt2.webm", {
-        type: "video/webm",
-      }),
-    );
+    resubmitForm.append("file", videoFile(buildWebm(150), "attempt2.webm", "video/webm"));
     resubmitForm.append("durationSec", "120");
     resubmitForm.append("consent", "true");
     const resubmitRes = await api(
@@ -766,6 +745,7 @@ describe("Production Platform Complete Verification Suite", () => {
     const pdfText = new TextDecoder().decode(new Uint8Array(await pdfRes.arrayBuffer()));
     expect(pdfText.startsWith("%PDF-1.4")).toBe(true);
 
+    await settleBackgroundWork();
     // Verify Google Sheets webhook received Notifications, DailyReports, Emails, and AuditLogs
     expect(sheetsCalls.some((c) => c.action === "send_email")).toBe(true);
     expect(sheetsCalls.some((c) => c.entity === "DailyReports" && c.action === "insert")).toBe(
@@ -924,7 +904,7 @@ describe("Production Platform Complete Verification Suite", () => {
     expect(bulkClearJson.removedCount).toBeGreaterThanOrEqual(1);
     expect(bulkClearJson.remainingCount).toBe(1);
 
-    // 11. Passwordless student signup + login using ONLY name, email, and mobile number
+    // 11. Password-protected student signup and login
     resetRateLimitsForTests();
     const profileJar: Record<string, string> = {};
     await api("/api/csrf", { method: "GET" }, profileJar);
@@ -937,6 +917,8 @@ describe("Production Platform Complete Verification Suite", () => {
           name: "Pooja Shree",
           email: "pooja.test@college.edu",
           phone: "7530044868",
+          password: "PoojaPass123!",
+          confirmPassword: "PoojaPass123!",
         }),
       },
       profileJar,
@@ -951,7 +933,7 @@ describe("Production Platform Complete Verification Suite", () => {
     expect(simpleMeJson.authenticated).toBe(true);
     expect(simpleMeJson.user?.name).toBe("Pooja Shree");
 
-    // Re-login with matching email + mobile number works without password
+    // Re-login with matching email and password works
     const simpleLoginJar: Record<string, string> = {};
     await api("/api/csrf", { method: "GET" }, simpleLoginJar);
     const simpleLoginRes = await api(
@@ -961,14 +943,14 @@ describe("Production Platform Complete Verification Suite", () => {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           email: "pooja.test@college.edu",
-          phone: "75300 44868",
+          password: "PoojaPass123!",
         }),
       },
       simpleLoginJar,
     );
     expect(simpleLoginRes.status).toBe(200);
 
-    // Mismatched mobile number is rejected (401)
+    // Mismatched password is rejected (401)
     const badPhoneLoginRes = await api(
       "/api/student/auth/login",
       {
@@ -976,7 +958,7 @@ describe("Production Platform Complete Verification Suite", () => {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           email: "pooja.test@college.edu",
-          phone: "9999999999",
+          password: "WrongPass123!",
         }),
       },
       {},

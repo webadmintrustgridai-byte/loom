@@ -17,9 +17,9 @@ function StudentNotificationsPage() {
     <div className="max-w-3xl space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight text-slate-900">Notifications Center</h1>
+          <h1 className="text-2xl font-bold tracking-tight text-slate-900">Notifications</h1>
           <p className="mt-1 text-sm text-slate-600">
-            Real-time submission updates and reviewer decisions.
+            Updates on your submissions and reviewer decisions.
           </p>
         </div>
         {unreadCount > 0 && (
@@ -36,10 +36,10 @@ function StudentNotificationsPage() {
 
       {notifications.length === 0 ? (
         <div className="rounded-3xl border border-dashed border-slate-200 bg-white p-12 text-center">
-          <Bell className="mx-auto h-8 w-8 text-slate-400" />
+          <Bell className="mx-auto h-8 w-8 text-slate-600" />
           <p className="mt-3 text-sm font-bold text-slate-900">All caught up</p>
-          <p className="mt-1 text-xs text-slate-500">
-            Alerts appear here automatically when you submit videos or reviewers respond.
+          <p className="mt-1 text-xs text-slate-600">
+            You will see a message here when a reviewer responds to one of your videos.
           </p>
         </div>
       ) : (
@@ -58,7 +58,7 @@ function StudentNotificationsPage() {
                     <h2 className="text-sm font-bold text-slate-900">{n.title}</h2>
                   </div>
                   <p className="mt-1 text-xs text-slate-700">{n.message}</p>
-                  <p className="mt-1 text-[11px] text-slate-400">
+                  <p className="mt-1 text-[11px] text-slate-600">
                     {new Date(n.createdAt).toLocaleString()}
                   </p>
                 </div>
@@ -78,7 +78,7 @@ function StudentNotificationsPage() {
                     <button
                       type="button"
                       onClick={() => void markNotificationRead(n.id)}
-                      className="text-xs font-semibold text-slate-500 hover:text-slate-900"
+                      className="text-xs font-semibold text-slate-600 hover:text-slate-900"
                     >
                       Mark read
                     </button>

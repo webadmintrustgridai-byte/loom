@@ -1,10 +1,14 @@
-import fs from "node:fs";
-import path from "node:path";
 import crypto from "node:crypto";
 import { listVideos, getVideoById, updateVideo } from "./db";
 import { generateSignedPlaybackToken } from "./storage";
+import { runInBackground } from "./background";
 import { syncReviewToGoogleSheets, syncSubmissionToGoogleSheets } from "./sheets";
-import { getFileMtimeMs, writeJsonFileSync } from "./json-persistence";
+import {
+  getDefaultDataFilePath,
+  getFileMtimeMs,
+  readJsonFileSync,
+  writeJsonFileSync,
+} from "./json-persistence";
 import type {
   CmsSyncStatus,
   ReviewHistoryEntry,
@@ -15,39 +19,32 @@ import type {
 } from "./types";
 
 function getSubmissionsDbPath(): string {
-  return (
-    process.env["SUBMISSIONS_DATABASE_FILE"] ||
-    path.join(process.cwd(), "data", "submissions-db.json")
-  );
+  return process.env["SUBMISSIONS_DATABASE_FILE"] || getDefaultDataFilePath("submissions-db.json");
 }
+
+export class DuplicateSubmissionError extends Error {
+  constructor() {
+    super("A submission already exists for this assessment.");
+    this.name = "DuplicateSubmissionError";
+  }
+}
+
+const REVIEWED_STATUSES: readonly SubmissionWorkflowStatus[] = [
+  "Approved",
+  "Rejected",
+  "Reupload Required",
+];
 
 let cachedSubmissions: SubmissionRecord[] = [];
 let loadedPath: string | null = null;
 let loadedMtimeMs: number | null = null;
 
-function ensureDir(filePath: string): void {
-  const dir = path.dirname(filePath);
-  if (!fs.existsSync(dir)) {
-    fs.mkdirSync(dir, { recursive: true });
-  }
-}
-
 function loadSubmissionsDb(): void {
   const dbPath = getSubmissionsDbPath();
   const currentMtime = getFileMtimeMs(dbPath);
   if (loadedPath === dbPath && loadedMtimeMs === currentMtime) return;
-  ensureDir(dbPath);
-  try {
-    if (fs.existsSync(dbPath)) {
-      const raw = fs.readFileSync(dbPath, "utf-8");
-      const parsed = JSON.parse(raw);
-      cachedSubmissions = Array.isArray(parsed) ? (parsed as SubmissionRecord[]) : [];
-    } else {
-      cachedSubmissions = [];
-    }
-  } catch {
-    cachedSubmissions = [];
-  }
+  const parsed = readJsonFileSync(dbPath, "submissions database");
+  cachedSubmissions = Array.isArray(parsed) ? (parsed as SubmissionRecord[]) : [];
   loadedPath = dbPath;
   loadedMtimeMs = currentMtime;
 }
@@ -105,14 +102,24 @@ function mapWorkflowToModeration(
  */
 function ensureVideosHydrated(): void {
   loadSubmissionsDb();
-  const videos = listVideos().filter((v) => !v.isSample);
+  const videos = listVideos().filter((v) => !v.isSample && !v.supersededBy);
+  const knownIds = new Set(cachedSubmissions.flatMap((s) => [s.videoId, s.submissionId]));
+  // A replaced video has no submission of its own; its topic is already covered by the new one.
+  const coveredTopics = new Set(
+    cachedSubmissions.filter((s) => s.assignmentId).map((s) => `${s.studentId}:${s.assignmentId}`),
+  );
   let mutated = false;
   for (const v of videos) {
-    if (!cachedSubmissions.some((s) => s.videoId === v.id || s.submissionId === v.id)) {
+    const topic = v.assignmentId ? `${v.ownerId}:${v.assignmentId}` : null;
+    if (!knownIds.has(v.id) && !(topic && coveredTopics.has(topic))) {
+      if (topic) coveredTopics.add(topic);
       cachedSubmissions.push({
         submissionId: v.id,
         videoId: v.id,
         studentId: v.ownerId,
+        ...(v.candidateId || v.author?.candidateId
+          ? { candidateId: v.candidateId || v.author.candidateId }
+          : {}),
         studentName: v.author?.name || "Student",
         studentEmail: v.author?.email || "",
         studentPhone: v.studentPhone || v.author?.phone || "",
@@ -161,6 +168,14 @@ export function createSubmissionRecord(input: {
   initialStatus?: SubmissionWorkflowStatus | undefined;
 }): SubmissionRecord {
   loadSubmissionsDb();
+  if (input.video.assignmentId) {
+    const duplicate = cachedSubmissions.find(
+      (submission) =>
+        submission.studentId === input.video.ownerId &&
+        submission.assignmentId === input.video.assignmentId,
+    );
+    if (duplicate) throw new DuplicateSubmissionError();
+  }
   const now = new Date().toISOString();
   const submissionId = input.submissionId || input.video.id;
   const status = input.initialStatus || "Submitted";
@@ -169,6 +184,9 @@ export function createSubmissionRecord(input: {
     submissionId,
     videoId: input.video.id,
     studentId: input.video.ownerId,
+    ...(input.video.candidateId || input.video.author.candidateId
+      ? { candidateId: input.video.candidateId || input.video.author.candidateId }
+      : {}),
     studentName: input.video.author.name,
     studentEmail: input.video.author.email,
     studentPhone: input.studentPhone || input.video.studentPhone || input.video.author.phone || "",
@@ -224,7 +242,7 @@ export function createSubmissionRecord(input: {
   cachedSubmissions.unshift(record);
   saveSubmissionsDb();
 
-  void syncSubmissionToGoogleSheets("insert", record).catch(() => {});
+  runInBackground("submission row", () => syncSubmissionToGoogleSheets("insert", record));
 
   return record;
 }
@@ -297,8 +315,15 @@ export function updateSubmissionCmsStatus(
     moderationStatus: mapWorkflowToModeration(nextStatus),
   });
 
-  void syncSubmissionToGoogleSheets("update", updated).catch(() => {});
+  runInBackground("submission row", () => syncSubmissionToGoogleSheets("update", updated));
   return updated;
+}
+
+/** A student may send a new file when a reviewer asks for one, or when theirs never arrived. */
+export function canReplaceVideo(submission: SubmissionRecord): boolean {
+  if (submission.reviewStatus === "Reupload Required") return true;
+  const delivered = submission.cmsSyncStatus === "synced" && Boolean(submission.cmsMediaId);
+  return !delivered && !["Approved", "Rejected"].includes(submission.reviewStatus);
 }
 
 export function resubmitSubmissionVideo(
@@ -335,6 +360,9 @@ export function resubmitSubmissionVideo(
   const updated: SubmissionRecord = {
     ...existing,
     videoId: newVideo.id,
+    ...(newVideo.candidateId || newVideo.author.candidateId
+      ? { candidateId: newVideo.candidateId || newVideo.author.candidateId }
+      : {}),
     title: newVideo.title || existing.title,
     description: newVideo.description || existing.description,
     ...(newVideo.submissionMethod ? { submissionMethod: newVideo.submissionMethod } : {}),
@@ -349,9 +377,18 @@ export function resubmitSubmissionVideo(
     cmsSyncStatus: newVideo.cmsSyncStatus || "pending",
     reviewStatus: nextStatus,
     resubmissionCount: nextCount,
-    rejectionReason: undefined,
     reviewHistory: [historyEntry, ...existing.reviewHistory],
   };
+  // The new video starts a new review, and the old file's CMS media must not count as delivered.
+  delete updated.cmsMediaId;
+  delete updated.cmsMediaUrl;
+  delete updated.cmsSyncError;
+  delete updated.cmsSyncedAt;
+  delete updated.rejectionReason;
+  delete updated.comments;
+  delete updated.reviewStartedAt;
+  delete updated.reviewDate;
+  delete updated.reviewDurationSec;
 
   cachedSubmissions[idx] = updated;
   saveSubmissionsDb();
@@ -363,7 +400,7 @@ export function resubmitSubmissionVideo(
     status: "Needs Review",
   });
 
-  void syncSubmissionToGoogleSheets("update", updated).catch(() => {});
+  runInBackground("submission row", () => syncSubmissionToGoogleSheets("update", updated));
   return updated;
 }
 
@@ -391,6 +428,18 @@ export function applyReviewAction(
   const now = new Date().toISOString();
   const prevStatus = existing.reviewStatus;
 
+  if (
+    (input.action === "approve" ||
+      input.action === "reject" ||
+      input.action === "request_reupload") &&
+    ["Approved", "Rejected", "Reupload Required"].includes(existing.reviewStatus)
+  ) {
+    return {
+      error: "This submission has already been decided. Reopen it to change the decision.",
+      statusCode: 409,
+    };
+  }
+
   if (input.action === "reject" && !input.rejectionReason?.trim() && !input.comments?.trim()) {
     return {
       error: "A rejection reason is required when rejecting a submission.",
@@ -403,7 +452,7 @@ export function applyReviewAction(
     !input.rejectionReason?.trim()
   ) {
     return {
-      error: "Feedback explaining why a re-upload is required must be provided.",
+      error: "Explain to the student why a new video is needed.",
       statusCode: 400,
     };
   }
@@ -456,8 +505,18 @@ export function applyReviewAction(
     createdAt: now,
   };
 
+  // A decision is shown with its own feedback, never with what an earlier decision said.
+  const feedback =
+    input.action === "note"
+      ? { comments: existing.comments, rejectionReason: existing.rejectionReason }
+      : {
+          comments: input.comments?.trim() || undefined,
+          rejectionReason: input.rejectionReason?.trim() || undefined,
+        };
+
   const updated: SubmissionRecord = {
     ...existing,
+    ...feedback,
     reviewStatus: nextStatus,
     reviewerId: reviewer.id,
     reviewerName: reviewer.name,
@@ -466,10 +525,6 @@ export function applyReviewAction(
       ? { reviewDate: now }
       : {}),
     ...(reviewDurationSec !== undefined ? { reviewDurationSec } : {}),
-    ...(input.comments !== undefined ? { comments: input.comments.trim() } : {}),
-    ...(input.rejectionReason !== undefined
-      ? { rejectionReason: input.rejectionReason.trim() }
-      : {}),
     internalNotes: nextInternalNotes,
     updatedAt: now,
     reviewHistory: [historyEntry, ...existing.reviewHistory],
@@ -493,13 +548,13 @@ export function applyReviewAction(
     reviewerId: reviewer.id,
     reviewerName: reviewer.name,
     reviewDate: updated.reviewDate,
-    ...(updated.comments !== undefined ? { reviewComments: updated.comments } : {}),
-    ...(updated.rejectionReason !== undefined ? { rejectionReason: updated.rejectionReason } : {}),
+    reviewComments: feedback.comments,
+    rejectionReason: feedback.rejectionReason,
     internalNotes: nextInternalNotes.map((n) => `[${n.authorName}] ${n.text}`).join("\n"),
   });
 
-  void syncSubmissionToGoogleSheets("update", updated).catch(() => {});
-  void syncReviewToGoogleSheets({
+  runInBackground("submission row", () => syncSubmissionToGoogleSheets("update", updated));
+  const reviewRow = {
     reviewId: historyEntry.id,
     submissionId: updated.submissionId,
     videoId: updated.videoId,
@@ -510,9 +565,47 @@ export function applyReviewAction(
     rejectionReason: input.rejectionReason || "",
     createdAt: now,
     updatedAt: now,
-  }).catch(() => {});
+  };
+  runInBackground("review row", () => syncReviewToGoogleSheets(reviewRow));
 
   return { submission: updated };
+}
+
+/** Applies a decision recorded on a video (the older /api/videos route) to its submission. */
+export function syncReviewFromVideo(
+  video: VideoRecord,
+  reviewer: VideoAuthor,
+): SubmissionRecord | null {
+  ensureVideosHydrated();
+  const idx = cachedSubmissions.findIndex((s) => s.videoId === video.id);
+  const existing = cachedSubmissions[idx];
+  if (!existing) return null;
+  const nextStatus = mapVideoStatusToWorkflow({ ...video, submissionStatus: undefined });
+  const now = new Date().toISOString();
+  const updated: SubmissionRecord = {
+    ...existing,
+    reviewStatus: nextStatus,
+    reviewerId: reviewer.id,
+    reviewerName: reviewer.name,
+    ...(REVIEWED_STATUSES.includes(nextStatus) ? { reviewDate: now } : {}),
+    ...(video.reviewComments ? { comments: video.reviewComments } : {}),
+    ...(video.rejectionReason ? { rejectionReason: video.rejectionReason } : {}),
+    updatedAt: now,
+  };
+  cachedSubmissions[idx] = updated;
+  saveSubmissionsDb();
+  updateVideo(video.id, { submissionStatus: nextStatus, reviewerName: reviewer.name });
+  return updated;
+}
+
+/** Removes the submission that belongs to a deleted video and returns its ID. */
+export function deleteSubmissionForVideo(videoId: string): string | null {
+  loadSubmissionsDb();
+  const submission = cachedSubmissions.find((s) => s.videoId === videoId);
+  if (!submission) return null;
+  cachedSubmissions = cachedSubmissions.filter((s) => s !== submission);
+  saveSubmissionsDb();
+  return submission.submissionId;
 }
 
 export type SubmissionFilterParams = {
@@ -523,7 +616,6 @@ export type SubmissionFilterParams = {
   dateFrom?: string | undefined;
   dateTo?: string | undefined;
   submissionDate?: string | undefined;
-  uploadDate?: string | undefined;
   minDurationSec?: number | undefined;
   maxDurationSec?: number | undefined;
   minResubmissions?: number | undefined;
@@ -575,16 +667,12 @@ export function searchAndFilterSubmissions(
   if (params.dateTo) {
     const endMs = new Date(params.dateTo).getTime() + 86_400_000;
     if (!Number.isNaN(endMs)) {
-      rows = rows.filter((s) => new Date(s.uploadTimestamp).getTime() <= endMs);
+      rows = rows.filter((s) => new Date(s.uploadTimestamp).getTime() < endMs);
     }
   }
 
   if (params.submissionDate) {
     rows = rows.filter((s) => s.uploadTimestamp.slice(0, 10) === params.submissionDate);
-  }
-
-  if (params.uploadDate) {
-    rows = rows.filter((s) => s.uploadTimestamp.slice(0, 10) === params.uploadDate);
   }
 
   if (params.minDurationSec !== undefined && !Number.isNaN(params.minDurationSec)) {
@@ -616,13 +704,24 @@ export function searchAndFilterSubmissions(
 export function sanitizeSubmissionForStudent(
   submission: SubmissionRecord & { playbackUrl?: string },
 ) {
-  const { internalNotes: _hiddenNotes, ...rest } = submission;
+  // Students see the outcome, not staff notes, storage paths or integration errors.
+  const {
+    internalNotes: _notes,
+    storagePath: _path,
+    cmsUrl: _cmsUrl,
+    cmsEntryId: _cmsEntryId,
+    cmsMediaUrl: _cmsMediaUrl,
+    cmsSyncError: _cmsSyncError,
+    reviewerId: _reviewerId,
+    ...rest
+  } = submission;
   const linkedVideo = getVideoById(submission.videoId);
   return {
     ...rest,
+    canReplaceVideo: canReplaceVideo(submission),
     reviewHistory: submission.reviewHistory
       .filter((h) => h.action !== "note")
-      .map(({ internalNote: _hidden, ...entry }) => entry),
+      .map(({ internalNote: _hidden, reviewerId: _id, ...entry }) => entry),
     playbackUrl:
       submission.playbackUrl ||
       `/api/videos/${submission.videoId}/playback?token=${generateSignedPlaybackToken(submission.videoId)}`,
@@ -639,89 +738,72 @@ export type TrendIndicator = {
   label: string;
 };
 
+function utcDay(timestamp: string | undefined): string {
+  return (timestamp ?? "").slice(0, 10);
+}
+
 export function computeAdminDashboardStats() {
   ensureVideosHydrated();
   const rows = cachedSubmissions;
-  const todayStr = new Date().toISOString().slice(0, 10);
-  const yesterdayStr = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10);
+  const today = utcDay(new Date().toISOString());
+  const yesterday = utcDay(new Date(Date.now() - 86_400_000).toISOString());
 
-  const todayRows = rows.filter((s) => s.uploadTimestamp.slice(0, 10) === todayStr);
-  const yesterdayRows = rows.filter((s) => s.uploadTimestamp.slice(0, 10) === yesterdayStr);
+  const uploadedOn = (day: string) => rows.filter((s) => utcDay(s.uploadTimestamp) === day).length;
+  const withStatus = (...statuses: SubmissionWorkflowStatus[]) =>
+    rows.filter((s) => statuses.includes(s.reviewStatus));
+  /** Decisions are counted on the day they were made, not the day the video was uploaded. */
+  const decidedToday = (status: SubmissionWorkflowStatus) =>
+    withStatus(status).filter((s) => utcDay(s.reviewDate) === today).length;
 
-  const countStatus = (list: SubmissionRecord[], statuses: SubmissionWorkflowStatus[]) =>
-    list.filter((s) => statuses.includes(s.reviewStatus)).length;
+  const change = (value: number, delta: number, context: string): TrendIndicator => ({
+    value,
+    delta,
+    trend: delta > 0 ? "up" : delta < 0 ? "down" : "flat",
+    label: delta === 0 ? `No change ${context}` : `${delta > 0 ? "+" : ""}${delta} ${context}`,
+  });
+  const total = (value: number, label: string): TrendIndicator => ({
+    value,
+    delta: 0,
+    trend: "flat",
+    label,
+  });
 
-  const totalSubmitted = rows.length;
-  const todaySubmissions = todayRows.length;
-  const yesterdaySubmissions = yesterdayRows.length;
-
-  const pendingReviews = countStatus(rows, ["Submitted", "Pending Review"]);
-  const inProgressReviews = countStatus(rows, ["In Review", "On Hold", "Escalated"]);
-  const approvedVideos = countStatus(rows, ["Approved"]);
-  const rejectedVideos = countStatus(rows, ["Rejected"]);
-  const resubmissionRequests = countStatus(rows, ["Reupload Required"]);
-
-  const completedWithDuration = rows.filter((s) => typeof s.reviewDurationSec === "number");
-  const averageReviewTimeSec =
-    completedWithDuration.length > 0
-      ? Math.round(
-          completedWithDuration.reduce((sum, s) => sum + (s.reviewDurationSec || 0), 0) /
-            completedWithDuration.length,
-        )
-      : 0;
-
-  const makeTrend = (current: number, prev: number, context: string): TrendIndicator => {
-    const delta = current - prev;
-    return {
-      value: current,
-      delta,
-      trend: delta > 0 ? "up" : delta < 0 ? "down" : "flat",
-      label:
-        delta === 0 ? `No change vs ${context}` : `${delta > 0 ? "+" : ""}${delta} vs ${context}`,
-    };
-  };
+  const pending = withStatus("Submitted", "Pending Review");
+  const active = withStatus("In Review", "On Hold", "Escalated");
+  const timed = rows.filter(
+    (s) => REVIEWED_STATUSES.includes(s.reviewStatus) && typeof s.reviewDurationSec === "number",
+  );
+  const averageReviewTimeSec = timed.length
+    ? Math.round(timed.reduce((sum, s) => sum + (s.reviewDurationSec ?? 0), 0) / timed.length)
+    : 0;
 
   return {
     cards: {
-      totalVideosSubmitted: makeTrend(
-        totalSubmitted,
-        Math.max(0, totalSubmitted - todaySubmissions),
-        "yesterday",
+      totalVideosSubmitted: change(rows.length, uploadedOn(today), "today"),
+      todaysSubmissions: change(
+        uploadedOn(today),
+        uploadedOn(today) - uploadedOn(yesterday),
+        "vs yesterday",
       ),
-      todaysSubmissions: makeTrend(todaySubmissions, yesterdaySubmissions, "yesterday"),
-      pendingReviews: makeTrend(
-        pendingReviews,
-        countStatus(
-          rows.filter((s) => s.uploadTimestamp.slice(0, 10) !== todayStr),
-          ["Submitted", "Pending Review"],
-        ),
-        "prior backlog",
+      pendingReviews: total(
+        pending.length,
+        `${pending.filter((s) => utcDay(s.uploadTimestamp) === today).length} received today`,
       ),
-      inProgressReviews: makeTrend(inProgressReviews, 0, "active queue"),
-      approvedVideos: makeTrend(
-        approvedVideos,
-        approvedVideos - countStatus(todayRows, ["Approved"]),
-        "yesterday",
+      inProgressReviews: total(
+        active.length,
+        `${withStatus("On Hold", "Escalated").length} on hold or escalated`,
       ),
-      rejectedVideos: makeTrend(
-        rejectedVideos,
-        rejectedVideos - countStatus(todayRows, ["Rejected"]),
-        "yesterday",
+      approvedVideos: change(withStatus("Approved").length, decidedToday("Approved"), "today"),
+      rejectedVideos: change(withStatus("Rejected").length, decidedToday("Rejected"), "today"),
+      resubmissionRequests: change(
+        withStatus("Reupload Required").length,
+        decidedToday("Reupload Required"),
+        "today",
       ),
-      resubmissionRequests: makeTrend(
-        resubmissionRequests,
-        resubmissionRequests - countStatus(todayRows, ["Reupload Required"]),
-        "yesterday",
+      averageReviewTimeSec: total(
+        averageReviewTimeSec,
+        timed.length ? `Based on ${timed.length} completed reviews` : "No completed reviews yet",
       ),
-      averageReviewTimeSec: {
-        value: averageReviewTimeSec,
-        delta: 0,
-        trend: "flat" as const,
-        label:
-          completedWithDuration.length > 0
-            ? `Based on ${completedWithDuration.length} completed reviews`
-            : "No completed reviews yet",
-      },
     },
     cmsSummary: {
       synced: rows.filter((s) => s.cmsSyncStatus === "synced").length,
@@ -754,7 +836,11 @@ export function computeAnalyticsDashboardData() {
   for (let i = 13; i >= 0; i--) {
     const d = new Date(now.getTime() - i * 86_400_000);
     const isoDay = d.toISOString().slice(0, 10);
-    const label = d.toLocaleDateString("en-US", { month: "short", day: "numeric" });
+    const label = d.toLocaleDateString("en-US", {
+      month: "short",
+      day: "numeric",
+      timeZone: "UTC",
+    });
     const dayUploads = rows.filter((s) => s.uploadTimestamp.slice(0, 10) === isoDay);
     const dayReviews = rows.filter((s) => s.reviewDate && s.reviewDate.slice(0, 10) === isoDay);
 
@@ -787,21 +873,30 @@ export function computeAnalyticsDashboardData() {
     weeklyUploadTrend.push({
       week: label,
       uploads: inWeek.length,
-      completed: inWeek.filter((s) => ["Approved", "Rejected"].includes(s.reviewStatus)).length,
+      completed: rows.filter((s) => {
+        const decided = s.reviewDate ? new Date(s.reviewDate).getTime() : 0;
+        return REVIEWED_STATUSES.includes(s.reviewStatus) && decided >= startMs && decided < endMs;
+      }).length,
     });
   }
 
   // 3. Monthly Upload Trend (last 6 months)
   const monthlyUploadTrend: Array<{ month: string; uploads: number; approved: number }> = [];
   for (let m = 5; m >= 0; m--) {
-    const d = new Date(now.getFullYear(), now.getMonth() - m, 1);
-    const ym = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
-    const label = d.toLocaleDateString("en-US", { month: "short", year: "2-digit" });
+    const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - m, 1));
+    const ym = d.toISOString().slice(0, 7);
+    const label = d.toLocaleDateString("en-US", {
+      month: "short",
+      year: "numeric",
+      timeZone: "UTC",
+    });
     const inMonth = rows.filter((s) => s.uploadTimestamp.slice(0, 7) === ym);
     monthlyUploadTrend.push({
       month: label,
       uploads: inMonth.length,
-      approved: inMonth.filter((s) => s.reviewStatus === "Approved").length,
+      approved: rows.filter(
+        (s) => s.reviewStatus === "Approved" && (s.reviewDate ?? "").startsWith(ym),
+      ).length,
     });
   }
 
@@ -818,7 +913,8 @@ export function computeAnalyticsDashboardData() {
   const cmsSynced = rows.filter((s) => s.cmsSyncStatus === "synced").length;
   const cmsFailed = rows.filter((s) => s.cmsSyncStatus === "failed").length;
   const cmsAttempted = cmsSynced + cmsFailed;
-  const cmsSuccessRatePct = cmsAttempted > 0 ? Math.round((cmsSynced / cmsAttempted) * 100) : 100;
+  // Null means nothing has been sent yet; "100%" would claim a success that never happened.
+  const cmsSuccessRatePct = cmsAttempted > 0 ? Math.round((cmsSynced / cmsAttempted) * 100) : null;
 
   // Reviewer performance breakdown
   const reviewerMap = new Map<
@@ -859,7 +955,7 @@ export function computeAnalyticsDashboardData() {
     { name: "Approved", value: approvedCount, rate: approvalRatePct },
     { name: "Rejected", value: rejectedCount, rate: rejectionRatePct },
     {
-      name: "Reupload Required",
+      name: "Re-upload Required",
       value: reuploadCount,
       rate: reviewedTotal > 0 ? Math.round((reuploadCount / reviewedTotal) * 100) : 0,
     },

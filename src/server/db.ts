@@ -1,23 +1,19 @@
-import fs from "node:fs";
-import path from "node:path";
 import type { VideoRecord, CmsDashboardStats, VideoStatus, VideoModerationStatus } from "./types";
 import { SAMPLE_VIDEOS } from "../lib/videos";
-import { getFileMtimeMs, writeJsonFileSync } from "./json-persistence";
+import {
+  getDefaultDataFilePath,
+  getFileMtimeMs,
+  readJsonFileSync,
+  writeJsonFileSync,
+} from "./json-persistence";
 
 function getDbPath(): string {
-  return process.env["DATABASE_FILE"] || path.join(process.cwd(), "data", "videos-db.json");
+  return process.env["DATABASE_FILE"] || getDefaultDataFilePath("videos-db.json");
 }
 
 let memoryVideos: VideoRecord[] = [];
 let loadedPath: string | null = null;
 let loadedMtimeMs: number | null = null;
-
-function ensureDataDir(): void {
-  const dir = path.dirname(getDbPath());
-  if (!fs.existsSync(dir)) {
-    fs.mkdirSync(dir, { recursive: true });
-  }
-}
 
 function normalizeStatus(status?: string | undefined): VideoStatus {
   if (!status) return "Published";
@@ -93,19 +89,12 @@ function loadDb(): void {
   const dbPath = getDbPath();
   const currentMtime = getFileMtimeMs(dbPath);
   if (loadedPath === dbPath && loadedMtimeMs === currentMtime) return;
-  ensureDataDir();
-
-  try {
-    if (fs.existsSync(dbPath)) {
-      const raw = fs.readFileSync(dbPath, "utf-8");
-      memoryVideos = JSON.parse(raw);
-    } else {
-      memoryVideos = seedFromSampleVideos();
-      saveDb();
-    }
-  } catch (err) {
-    console.error("Failed to load database file, fallback to seed data:", err);
+  const parsed = readJsonFileSync(dbPath, "videos database");
+  if (Array.isArray(parsed)) {
+    memoryVideos = parsed as VideoRecord[];
+  } else {
     memoryVideos = seedFromSampleVideos();
+    saveDb();
   }
   loadedPath = dbPath;
   loadedMtimeMs = getFileMtimeMs(dbPath);
