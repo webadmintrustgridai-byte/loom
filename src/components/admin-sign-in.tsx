@@ -104,15 +104,15 @@ export function AdminSignIn() {
             <div>
               <span className="block text-sm font-bold text-white">TRUSTGRID</span>
               <span className="block text-[11px] font-medium text-indigo-300">
-                Super Admin &amp; Review Portal
+                Super Admin Portal
               </span>
             </div>
           </div>
         </div>
 
-        <h1 className="mt-6 text-2xl font-bold tracking-tight text-white">Staff sign in</h1>
+        <h1 className="mt-6 text-2xl font-bold tracking-tight text-white">Super Admin sign in</h1>
         <p className="mt-1 text-sm text-slate-400">
-          For reviewers and administrators.{" "}
+          Authorized administrator access only.{" "}
           <Link to="/student/login" className="font-semibold text-indigo-300 hover:underline">
             Student sign in
           </Link>
@@ -121,7 +121,7 @@ export function AdminSignIn() {
         <form onSubmit={(e) => void handleSubmit(e)} className="mt-6 space-y-4" noValidate>
           {error && <Notice tone="dark-error">{error}</Notice>}
           <TextField
-            label="Staff email address"
+            label="Admin email address"
             icon={Mail}
             tone="dark"
             type="email"
