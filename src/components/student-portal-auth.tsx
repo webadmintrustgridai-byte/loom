@@ -160,10 +160,7 @@ export function StudentPortalAuth(_props: Props = {}) {
           </button>
         </form>
 
-        <div className="mt-5 flex items-center justify-between border-t border-slate-100 pt-4 text-xs text-slate-600">
-          <Link to="/forgot-password" className="font-semibold text-indigo-700 hover:underline">
-            Forgot Password?
-          </Link>
+        <div className="mt-5 flex items-center justify-center border-t border-slate-100 pt-4 text-xs text-slate-600">
           <Link to="/admin/login" className="font-semibold text-slate-600 hover:text-slate-900 hover:underline">
             Super Admin Login
           </Link>

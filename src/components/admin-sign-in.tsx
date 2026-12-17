@@ -178,14 +178,6 @@ export function AdminSignIn() {
           >
             {submitting ? "Signing in…" : "Sign in"}
           </button>
-          <p className="text-center text-sm">
-            <Link
-              to="/forgot-password"
-              className="font-semibold text-indigo-300 hover:text-indigo-200 hover:underline"
-            >
-              Forgot password?
-            </Link>
-          </p>
         </form>
 
         {import.meta.env.DEV && (
