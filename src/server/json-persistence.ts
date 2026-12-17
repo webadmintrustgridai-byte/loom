@@ -19,13 +19,29 @@ export function getDatabaseUrl(): string | null {
   return process.env["DATABASE_URL"]?.trim() || process.env["POSTGRES_URL"]?.trim() || null;
 }
 
+function isSupabaseCacheEnabled(): boolean {
+  if (
+    process.env["NODE_ENV"] === "test" &&
+    process.env["LOOM_ENABLE_SUPABASE_STORAGE_IN_TEST"] !== "true"
+  ) {
+    return false;
+  }
+  const url = process.env["SUPABASE_URL"]?.trim();
+  const key = (
+    process.env["SUPABASE_SERVICE_ROLE_KEY"] || process.env["SUPABASE_SECRET_KEY"]
+  )?.trim();
+  return Boolean(url && key);
+}
+
 export function isServerlessRuntime(): boolean {
   return process.env["VERCEL"] === "1" || Boolean(process.env["AWS_LAMBDA_FUNCTION_NAME"]);
 }
 
 export function getDataDir(): string {
   // A database-backed process must never mix its cache with files left by another process.
-  if (getDatabaseUrl()) return path.join(os.tmpdir(), "loom-studio-cache", String(process.pid));
+  if (getDatabaseUrl() || isSupabaseCacheEnabled()) {
+    return path.join(os.tmpdir(), "loom-studio-cache", String(process.pid));
+  }
   // Serverless deployments have a read-only bundle directory; only the temp directory is writable.
   if (isServerlessRuntime()) return path.join(os.tmpdir(), "loom-studio");
   return path.join(process.cwd(), "data");

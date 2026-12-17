@@ -2,8 +2,12 @@ import crypto from "node:crypto";
 import {
   CentralAuthError,
   centralSupabaseAdminRequest,
+  linkCentralCandidateRecord,
   normalizeCentralEmail,
+  provisionCentralCandidateAccount,
 } from "./central-auth";
+import { querySheetsViaAppsScript, syncUserToGoogleSheets } from "./sheets";
+import { upsertCentralStudentUserRecord } from "./users";
 import { validateEmail, validateFullName, validatePhone } from "../lib/validation";
 
 type CandidateRecord = {
@@ -12,6 +16,8 @@ type CandidateRecord = {
   email: string | null;
   mobile_number: string | null;
   date_of_birth: string | null;
+  legacy_portal_user_id?: string | null;
+  created_at?: string | null;
   auth_user_id: string | null;
   account_status: "pending" | "active" | "suspended" | "revoked";
   provisioning_status:
@@ -52,7 +58,7 @@ export type CentralCandidateDashboardRow = {
 };
 
 const CANDIDATE_FIELDS =
-  "id,full_name,email,mobile_number,date_of_birth,auth_user_id,account_status,provisioning_status,provisioning_attempts";
+  "id,full_name,email,mobile_number,date_of_birth,legacy_portal_user_id,created_at,auth_user_id,account_status,provisioning_status,provisioning_attempts";
 
 function isUuid(value: string): boolean {
   return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
@@ -741,4 +747,126 @@ export async function updateCandidateVideoAccess(
       last_provisioning_error_code: null,
     });
   }
+}
+
+export type CandidateSyncSummary = {
+  sheetRowsAnalyzed: number;
+  supabaseCandidates: number;
+  accountsCreated: number;
+  emailsConfirmed: number;
+  localUsersHydrated: number;
+  sheetsSynced: number;
+  needsReview: number;
+};
+
+/**
+ * Analyzes candidate rows across Google Sheets and Supabase `student_contacts`, creates missing
+ * password-based Auth accounts (`First4 + Last4Phone + DD`) without email OTP blockers, hydrates
+ * Loom's local/durable `users` store, and mirrors safe candidate metadata back to Loom Sheets.
+ */
+export async function syncSupabaseAndSheetCandidates(): Promise<CandidateSyncSummary> {
+  const summary: CandidateSyncSummary = {
+    sheetRowsAnalyzed: 0,
+    supabaseCandidates: 0,
+    accountsCreated: 0,
+    emailsConfirmed: 0,
+    localUsersHydrated: 0,
+    sheetsSynced: 0,
+    needsReview: 0,
+  };
+
+  // 1. Pull rows from Google Sheet `Users` tab and merge into Supabase `student_contacts`.
+  const superEmail = (process.env["SUPER_ADMIN_EMAIL"] || "").trim().toLowerCase();
+  const sheetRes = await querySheetsViaAppsScript("Users").catch(() => ({
+    ok: false,
+    records: [] as Record<string, string>[],
+  }));
+  if (sheetRes.ok && sheetRes.records.length > 0) {
+    for (const row of sheetRes.records) {
+      const email = normalizeCentralEmail(row["email"] || "");
+      const role = String(row["role"] || "student").trim().toLowerCase();
+      if (!email || email === superEmail || role === "super_admin" || role === "reviewer") continue;
+      if (!validateEmail(email).valid) continue;
+      summary.sheetRowsAnalyzed++;
+      const sheetFullName = (row["full_name"] || row["name"] || "").trim();
+      const sheetMobile = (row["phone"] || row["mobile_number"] || "").trim();
+      const sheetDob = (row["date_of_birth"] || "").trim();
+      await linkCentralCandidateRecord({
+        email,
+        ...(sheetFullName ? { fullName: sheetFullName } : {}),
+        ...(sheetMobile ? { mobileNumber: sheetMobile } : {}),
+        ...(sheetDob ? { dateOfBirth: sheetDob } : {}),
+      }).catch(() => null);
+    }
+  }
+
+  // 2. Load all candidates from Supabase `student_contacts`.
+  const query = new URLSearchParams({
+    select: CANDIDATE_FIELDS,
+    order: "created_at.asc",
+    limit: "1000",
+  });
+  const listRes = await centralSupabaseAdminRequest(`/rest/v1/student_contacts?${query.toString()}`);
+  if (!listRes.ok) {
+    throw new CentralAuthError("Candidate list could not be loaded from Supabase.", 503);
+  }
+  const rawList: unknown = await readJson<unknown>(listRes);
+  if (!Array.isArray(rawList)) return summary;
+  const contacts = rawList.filter(isCandidateRecord);
+  summary.supabaseCandidates = contacts.length;
+
+  for (const contact of contacts) {
+    const email = normalizeCentralEmail(contact.email || "");
+    if (!email || !contact.full_name) {
+      summary.needsReview++;
+      continue;
+    }
+
+    let isLinked = Boolean(contact.auth_user_id);
+    if (!contact.auth_user_id && ["pending", "active"].includes(contact.account_status)) {
+      const res = await provisionCentralCandidateAccount(centralSupabaseAdminRequest, contact, {
+        dryRun: false,
+        confirmEmail: true,
+      }).catch(() => ({ status: "failed" as const }));
+      if (res.status === "created" || res.status === "relinked") {
+        summary.accountsCreated++;
+        isLinked = true;
+      } else if (res.status === "invalid" || res.status === "needs_review" || res.status === "failed") {
+        summary.needsReview++;
+      }
+    } else if (contact.auth_user_id) {
+      const authUser = await getAuthUserById(contact.auth_user_id).catch(() => null);
+      if (authUser && !authUser.email_confirmed_at) {
+        const confirmRes = await centralSupabaseAdminRequest(
+          `/auth/v1/admin/users/${encodeURIComponent(contact.auth_user_id)}`,
+          { method: "PUT", body: JSON.stringify({ email_confirm: true }) },
+        ).catch(() => null);
+        if (confirmRes?.ok) summary.emailsConfirmed++;
+      }
+    }
+
+    const portalUserId = contact.legacy_portal_user_id || contact.id;
+    const localUser = upsertCentralStudentUserRecord({
+      id: portalUserId,
+      candidateId: contact.id,
+      name: contact.full_name,
+      email,
+      phone: contact.mobile_number || "",
+      accountStatus: contact.account_status,
+      ...(contact.created_at ? { createdAt: contact.created_at } : {}),
+    });
+    if (localUser) {
+      summary.localUsersHydrated++;
+      const sheetSync = await syncUserToGoogleSheets("update_profile", {
+        ...localUser,
+        candidateId: contact.id,
+        dateOfBirth: contact.date_of_birth || undefined,
+        registrationDate: contact.created_at || localUser.createdAt,
+        applicationStatus: isLinked ? "Active" : "Registered",
+      }).catch(() => ({ synced: false }));
+      if (sheetSync.synced) summary.sheetsSynced++;
+    }
+  }
+
+  return summary;
 }

@@ -5,6 +5,7 @@ import {
   createCentralAuth,
   CREDENTIAL_PROBLEMS,
   normalizeCentralEmail,
+  provisionCandidate,
   type CentralSession,
   type CentralSignIn,
   type CentralStep,
@@ -21,10 +22,11 @@ export const centralAuth = createCentralAuth({
   applicationId: "video_portal",
   cookiePrefix: "loom",
   allowReviewers: true,
+  requireAdminMfa: false,
+  requireCandidateOtp: false,
   syncCandidateOnVerify: false,
   sessionCacheMs: 15_000,
   accessDeniedMessage: "Your Loom Video Portal access is not active.",
-  mfaSetupMessage: "Set up your authenticator before signing in as Super Admin.",
 });
 
 export type CentralSessionResolution = CentralSession;
@@ -33,7 +35,12 @@ export function isCentralAuthEnabled(): boolean {
   const configured = process.env["CENTRAL_AUTH_ENABLED"]?.trim().toLowerCase();
   if (configured === "true") return true;
   if (configured === "false") return false;
-  return process.env["NODE_ENV"] === "production";
+  if (process.env["NODE_ENV"] === "test") return false;
+  if (process.env["NODE_ENV"] === "production") return true;
+  return Boolean(
+    process.env["SUPABASE_URL"]?.trim() &&
+    (process.env["SUPABASE_SERVICE_ROLE_KEY"] || process.env["SUPABASE_SECRET_KEY"])?.trim(),
+  );
 }
 
 /** The form field that each incomplete detail belongs to. */
@@ -90,6 +97,8 @@ export const verifyCentralSignupCode = centralAuth.verifySignupCode;
 export const resendCentralSignupCode = centralAuth.resendSignupCode;
 
 export const centralSupabaseAdminRequest = centralAuth.adminRequest;
+export const provisionCentralCandidateAccount = provisionCandidate;
+export const linkCentralCandidateRecord = centralAuth.linkCandidate;
 export const clearCentralAuthCookieHeaders = centralAuth.clearSessionCookies;
 export const clearCentralAdminMfaCookieHeaders = centralAuth.clearPendingCookies;
 export const logoutCentralCandidate = centralAuth.signOut;

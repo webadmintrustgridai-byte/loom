@@ -208,7 +208,14 @@ export const CREDENTIAL_PROBLEMS = {
 
 export function createCentralAuth(options) {
   const { applicationId, cookiePrefix } = options;
+  const env = (name) => process.env[name]?.trim() || "";
   const cacheMs = options.sessionCacheMs ?? 0;
+  const requireAdminMfa =
+    options.requireAdminMfa !== false &&
+    env("CENTRAL_REQUIRE_ADMIN_MFA").toLowerCase() !== "false";
+  const requireCandidateOtp =
+    options.requireCandidateOtp !== false &&
+    env("CENTRAL_REQUIRE_CANDIDATE_OTP").toLowerCase() !== "false";
   const accessDenied =
     options.accessDeniedMessage ?? "Your access to this application is not active.";
   const cookieNames = {
@@ -219,8 +226,6 @@ export function createCentralAuth(options) {
   };
   const sessionCache = new Map();
   const ownRecords = new Set();
-
-  const env = (name) => process.env[name]?.trim() || "";
 
   function getConfig() {
     const serviceRoleKey = env("SUPABASE_SERVICE_ROLE_KEY") || env("SUPABASE_SECRET_KEY");
@@ -491,15 +496,34 @@ export function createCentralAuth(options) {
     return { identity, cookieHeaders };
   }
 
+  async function confirmUnconfirmedEmail(email) {
+    const query = new URLSearchParams({ filter: email, page: "1", per_page: "50" });
+    const lookup = await adminRequest(`/auth/v1/admin/users?${query}`);
+    if (!lookup.ok) throw new CentralAuthUnavailableError();
+    const user = ((await readJson(lookup))?.users ?? []).find(
+      (item) => normalizeCentralEmail(item.email) === email,
+    );
+    if (!user?.id) throw new CentralAuthUnavailableError();
+    const updated = await adminRequest(`/auth/v1/admin/users/${user.id}`, {
+      method: "PUT",
+      body: JSON.stringify({ email_confirm: true }),
+    });
+    if (!updated.ok) throw new CentralAuthUnavailableError();
+  }
+
   /**
-   * Candidate passwords can be worked out from personal details, so a password alone never
-   * opens an account on a new device: the code sent to the registered email is needed too.
-   * The first code also proves that the candidate owns the address.
+   * Candidate passwords can be worked out from personal details, so by default a password alone
+   * requires an email verification code on unrecognized devices unless OTP is disabled for the portal.
    */
   async function signInCandidate(email, password, request) {
     const normalized = normalizeCentralEmail(email);
-    const { session, isUnconfirmed } = await checkPassword(normalized, password);
-    if (isUnconfirmed) return sendEmailCode(request, normalized, false);
+    let { session, isUnconfirmed } = await checkPassword(normalized, password);
+    if (isUnconfirmed) {
+      if (requireCandidateOtp) return sendEmailCode(request, normalized, false);
+      // Supabase returns email_not_confirmed only after checking that the password matches.
+      await confirmUnconfirmedEmail(normalized);
+      ({ session } = await tryPassword(normalized, password));
+    }
     if (!session) {
       await auditSignIn("candidate.login", "failure", null, "invalid_credentials");
       throw new CentralAuthError("The email address or password is not correct.", 401);
@@ -508,7 +532,7 @@ export function createCentralAuth(options) {
   }
 
   async function continueCandidate(email, session, request) {
-    if (await isTrustedDevice(request, session.user.id)) {
+    if (!requireCandidateOtp || (await isTrustedDevice(request, session.user.id))) {
       return finishCandidate(request, session, { rememberDevice: false });
     }
     const identity = await resolveCandidate(session.user.id);
@@ -604,7 +628,9 @@ export function createCentralAuth(options) {
   }
 
   async function continueAdmin(session, role, code, request) {
-    if (role !== "super_admin") return finishAdmin(request, session, role);
+    if (role !== "super_admin" || !requireAdminMfa) {
+      return finishAdmin(request, session, role);
+    }
     const factor = (await listTotpFactors(session.access_token)).find(
       (item) => item.status === "verified",
     );
@@ -662,8 +688,21 @@ export function createCentralAuth(options) {
   /** For the sign-in page that candidates and the administrator share. */
   async function signInAny(email, password, request) {
     const normalized = normalizeCentralEmail(email);
-    const { session, isUnconfirmed } = await checkPassword(normalized, password);
-    if (isUnconfirmed) return sendEmailCode(request, normalized, false);
+    let { session, isUnconfirmed } = await checkPassword(normalized, password);
+    if (isUnconfirmed) {
+      if (requireCandidateOtp) return sendEmailCode(request, normalized, false);
+      const query = new URLSearchParams({ filter: normalized, page: "1", per_page: "50" });
+      const lookup = await adminRequest(`/auth/v1/admin/users?${query}`);
+      if (!lookup.ok) throw new CentralAuthUnavailableError();
+      const pendingUser = ((await readJson(lookup))?.users ?? []).find(
+        (item) => normalizeCentralEmail(item.email) === normalized,
+      );
+      if (!pendingUser?.id || (await resolveRole(pendingUser.id))) {
+        throw new CentralAuthError("Verify the administrator email before signing in.", 403);
+      }
+      await confirmUnconfirmedEmail(normalized);
+      ({ session } = await tryPassword(normalized, password));
+    }
     if (!session) {
       await auditSignIn("login", "failure", null, "invalid_credentials");
       throw new CentralAuthError("The email address or password is not correct.", 401);
@@ -777,14 +816,21 @@ export function createCentralAuth(options) {
     const role = await resolveRole(user.id);
     let value;
     if (role) {
-      if (role === "super_admin" ? claims.aal !== "aal2" : !options.allowReviewers)
+      if (
+        role === "super_admin"
+          ? requireAdminMfa && claims.aal !== "aal2"
+          : !options.allowReviewers
+      ) {
         return signedOut;
+      }
       value = { identity: null, adminIdentity: toAdminIdentity(user, role) };
     } else {
-      // A session opened with the password alone counts only on a device that passed the email code.
+      // A session opened with the password alone counts only on a device that passed the email code, unless OTP is disabled.
       const methods = (claims.amr ?? []).map((entry) => entry?.method ?? entry);
       const isStrong = methods.some((method) => method && method !== "password");
-      if (!isStrong && !(await isTrustedDevice(request, user.id))) return signedOut;
+      if (requireCandidateOtp && !isStrong && !(await isTrustedDevice(request, user.id))) {
+        return signedOut;
+      }
       const identity = await resolveCandidate(user.id);
       if (!identity) return signedOut;
       value = { identity, adminIdentity: null };
@@ -894,7 +940,7 @@ export function createCentralAuth(options) {
    * from their details. With all details given, a new person is added to the list first.
    * Someone who has an account, or whose account was closed, stays exactly as they are.
    */
-  async function openAccount(details) {
+  async function openAccount(details, { confirmEmail = !requireCandidateOtp } = {}) {
     let candidateId = null;
     try {
       candidateId = await linkCandidate(details);
@@ -907,10 +953,17 @@ export function createCentralAuth(options) {
       const response = await adminRequest(`/rest/v1/student_contacts?${query}`);
       if (!response.ok) throw new CentralAuthUnavailableError();
       const contact = (await readJson(response))?.[0];
-      if (!contact || contact.auth_user_id || contact.account_status !== "pending") {
+      if (
+        !contact ||
+        contact.auth_user_id ||
+        !["pending", "active"].includes(contact.account_status)
+      ) {
         return { candidateId, status: "exists" };
       }
-      const result = await provisionCandidate(adminRequest, contact, { dryRun: false });
+      const result = await provisionCandidate(adminRequest, contact, {
+        dryRun: false,
+        confirmEmail,
+      });
       if (result.errorCode) {
         console.warn(`[central-auth] No account for ${candidateId}: ${result.errorCode}`);
       }
@@ -978,12 +1031,15 @@ export function createCentralAuth(options) {
       );
     }
 
-    const { candidateId, status } = await openAccount({
-      email: person.email,
-      fullName: person.full_name,
-      mobileNumber: person.mobile_number,
-      dateOfBirth: person.date_of_birth,
-    });
+    const { candidateId, status } = await openAccount(
+      {
+        email: person.email,
+        fullName: person.full_name,
+        mobileNumber: person.mobile_number,
+        dateOfBirth: person.date_of_birth,
+      },
+      { confirmEmail: false },
+    );
     const isOpen = OPENED.includes(status);
     await auditSignIn(
       "candidate.register",
@@ -1734,7 +1790,11 @@ export function createCentralAuth(options) {
  * Creates one Auth account for one master candidate and opens all four applications.
  * Safe to run again: a linked account is left alone and its password is never changed.
  */
-export async function provisionCandidate(adminRequest, candidate, { dryRun = true } = {}) {
+export async function provisionCandidate(
+  adminRequest,
+  candidate,
+  { dryRun = true, confirmEmail = false } = {},
+) {
   const credential = buildCandidateCredential(candidate);
   if (credential.error) return { status: "invalid", errorCode: credential.error };
 
@@ -1799,7 +1859,7 @@ export async function provisionCandidate(adminRequest, candidate, { dryRun = tru
       body: JSON.stringify({
         email: credential.email,
         password: credential.password,
-        email_confirm: false,
+        email_confirm: Boolean(confirmEmail),
         app_metadata: { candidate_id: candidate.id },
         user_metadata: { full_name: candidate.full_name },
       }),

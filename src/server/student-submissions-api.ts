@@ -27,6 +27,7 @@ import {
   notifyOnSubmissionCreated,
 } from "./notifications";
 import { isObjectStorageConfigured } from "./object-storage";
+import { isSupabaseStorageConfigured } from "./supabase-storage";
 import { checkRateLimit, extractClientIp, sanitizePlainText } from "./security";
 import { buildSheetVideoPayload, syncVideoToGoogleSheets } from "./sheets";
 import {
@@ -204,7 +205,7 @@ async function handleCreateUpload(request: Request): Promise<Response> {
     return err("The video exceeds the 500 MB size limit.", 413);
   }
 
-  if (!isObjectStorageConfigured()) {
+  if (!isObjectStorageConfigured() && !isSupabaseStorageConfigured()) {
     const maxInlineBytes = getMaxInlineUploadBytes();
     if (sizeBytes > maxInlineBytes) {
       console.error(
@@ -222,7 +223,7 @@ async function handleCreateUpload(request: Request): Promise<Response> {
   return json({
     success: true,
     mode: "direct",
-    upload: createDirectUploadUrl(storageKey, sizeBytes, mimeType),
+    upload: await createDirectUploadUrl(storageKey, sizeBytes, mimeType),
     uploadTicket: createUploadTicket({
       userId: user.id,
       storageKey,

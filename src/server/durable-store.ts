@@ -9,6 +9,15 @@ import {
   replaceCachedJsonFile,
   setPersistListener,
 } from "./json-persistence";
+import {
+  checkSupabaseStateBucket,
+  deleteSupabaseStateObjects,
+  encodeStateObjectId,
+  isSupabaseStorageConfigured,
+  listSupabaseStateObjects,
+  readSupabaseStateObject,
+  writeSupabaseStateObject,
+} from "./supabase-storage";
 
 /**
  * Postgres persistence for serverless hosting, where local files disappear between requests
@@ -193,16 +202,23 @@ let schemaReady: Promise<void> | null = null;
 let queue: Promise<unknown> = Promise.resolve();
 const states = new Map<string, CollectionState>();
 const loadedDocuments = new Set<string>();
+const pulledSupabase = new Set<string>();
+const supabaseVersions = new Map<string, Map<string, string>>();
 const pending = new Map<string, Operation>();
 const requestScope = new AsyncLocalStorage<Set<Operation>>();
 
-export function isDurableStoreEnabled(): boolean {
-  return getDatabaseUrl() !== null;
+function isSupabaseMode(): boolean {
+  return getDatabaseUrl() === null && isSupabaseStorageConfigured();
 }
 
-/** Where records live: survives restarts ("postgres", "disk") or is lost with the instance. */
-export function getRecordStorageMode(): "postgres" | "disk" | "ephemeral" {
-  if (isDurableStoreEnabled()) return "postgres";
+export function isDurableStoreEnabled(): boolean {
+  return getDatabaseUrl() !== null || isSupabaseStorageConfigured();
+}
+
+/** Where records live: survives restarts ("postgres", "supabase", "disk") or is lost with the instance. */
+export function getRecordStorageMode(): "postgres" | "supabase" | "disk" | "ephemeral" {
+  if (getDatabaseUrl()) return "postgres";
+  if (isSupabaseStorageConfigured()) return "supabase";
   return isServerlessRuntime() ? "ephemeral" : "disk";
 }
 
@@ -369,7 +385,186 @@ function applyRemoteRows(collection: string, rows: Row[]): void {
   replaceCachedJsonFile(file, sorted, collection);
 }
 
+async function mapPool<T, R>(
+  items: T[],
+  concurrency: number,
+  fn: (item: T) => Promise<R>,
+): Promise<R[]> {
+  const results: R[] = new Array(items.length);
+  let nextIndex = 0;
+  const worker = async () => {
+    while (nextIndex < items.length) {
+      const idx = nextIndex++;
+      results[idx] = await fn(items[idx]!);
+    }
+  };
+  await Promise.all(
+    Array.from({ length: Math.min(concurrency, Math.max(items.length, 1)) }, () => worker()),
+  );
+  return results;
+}
+
+async function pullCollectionFromSupabase(collection: string): Promise<void> {
+  const spec = COLLECTIONS[collection]!;
+  const state = stateFor(collection);
+  const file = collectionPath(collection);
+  let versions = supabaseVersions.get(collection);
+  if (!versions) {
+    versions = new Map();
+    supabaseVersions.set(collection, versions);
+  }
+
+  const remoteItems = await listSupabaseStateObjects(collection);
+  const remoteByName = new Map<string, string>();
+  for (const item of remoteItems) {
+    const version = `${item.updated_at ?? ""}|${item.metadata?.eTag ?? ""}`;
+    remoteByName.set(item.name, version);
+  }
+
+  const removedNames: string[] = [];
+  for (const prevName of versions.keys()) {
+    if (!remoteByName.has(prevName)) removedNames.push(prevName);
+  }
+  const changedNames: string[] = [];
+  for (const [name, version] of remoteByName) {
+    if (versions.get(name) !== version) changedNames.push(name);
+  }
+
+  const firstPull = !pulledSupabase.has(collection);
+  if (!firstPull && removedNames.length === 0 && changedNames.length === 0) {
+    if (spec.singleDocument) loadedDocuments.add(collection);
+    return;
+  }
+
+  const downloads = await mapPool(changedNames, 10, async (name) => {
+    const raw = await readSupabaseStateObject(`${collection}/${name}`);
+    return { name, raw, version: remoteByName.get(name)! };
+  });
+
+  if (spec.singleDocument) {
+    for (const removed of removedNames) versions.delete(removed);
+    const docItem = downloads.find((d) => d.raw !== null);
+    if (docItem?.raw && !pending.has(operationKey(collection, DOCUMENT_ID))) {
+      const parsed = JSON.parse(docItem.raw) as Record<string, unknown>;
+      state.known.set(DOCUMENT_ID, docItem.raw);
+      versions.set(docItem.name, docItem.version);
+      replaceCachedJsonFile(file, parsed, collection);
+    } else if (firstPull && remoteItems.length === 0 && readJsonFileSync(file, collection) === undefined) {
+      replaceCachedJsonFile(file, {}, collection);
+    }
+    pulledSupabase.add(collection);
+    loadedDocuments.add(collection);
+    return;
+  }
+
+  const current = readJsonFileSync(file, collection);
+  const records = new Map<string, Record<string, unknown>>();
+  for (const row of Array.isArray(current) ? (current as Record<string, unknown>[]) : []) {
+    const id = row?.[spec.idField];
+    if (typeof id === "string" && id) records.set(id, row);
+  }
+
+  for (const removed of removedNames) {
+    versions.delete(removed);
+    for (const [id] of records) {
+      if (encodeStateObjectId(id) === removed && !pending.has(operationKey(collection, id))) {
+        records.delete(id);
+        state.known.delete(id);
+      }
+    }
+  }
+
+  for (const item of downloads) {
+    if (item.raw === null) {
+      versions.delete(item.name);
+      continue;
+    }
+    try {
+      const record = JSON.parse(item.raw) as Record<string, unknown>;
+      const id = String(record[spec.idField] ?? "");
+      if (!id) continue;
+      versions.set(item.name, item.version);
+      if (pending.has(operationKey(collection, id))) continue;
+      records.set(id, record);
+      state.known.set(id, spec.appendOnly ? "" : JSON.stringify(record));
+    } catch {
+      // Ignore malformed JSON object
+    }
+  }
+
+  const sorted = [...records.values()].sort((a, b) =>
+    String(b[spec.sortField] ?? "").localeCompare(String(a[spec.sortField] ?? "")),
+  );
+  replaceCachedJsonFile(file, sorted, collection);
+  pulledSupabase.add(collection);
+}
+
+async function pullFromSupabase(collections: string[]): Promise<void> {
+  setPersistListener(trackLocalSave);
+  await mapPool(collections, 6, (c) => pullCollectionFromSupabase(c));
+}
+
+function checkSupabaseConstraint(operation: Operation): void {
+  if (operation.json === null) return;
+  let parsed: Record<string, unknown>;
+  try {
+    parsed = JSON.parse(operation.json) as Record<string, unknown>;
+  } catch {
+    return;
+  }
+  const existing = readJsonFileSync(collectionPath(operation.collection), operation.collection);
+  const rows = Array.isArray(existing) ? (existing as Record<string, unknown>[]) : [];
+  const spec = COLLECTIONS[operation.collection]!;
+  if (operation.collection === "submissions" && parsed["assignmentId"]) {
+    const conflict = rows.find(
+      (r) =>
+        r[spec.idField] !== operation.id &&
+        r["studentId"] === parsed["studentId"] &&
+        r["assignmentId"] === parsed["assignmentId"],
+    );
+    if (conflict) throw new DurableConflictError("app_submission_topic_key");
+  }
+}
+
+async function flushSupabase(batch: Operation[]): Promise<void> {
+  setPersistListener(trackLocalSave);
+  const deletesByBucket: string[] = [];
+  const writes: Operation[] = [];
+  for (const op of batch) {
+    try {
+      checkSupabaseConstraint(op);
+      if (op.json === null) {
+        const objName = encodeStateObjectId(op.id);
+        supabaseVersions.get(op.collection)?.delete(objName);
+        deletesByBucket.push(`${op.collection}/${objName}`);
+        op.settle(null);
+      } else {
+        writes.push(op);
+      }
+    } catch (error) {
+      op.settle(error instanceof DurableConflictError ? error : toStoreError(error));
+    }
+  }
+  if (deletesByBucket.length > 0) {
+    await deleteSupabaseStateObjects(deletesByBucket);
+  }
+  await mapPool(writes, 8, async (op) => {
+    try {
+      const objName = encodeStateObjectId(op.id);
+      await writeSupabaseStateObject(`${op.collection}/${objName}`, op.json!);
+      supabaseVersions.get(op.collection)?.delete(objName);
+      op.settle(null);
+    } catch (error) {
+      op.settle(toStoreError(error));
+    }
+  });
+}
+
 async function pull(collections: string[]): Promise<void> {
+  if (isSupabaseMode()) {
+    await pullFromSupabase(collections);
+    return;
+  }
   const sql = await getClient();
   const sinceByCollection = collections.map((name) => stateFor(name).lastRev);
   const rows = await sql<Row[]>`
@@ -446,6 +641,17 @@ async function flush(): Promise<void> {
   if (pending.size === 0) return;
   const batch = [...pending.values()];
   pending.clear();
+
+  if (isSupabaseMode()) {
+    try {
+      await flushSupabase(batch);
+    } catch (error) {
+      const failure = toStoreError(error);
+      console.error("[supabase-state] Saving changes failed:", error);
+      for (const operation of batch) operation.settle(failure);
+    }
+    return;
+  }
 
   try {
     const sql = await getClient();
@@ -549,7 +755,7 @@ export async function countSharedAttempt(
   key: string,
   windowMs: number,
 ): Promise<{ count: number; retryAfterSec: number } | null> {
-  if (!isDurableStoreEnabled()) return null;
+  if (!getDatabaseUrl()) return null;
   try {
     const sql = await getClient();
     const [row] = await sql<{ count: number; wait: number }[]>`
@@ -568,6 +774,7 @@ export async function countSharedAttempt(
 }
 
 export async function checkDatabase(): Promise<boolean> {
+  if (isSupabaseMode()) return checkSupabaseStateBucket();
   if (!isDurableStoreEnabled()) return true;
   try {
     const sql = await getClient();
@@ -588,6 +795,8 @@ export async function resetDurableStoreForTests(): Promise<void> {
   schemaReady = null;
   states.clear();
   loadedDocuments.clear();
+  pulledSupabase.clear();
+  supabaseVersions.clear();
   pending.clear();
   setPersistListener(null);
 }

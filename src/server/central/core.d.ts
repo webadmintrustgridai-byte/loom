@@ -117,6 +117,10 @@ export type CentralAuthOptions = {
   cookiePrefix: string;
   allowReviewers?: boolean;
   allowLargePayloads?: boolean;
+  /** Require Super Admin TOTP authenticator (default true). */
+  requireAdminMfa?: boolean;
+  /** Require candidate email OTP on first login / unrecognized devices (default true). */
+  requireCandidateOtp?: boolean;
   /** Lets a new person create their own account through the "register" action. */
   allowSignUp?: boolean;
   /** Syncs candidate registration to Apps Script on email verification (default true when APPS_SCRIPT_URL is set). */
@@ -225,5 +229,5 @@ export declare function createCentralAuth(options: CentralAuthOptions): CentralA
 export declare function provisionCandidate(
   adminRequest: (path: string, init?: RequestInit) => Promise<Response>,
   candidate: Record<string, any>,
-  options?: { dryRun?: boolean },
+  options?: { dryRun?: boolean; confirmEmail?: boolean },
 ): Promise<{ status: string; errorCode?: string }>;

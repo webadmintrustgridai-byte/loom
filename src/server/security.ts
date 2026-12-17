@@ -3,6 +3,7 @@ import { CSP_NONCE_HEADER } from "../lib/csp";
 import { countSharedAttempt } from "./durable-store";
 import { isServerlessRuntime } from "./json-persistence";
 import { getObjectStorageOrigin } from "./object-storage";
+import { getSupabaseStorageOrigin, isSupabaseStorageConfigured } from "./supabase-storage";
 
 export class SecuritySecretError extends Error {
   constructor(name = "SESSION_SECRET") {
@@ -325,7 +326,10 @@ export function verifyCsrfRequest(request: Request): { valid: boolean; reason?: 
 
 /** Browser policy for pages. Scripts need this response's nonce, so injected markup cannot run. */
 export function buildContentSecurityPolicy(nonce: string | null): string {
-  const storage = getObjectStorageOrigin() ?? "";
+  const storage =
+    getObjectStorageOrigin() ??
+    (isSupabaseStorageConfigured() ? getSupabaseStorageOrigin() : null) ??
+    "";
   const cms = process.env["CMS_WORDPRESS_URL"]?.trim() || "";
   let cmsOrigin = "";
   try {

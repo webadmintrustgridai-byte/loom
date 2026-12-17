@@ -64,6 +64,7 @@ import {
   resolveCentralCandidateSession,
 } from "./central-auth";
 import { setCentralAdminIdentity, setCentralCandidateIdentity } from "./central-session-context";
+import { syncSupabaseAndSheetCandidates } from "./central-provisioning";
 import { runScheduledDailyReport } from "./reports";
 import {
   checkSharedRateLimit,
@@ -113,6 +114,7 @@ import {
   findUserByEmail,
   toSafeUser,
   updateRegisteredUser,
+  upsertCentralStudentUserRecord,
   verifyUserPassword,
 } from "./users";
 
@@ -209,6 +211,9 @@ async function handleCron(request: Request): Promise<Response> {
     crypto.timingSafeEqual(expected, actual);
   if (!allowed) return errorResponse("Authentication required.", 401);
   if (isCentralAuthEnabled()) {
+    await syncSupabaseAndSheetCandidates().catch((error: unknown) => {
+      console.warn("[cron] Supabase/Sheet candidate sync did not complete:", error);
+    });
     await retryPendingSheetSyncs().catch((error: unknown) => {
       console.warn("[cron] Pending Google Sheets records were not retried.", error);
     });
@@ -285,19 +290,34 @@ export async function handleApiRequest(request: Request): Promise<Response> {
           url.pathname === "/api/admin/auth/mfa/enroll" ||
           url.pathname === "/api/admin/auth/mfa/enroll/verify") &&
         method === "POST";
+      let centralCandidateToHydrate: NonNullable<
+        NonNullable<Awaited<ReturnType<typeof resolveCentralCandidateSession>>>["identity"]
+      > | null = null;
       if (isCentralAuthEnabled() && !isCentralLogout && !isCentralLogin) {
         const centralSession = await resolveCentralCandidateSession(request);
         if (centralSession) {
           centralCookieHeaders = centralSession.cookieHeaders;
           if (centralSession.identity) {
             setCentralCandidateIdentity(request, centralSession.identity);
+            centralCandidateToHydrate = centralSession.identity;
           }
           if (centralSession.adminIdentity) {
             setCentralAdminIdentity(request, centralSession.adminIdentity);
           }
         }
       }
-      response = await withDurableState(url.pathname, () => routeApiRequest(request, url, method));
+      response = await withDurableState(url.pathname, () => {
+        if (centralCandidateToHydrate) {
+          upsertCentralStudentUserRecord({
+            id: centralCandidateToHydrate.portalUserId,
+            candidateId: centralCandidateToHydrate.candidateId,
+            name: centralCandidateToHydrate.fullName,
+            email: centralCandidateToHydrate.email,
+            phone: centralCandidateToHydrate.mobileNumber,
+          });
+        }
+        return routeApiRequest(request, url, method);
+      });
     }
   } catch (error) {
     response = toErrorResponse(error, requestId);

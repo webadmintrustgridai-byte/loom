@@ -47,7 +47,7 @@ function CentralAuthPage() {
   if (!isSuperAdmin) {
     return (
       <EmptyPanel icon={ShieldAlert} title="Super Admin access required">
-        Candidate authentication management requires an active Super Admin session with MFA.
+        Candidate authentication management requires an active Super Admin session.
       </EmptyPanel>
     );
   }
@@ -61,6 +61,7 @@ function CentralAuthDashboard() {
   const [searchInput, setSearchInput] = useState("");
   const [selected, setSelected] = useState<string[]>([]);
   const [loading, setLoading] = useState(false);
+  const [syncing, setSyncing] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
@@ -185,6 +186,31 @@ function CentralAuthDashboard() {
     URL.revokeObjectURL(url);
   };
 
+  const runCandidateSync = async () => {
+    setSyncing(true);
+    const result = await requestJson<{
+      summary: {
+        sheetRowsAnalyzed: number;
+        supabaseCandidates: number;
+        accountsCreated: number;
+        emailsConfirmed: number;
+        localUsersHydrated: number;
+        sheetsSynced: number;
+        needsReview: number;
+      };
+    }>("/api/admin/central-auth/sync-candidates", { method: "POST" });
+    setSyncing(false);
+    if (!result.ok) {
+      toast.error(result.error);
+      return;
+    }
+    const s = result.data.summary;
+    toast.success(
+      `Synced ${s.supabaseCandidates} candidates (${s.accountsCreated} password accounts created, ${s.sheetsSynced} synced to Google Sheet).`,
+    );
+    await load();
+  };
+
   const applySearch = () => {
     setPage(1);
     setSearch(searchInput.trim());
@@ -201,15 +227,26 @@ function CentralAuthDashboard() {
             are sent by Supabase Auth; no generated passwords are stored.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => void load()}
-          disabled={loading}
-          className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-700 disabled:opacity-50"
-        >
-          <RefreshCw className="h-4 w-4" aria-hidden="true" />
-          Refresh
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => void runCandidateSync()}
+            disabled={loading || syncing}
+            className="inline-flex items-center gap-2 rounded-lg bg-indigo-700 px-3 py-2 text-sm font-semibold text-white disabled:opacity-50"
+          >
+            <RefreshCw className={`h-4 w-4 ${syncing ? "animate-spin" : ""}`} aria-hidden="true" />
+            {syncing ? "Syncing CSV & Sheet…" : "Sync CSV & Sheet Candidates"}
+          </button>
+          <button
+            type="button"
+            onClick={() => void load()}
+            disabled={loading || syncing}
+            className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-700 disabled:opacity-50"
+          >
+            <RefreshCw className="h-4 w-4" aria-hidden="true" />
+            Refresh
+          </button>
+        </div>
       </header>
 
       {error && (

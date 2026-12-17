@@ -86,6 +86,7 @@ function normalizeUserRecord(raw: Partial<RegisteredUserRecord>): RegisteredUser
 
   return {
     id: raw.id || `usr-${Date.now()}`,
+    ...(raw.candidateId ? { candidateId: raw.candidateId } : {}),
     name: raw.name || "User",
     email: (raw.email || "").toLowerCase(),
     phone: raw.phone || "",
@@ -415,6 +416,80 @@ export function createRegisteredUser(input: {
     updatedAt: now,
   };
 
+  memoryUsers.unshift(record);
+  saveUsersDb();
+  return toSafeUser(record);
+}
+
+export function upsertCentralStudentUserRecord(input: {
+  id: string;
+  candidateId?: string | undefined;
+  name: string;
+  email: string;
+  phone?: string | undefined;
+  accountStatus?: "pending" | "active" | "suspended" | "revoked" | undefined;
+  createdAt?: string | undefined;
+}): SafeUserProfile | null {
+  loadUsersDb();
+  const normalizedEmail = input.email.trim().toLowerCase();
+  if (!normalizedEmail) return null;
+  const targetStatus: "active" | "suspended" =
+    input.accountStatus === "suspended" || input.accountStatus === "revoked"
+      ? "suspended"
+      : "active";
+
+  const existingIdx = memoryUsers.findIndex(
+    (u) =>
+      u.id === input.id ||
+      (input.candidateId && u.candidateId === input.candidateId) ||
+      u.email.toLowerCase() === normalizedEmail,
+  );
+  const existing = existingIdx !== -1 ? memoryUsers[existingIdx] : undefined;
+  if (existing) {
+    if (getEffectivePortalRole(existing) !== "student") return null;
+    const nextName = input.name.trim() || existing.name;
+    const nextPhone = input.phone?.trim() || existing.phone;
+    const nextCandidateId = input.candidateId || existing.candidateId;
+    const dirty =
+      existing.name !== nextName ||
+      existing.email.toLowerCase() !== normalizedEmail ||
+      existing.phone !== nextPhone ||
+      existing.candidateId !== nextCandidateId ||
+      existing.accountStatus !== targetStatus;
+    if (!dirty) return toSafeUser(existing);
+
+    const updated: RegisteredUserRecord = {
+      ...existing,
+      ...(nextCandidateId ? { candidateId: nextCandidateId } : {}),
+      name: nextName,
+      email: normalizedEmail,
+      phone: nextPhone,
+      accountStatus: targetStatus,
+      updatedAt: new Date().toISOString(),
+    };
+    memoryUsers[existingIdx] = updated;
+    saveUsersDb();
+    return toSafeUser(updated);
+  }
+
+  const now = new Date().toISOString();
+  const record: RegisteredUserRecord = {
+    id: input.id,
+    ...(input.candidateId ? { candidateId: input.candidateId } : {}),
+    name: input.name.trim() || normalizedEmail.split("@")[0] || "Candidate",
+    email: normalizedEmail,
+    phone: input.phone?.trim() || "",
+    organization: "Candidate Portal",
+    designation: "Candidate",
+    title: "Candidate",
+    role: "student",
+    userCategory: "student",
+    accountStatus: targetStatus,
+    authMode: "password",
+    passwordHash: "",
+    createdAt: input.createdAt || now,
+    updatedAt: now,
+  };
   memoryUsers.unshift(record);
   saveUsersDb();
   return toSafeUser(record);

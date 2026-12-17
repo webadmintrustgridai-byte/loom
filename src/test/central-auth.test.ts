@@ -109,23 +109,10 @@ describe("central candidate authentication", () => {
     expect(normalizeCentralEmail("  Candidate@Example.COM  ")).toBe("candidate@example.com");
   });
 
-  it("asks a new device for the emailed code before it opens a session", async () => {
+  it("signs in a candidate directly with email and password without an OTP step", async () => {
     configureCentralAuth();
-    const fetchMock = mockSupabaseFetch();
-    const first = await signIn({});
-    const firstCookies = cookiesOf(first);
-
-    expect(first.status).toBe(401);
-    expect(await first.json()).toMatchObject({ fieldErrors: { code: expect.any(String) } });
-    expect(firstCookies).toContain("loom_central_pending=");
-    expect(firstCookies).not.toContain("loom_central_access=");
-    expect(fetchMock.mock.calls[0]?.[1]?.body).toContain('"email":"candidate@example.com"');
-
-    const wrong = await signIn({ code: "000000" }, firstCookies);
-    expect(wrong.status).toBe(401);
-    expect(cookiesOf(wrong)).toBe("");
-
-    const login = await signIn({ code: "123456" }, firstCookies);
+    mockSupabaseFetch();
+    const login = await signIn({});
     const loginBody = (await login.json()) as { user: unknown };
     expect(login.status).toBe(200);
     expect(loginBody.user).toMatchObject({
@@ -138,6 +125,7 @@ describe("central candidate authentication", () => {
       .getSetCookie()
       .filter((cookie) => cookie.startsWith("loom_central_"));
     expect(setCookies.every((cookie) => cookie.includes("HttpOnly"))).toBe(true);
+    expect(cookiesOf(login)).not.toContain("loom_central_pending=");
 
     const profile = await handleApiRequest(
       new Request("http://localhost/api/student/auth/me", {
@@ -148,15 +136,9 @@ describe("central candidate authentication", () => {
       authenticated: true,
       user: { id: "legacy-portal-user-1", candidateId },
     });
-
-    // The same device signs in with the password alone next time.
-    const device = cookiesOf(login)
-      .split("; ")
-      .find((cookie) => cookie.startsWith("loom_central_device="));
-    expect((await signIn({}, device)).status).toBe(200);
   });
 
-  it("rejects a session that was opened with the password alone", async () => {
+  it("accepts a candidate session opened with the password directly", async () => {
     configureCentralAuth();
     mockSupabaseFetch();
     const { access_token: token } = JSON.parse(session("password")) as { access_token: string };
@@ -165,7 +147,10 @@ describe("central candidate authentication", () => {
         headers: { Cookie: `loom_central_access=${token}` },
       }),
     );
-    expect(await profile.json()).toMatchObject({ authenticated: false });
+    expect(await profile.json()).toMatchObject({
+      authenticated: true,
+      user: { id: "legacy-portal-user-1", candidateId },
+    });
   });
 
   it("denies login when candidate application access is not active", async () => {

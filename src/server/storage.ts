@@ -7,12 +7,24 @@ import type { ByteSource } from "../lib/video-container";
 import { isServerlessRuntime } from "./json-persistence";
 import {
   getObjectSize,
+  getObjectStorageOrigin,
   isObjectStorageConfigured,
   presignObjectUrl,
   readObject,
   removeObject,
   writeObject,
 } from "./object-storage";
+import {
+  createSupabaseDirectVideoUploadUrl,
+  createSupabaseSignedVideoUrl,
+  deleteSupabaseVideoObject,
+  getSupabaseStorageOrigin,
+  getSupabaseVideoObjectSize,
+  isSupabaseStorageConfigured,
+  readSupabaseVideoObject,
+  storedSupabaseVideoSource,
+  writeSupabaseVideoObject,
+} from "./supabase-storage";
 import { getDevelopmentSecret, SecuritySecretError } from "./security";
 
 /**
@@ -57,8 +69,14 @@ export const ALLOWED_MIME_TYPES = new Set([
 
 /** Where videos live: survives restarts ("bucket", "disk") or is lost with the instance. */
 export function getMediaStorageMode(): "bucket" | "disk" | "ephemeral" {
-  if (isObjectStorageConfigured()) return "bucket";
+  if (isObjectStorageConfigured() || isSupabaseStorageConfigured()) return "bucket";
   return isServerlessRuntime() ? "ephemeral" : "disk";
+}
+
+export function getVideoStorageOrigin(): string | null {
+  if (isObjectStorageConfigured()) return getObjectStorageOrigin();
+  if (isSupabaseStorageConfigured()) return getSupabaseStorageOrigin();
+  return null;
 }
 
 /** Largest video that can be sent through the API itself rather than directly to the bucket. */
@@ -85,6 +103,8 @@ export async function saveVideoFile(
 ): Promise<{ storageKey: string; size: number }> {
   if (isObjectStorageConfigured()) {
     await writeObject(objectKey(storageKey), data, mimeType);
+  } else if (isSupabaseStorageConfigured()) {
+    await writeSupabaseVideoObject(objectKey(storageKey), data, mimeType);
   } else {
     await fs.promises.mkdir(getStorageDir(), { recursive: true });
     await fs.promises.writeFile(localPath(storageKey), data);
@@ -96,6 +116,7 @@ export async function saveVideoFile(
 export async function getVideoFileSize(storageKey: string): Promise<number | null> {
   if (!storageKey) return null;
   if (isObjectStorageConfigured()) return getObjectSize(objectKey(storageKey));
+  if (isSupabaseStorageConfigured()) return getSupabaseVideoObjectSize(objectKey(storageKey));
   try {
     return (await fs.promises.stat(localPath(storageKey))).size;
   } catch {
@@ -113,9 +134,9 @@ export async function videoFileExists(storageKey: string): Promise<boolean> {
 }
 
 export async function readVideoFile(storageKey: string): Promise<Buffer> {
-  return isObjectStorageConfigured()
-    ? readObject(objectKey(storageKey))
-    : fs.promises.readFile(localPath(storageKey));
+  if (isObjectStorageConfigured()) return readObject(objectKey(storageKey));
+  if (isSupabaseStorageConfigured()) return readSupabaseVideoObject(objectKey(storageKey));
+  return fs.promises.readFile(localPath(storageKey));
 }
 
 /** Random access to a stored video, so large files can be inspected without loading them. */
@@ -124,6 +145,9 @@ export function storedVideoSource(storageKey: string, size: number): ByteSource 
     const end = Math.min(size, start + length) - 1;
     if (end < start) return new Uint8Array(0);
     if (isObjectStorageConfigured()) return readObject(objectKey(storageKey), { start, end });
+    if (isSupabaseStorageConfigured()) {
+      return readSupabaseVideoObject(objectKey(storageKey), { start, end });
+    }
     const handle = await fs.promises.open(localPath(storageKey), "r");
     try {
       const buffer = Buffer.alloc(end - start + 1);
@@ -133,7 +157,9 @@ export function storedVideoSource(storageKey: string, size: number): ByteSource 
       await handle.close();
     }
   };
-  return { size, read: readRange };
+  return isSupabaseStorageConfigured() && !isObjectStorageConfigured()
+    ? storedSupabaseVideoSource(objectKey(storageKey), size)
+    : { size, read: readRange };
 }
 
 /** Gives a command-line tool a local copy of a stored video, removing temporary copies after. */
@@ -141,7 +167,9 @@ export async function withLocalVideoFile<T>(
   storageKey: string,
   run: (filePath: string) => Promise<T>,
 ): Promise<T> {
-  if (!isObjectStorageConfigured()) return run(localPath(storageKey));
+  if (!isObjectStorageConfigured() && !isSupabaseStorageConfigured()) {
+    return run(localPath(storageKey));
+  }
   const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), "trustgrid-video-"));
   try {
     const filePath = path.join(dir, toSafeKey(storageKey));
@@ -155,6 +183,7 @@ export async function withLocalVideoFile<T>(
 export async function deleteVideoFile(storageKey: string): Promise<boolean> {
   try {
     if (isObjectStorageConfigured()) await removeObject(objectKey(storageKey));
+    else if (isSupabaseStorageConfigured()) await deleteSupabaseVideoObject(objectKey(storageKey));
     else await fs.promises.unlink(localPath(storageKey));
     return true;
   } catch (error) {
@@ -166,11 +195,14 @@ export async function deleteVideoFile(storageKey: string): Promise<boolean> {
 }
 
 /** Presigned URL that accepts exactly one file of this size and type for a short time. */
-export function createDirectUploadUrl(
+export async function createDirectUploadUrl(
   storageKey: string,
   sizeBytes: number,
   mimeType: string,
-): { url: string; headers: Record<string, string> } {
+): Promise<{ url: string; headers: Record<string, string> }> {
+  if (!isObjectStorageConfigured() && isSupabaseStorageConfigured()) {
+    return createSupabaseDirectVideoUploadUrl(objectKey(storageKey), mimeType);
+  }
   return {
     url: presignObjectUrl("PUT", objectKey(storageKey), {
       expiresInSec: 3600,
@@ -271,6 +303,21 @@ export async function streamVideoFile(
         "Cache-Control": "private, no-store",
       },
     });
+  }
+
+  if (isSupabaseStorageConfigured()) {
+    try {
+      const signed = await createSupabaseSignedVideoUrl(objectKey(storageKey), 3600);
+      return new Response(null, {
+        status: 302,
+        headers: {
+          Location: signed,
+          "Cache-Control": "private, no-store",
+        },
+      });
+    } catch {
+      return Response.json({ error: "Video file not found in storage" }, { status: 404 });
+    }
   }
 
   const fileSize = await getVideoFileSize(storageKey);

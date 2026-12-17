@@ -35,6 +35,7 @@ import {
 import {
   getCentralCandidateDashboard,
   provisionCandidates,
+  syncSupabaseAndSheetCandidates,
   updateCandidateVideoAccess,
 } from "./central-provisioning";
 import {
@@ -127,6 +128,7 @@ import {
   listRegisteredUsers,
   toSafeUser,
   updateRegisteredUser,
+  upsertCentralStudentUserRecord,
   verifyUserPassword,
   type SafeUserProfile,
 } from "./users";
@@ -668,6 +670,32 @@ export async function handlePortalApiRequest(
         );
         if (centralSession.step) return centralStepResponse(centralSession);
         const profile = toCentralCandidateProfile(centralSession.identity);
+        const hydrated = upsertCentralStudentUserRecord({
+          id: centralSession.identity.portalUserId,
+          candidateId: centralSession.identity.candidateId,
+          name: centralSession.identity.fullName,
+          email: centralSession.identity.email,
+          phone: centralSession.identity.mobileNumber,
+        });
+        const origin = getAppOrigin(request);
+        runInBackground("student central login sync", async () => {
+          const target = hydrated || profile;
+          if (!target.wordpressPageUrl) {
+            const pageRes = await ensureStudentWordPressPage(target, origin).catch(() => null);
+            const updatedUser = findUserById(target.id) || target;
+            await syncUserToGoogleSheets("update_profile", {
+              ...updatedUser,
+              candidateId: centralSession.identity.candidateId,
+              ...(pageRes?.cmsEntryId ? { wordpressPageId: pageRes.cmsEntryId } : {}),
+              ...(pageRes?.cmsUrl ? { wordpressPageUrl: pageRes.cmsUrl } : {}),
+            });
+          } else {
+            await syncUserToGoogleSheets("update_profile", {
+              ...target,
+              candidateId: centralSession.identity.candidateId,
+            });
+          }
+        });
         const headers = new Headers({
           "Content-Type": "application/json",
           "Cache-Control": "no-store",
@@ -707,10 +735,7 @@ export async function handlePortalApiRequest(
         entityId: check.normalized,
         details: "Student login failed due to invalid credentials.",
       });
-      return err(
-        "The email address or password is not correct. If you registered without a password, use Forgot password to set one.",
-        401,
-      );
+      return err("The email address or password is not correct.", 401);
     }
 
     if (isAdminOrReviewerRole(existing)) {
@@ -989,6 +1014,15 @@ export async function handlePortalApiRequest(
         );
         if (session.step) return centralStepResponse(session);
         const profile = toCentralAdminProfile(session.identity);
+        if (session.identity.role === "super_admin") {
+          await Promise.race([
+            syncSupabaseAndSheetCandidates().catch((syncErr: unknown) => {
+              console.warn("[central-auth] Admin login candidate sync failed:", syncErr);
+              return null;
+            }),
+            new Promise((resolve) => setTimeout(resolve, 8_000)),
+          ]);
+        }
         const headers = new Headers({
           "Content-Type": "application/json",
           "Cache-Control": "no-store",
@@ -1246,7 +1280,7 @@ export async function handlePortalApiRequest(
     if (!isCentralAuthEnabled()) return err("Central candidate management is not enabled.", 404);
     const admin = getCentralAdminIdentity(request);
     if (!admin || admin.role !== "super_admin") {
-      return err("Super Admin MFA is required for candidate management.", 403);
+      return err("Super Admin access is required for candidate management.", 403);
     }
     const page = Number(url.searchParams.get("page") || "1");
     const pageSize = Number(url.searchParams.get("pageSize") || "25");
@@ -1280,7 +1314,7 @@ export async function handlePortalApiRequest(
     if (!isCentralAuthEnabled()) return err("Central candidate management is not enabled.", 404);
     const admin = getCentralAdminIdentity(request);
     if (!admin || admin.role !== "super_admin") {
-      return err("Super Admin MFA is required for candidate provisioning.", 403);
+      return err("Super Admin access is required for candidate provisioning.", 403);
     }
     const body = await readJsonObject(request);
     const candidateIds = body["candidateIds"];
@@ -1327,7 +1361,7 @@ export async function handlePortalApiRequest(
     if (!isCentralAuthEnabled()) return err("Central candidate management is not enabled.", 404);
     const admin = getCentralAdminIdentity(request);
     if (!admin || admin.role !== "super_admin") {
-      return err("Super Admin MFA is required to change candidate access.", 403);
+      return err("Super Admin access is required to change candidate access.", 403);
     }
     const statusBody = (await readJsonObject(request))["status"];
     if (
@@ -1353,6 +1387,24 @@ export async function handlePortalApiRequest(
       if (error instanceof CentralAuthError) return err(error.message, error.status);
       throw error;
     }
+  }
+
+  if (pathname === "/api/admin/central-auth/sync-candidates" && method === "POST") {
+    if (!isCentralAuthEnabled()) return err("Central candidate management is not enabled.", 404);
+    const admin = getCentralAdminIdentity(request);
+    if (!admin || admin.role !== "super_admin") {
+      return err("Super Admin access is required for candidate sync.", 403);
+    }
+    const summary = await syncSupabaseAndSheetCandidates();
+    await commitChanges();
+    await writeCentralAuditLog({
+      actor_auth_user_id: admin.authUserId,
+      action: "candidate.sync_all",
+      result: "success",
+      entity_type: "candidate",
+      entity_id: String(summary.supabaseCandidates),
+    }).catch(() => {});
+    return json({ success: true, summary });
   }
 
   // =========================================================================
