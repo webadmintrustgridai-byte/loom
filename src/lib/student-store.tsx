@@ -136,6 +136,32 @@ function useStudentStoreValue() {
     [signIn],
   );
   const register = useCallback((input: RegisterInput) => signIn("register", input), [signIn]);
+  const verifySignup = useCallback(
+    (code: string) =>
+      requestJson<{
+        verified: boolean;
+        candidateId: string;
+        email: string;
+        generatedPassword: string;
+        message: string;
+      }>("/api/student/auth/verify-signup", {
+        method: "POST",
+        body: { code },
+        isSignIn: true,
+      }),
+    [],
+  );
+  const resendSignupCode = useCallback(
+    () =>
+      requestJson<{ step: string; email: string; message: string }>(
+        "/api/student/auth/resend-signup",
+        {
+          method: "POST",
+          isSignIn: true,
+        },
+      ),
+    [],
+  );
 
   const updateProfile = useCallback(
     async (changes: ProfileChanges) => {
@@ -169,6 +195,8 @@ function useStudentStoreValue() {
       unreadCount,
       login,
       register,
+      verifySignup,
+      resendSignupCode,
       logout: signOut,
       updateProfile,
       refreshSubmissions,
@@ -189,6 +217,8 @@ function useStudentStoreValue() {
       unreadCount,
       login,
       register,
+      verifySignup,
+      resendSignupCode,
       signOut,
       updateProfile,
       refreshSubmissions,

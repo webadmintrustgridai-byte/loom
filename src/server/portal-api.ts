@@ -19,8 +19,10 @@ import {
   isCentralAuthEnabled,
   logoutCentralCandidate,
   registerCentralCandidate,
+  resendCentralSignupCode,
   signInCentralAdmin,
   signInCentralCandidate,
+  verifyCentralSignupCode,
   writeCentralAuditLog,
 } from "./central-auth";
 import type { CentralStep } from "./central/core.js";
@@ -159,12 +161,22 @@ function sanitizeUserForStudent<T extends object>(
 }
 
 /** Adds a newly registered student to the CMS and the Users sheet without holding up the reply. */
-function announceNewStudent(student: SafeUserProfile, appOrigin: string): void {
+function announceNewStudent(
+  student: SafeUserProfile,
+  appOrigin: string,
+  extra?: { candidateId?: string; dateOfBirth?: string | null },
+): void {
   runInBackground("student registration sync", async () => {
     const page = await ensureStudentWordPressPage(student, appOrigin);
     if (!page.synced) console.warn(`[cms] Student page not created: ${page.reason}`);
     const latest = findUserById(student.id);
-    const row = await syncUserToGoogleSheets("register", latest ? toSafeUser(latest) : student);
+    const row = await syncUserToGoogleSheets("register", {
+      ...(latest ? toSafeUser(latest) : student),
+      ...(extra?.candidateId ? { candidateId: extra.candidateId } : {}),
+      ...(extra?.dateOfBirth ? { dateOfBirth: extra.dateOfBirth } : {}),
+      registrationDate: student.createdAt,
+      applicationStatus: "Registered",
+    });
     if (!row.synced) console.warn(`[sheets] User row not synced: ${row.reason}`);
   });
 }
@@ -173,11 +185,22 @@ function announceNewStudent(student: SafeUserProfile, appOrigin: string): void {
 async function createCentralStudent(
   request: Request,
   details: { name: string; email: string; phone: string; dateOfBirth: string },
-): Promise<SafeUserProfile | Response> {
+): Promise<Response> {
   try {
-    const student = await registerCentralCandidate(request, details);
-    announceNewStudent(student, getAppOrigin(request));
-    return student;
+    const created = await registerCentralCandidate(request, details);
+    const headers = new Headers();
+    for (const cookie of created.cookieHeaders) headers.append("Set-Cookie", cookie);
+    return json(
+      {
+        success: true,
+        user: null,
+        step: created.step,
+        email: created.profile.email,
+        message: created.message,
+      },
+      201,
+      headers,
+    );
   } catch (error) {
     if (!(error instanceof CentralAuthError)) throw error;
     return err(error.message, error.status, { fieldErrors: fieldErrorsOf(error.code) });
@@ -466,13 +489,7 @@ export async function handlePortalApiRequest(
     if (isCentralAuthEnabled()) {
       const problem = Object.values(fieldErrors)[0];
       if (problem) return err(problem, 400, { fieldErrors });
-      const created = await createCentralStudent(request, details);
-      return created instanceof Response
-        ? created
-        : json(
-            { success: true, user: null, message: "Your account is ready. Please sign in." },
-            201,
-          );
+      return createCentralStudent(request, details);
     }
 
     const appRes = validateApplicationNumber(
@@ -544,6 +561,84 @@ export async function handlePortalApiRequest(
       201,
       headers,
     );
+  }
+
+  if (pathname === "/api/student/auth/verify-signup" && method === "POST") {
+    if (!isCentralAuthEnabled()) {
+      return err("Central signup verification is not enabled.", 404);
+    }
+    const body = await readJsonObject(request);
+    const code = text(body["code"]).trim();
+    if (!/^\d{6,10}$/.test(code)) {
+      return err("Enter the verification code using digits only.", 400, {
+        fieldErrors: { code: "Enter the verification code using digits only." },
+      });
+    }
+    try {
+      const verified = await verifyCentralSignupCode(request, code);
+      const profile = toCentralCandidateProfile({
+        portalUserId: verified.candidateId,
+        candidateId: verified.candidateId,
+        fullName: verified.fullName,
+        email: verified.email,
+        mobileNumber: verified.mobileNumber,
+      });
+      announceNewStudent(profile, getAppOrigin(request), {
+        candidateId: verified.candidateId,
+        dateOfBirth: verified.dateOfBirth,
+      });
+      const headers = new Headers();
+      for (const cookie of verified.cookieHeaders) headers.append("Set-Cookie", cookie);
+      return json(
+        {
+          success: true,
+          verified: true,
+          candidateId: verified.candidateId,
+          email: verified.email,
+          generatedPassword: verified.generatedPassword,
+          message: verified.message,
+          user: null,
+        },
+        200,
+        headers,
+      );
+    } catch (error) {
+      if (error instanceof CentralAuthError) {
+        return err(error.message, error.status, {
+          fieldErrors: error.code === "restart" ? { restart: error.message } : {},
+        });
+      }
+      throw error;
+    }
+  }
+
+  if (pathname === "/api/student/auth/resend-signup" && method === "POST") {
+    if (!isCentralAuthEnabled()) {
+      return err("Central signup verification is not enabled.", 404);
+    }
+    try {
+      const resent = await resendCentralSignupCode(request);
+      const headers = new Headers();
+      for (const cookie of resent.cookieHeaders) headers.append("Set-Cookie", cookie);
+      return json(
+        {
+          success: true,
+          step: resent.step,
+          email: resent.email,
+          message: resent.message,
+          user: null,
+        },
+        200,
+        headers,
+      );
+    } catch (error) {
+      if (error instanceof CentralAuthError) {
+        return err(error.message, error.status, {
+          fieldErrors: error.code === "restart" ? { restart: error.message } : {},
+        });
+      }
+      throw error;
+    }
   }
 
   if (pathname === "/api/student/auth/login" && method === "POST") {
@@ -1727,8 +1822,18 @@ export async function handlePortalApiRequest(
       dateOfBirth: text(body["dateOfBirth"]),
     };
     if (role === "student" && isCentralAuthEnabled()) {
-      const created = await createCentralStudent(request, details);
-      if (created instanceof Response) return created;
+      let created: SafeUserProfile;
+      try {
+        const result = await registerCentralCandidate(request, details);
+        created = result.profile;
+      } catch (error) {
+        if (!(error instanceof CentralAuthError)) throw error;
+        return err(error.message, error.status, { fieldErrors: fieldErrorsOf(error.code) });
+      }
+      announceNewStudent(created, getAppOrigin(request), {
+        candidateId: created.id,
+        dateOfBirth: details.dateOfBirth,
+      });
       writeAuditLog({
         userId: actor.id,
         userName: actor.name,

@@ -53,6 +53,11 @@ const SCHEMA = {
     "updated_at",
     "wordpress_page_id",
     "wordpress_page_url",
+    "candidate_id",
+    "date_of_birth",
+    "registration_date",
+    "application_status",
+    "last_updated",
   ],
   Videos: [
     "video_id",
@@ -1362,16 +1367,112 @@ function constantTimeEquals(a, b) {
 }
 
 function jsonResponse(data) {
-  return ContentService.createTextOutput(JSON.stringify(data)).setMimeType(
+  const payload = Object.assign({}, data);
+  if (payload.success === undefined && payload.synced !== undefined) {
+    payload.success = Boolean(payload.synced);
+  }
+  if (payload.status === undefined) {
+    payload.status = payload.success === false || payload.synced === false ? "error" : "success";
+  }
+  return ContentService.createTextOutput(JSON.stringify(payload)).setMimeType(
     ContentService.MimeType.JSON,
   );
 }
 
-function doGet() {
+function isValidCentralEmail(email) {
+  return /^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+$/.test(
+    String(email || "").trim(),
+  );
+}
+
+function isCentralHmacSigned(secret, request) {
+  if (!secret || !request) return false;
+  const time = Number(request.centralTs);
+  const id = String(request.centralRequestId || "");
+  const given = String(request.centralSignature || "");
+  if (!time || !id || !given || Math.abs(Date.now() - time) > 10 * 60 * 1000) return false;
+  const expected = Utilities.computeHmacSha256Signature(
+    request.centralTs + "." + id + "." + String(request.action || ""),
+    secret,
+    Utilities.Charset.UTF_8,
+  )
+    .map(function (byte) {
+      return ("0" + (byte & 255).toString(16)).slice(-2);
+    })
+    .join("");
+  return constantTimeEquals(expected, given);
+}
+
+function findUserRowByIdentity(sheet, userId, candidateId, email) {
+  const headers = getSheetHeaderOrder(sheet, "Users");
+  const values = sheet.getDataRange().getValues();
+  const userIdx = headers.indexOf("user_id");
+  const candIdx = headers.indexOf("candidate_id");
+  const emailIdx = headers.indexOf("email");
+  const cleanEmail = String(email || "").trim().toLowerCase();
+  for (let r = 1; r < values.length; r++) {
+    const rowUser = userIdx >= 0 ? String(values[r][userIdx] || "").trim() : "";
+    const rowCand = candIdx >= 0 ? String(values[r][candIdx] || "").trim() : "";
+    const rowEmail = emailIdx >= 0 ? String(values[r][emailIdx] || "").trim().toLowerCase() : "";
+    if (
+      (candidateId && (rowCand === candidateId || rowUser === candidateId)) ||
+      (userId && rowUser === userId) ||
+      (cleanEmail && rowEmail === cleanEmail)
+    ) {
+      const record = {};
+      headers.forEach(function (header, i) {
+        record[header] = values[r][i] === undefined ? "" : String(values[r][i]);
+      });
+      return record;
+    }
+  }
+  return null;
+}
+
+function mapLoomCandidateIds(ss, ids) {
+  let updated = 0;
+  const targets = [
+    { tab: "Users", emailCol: "email", idCol: "candidate_id" },
+    { tab: "Videos", emailCol: "author_email", idCol: "candidate_id" },
+    { tab: "Submissions", emailCol: "student_email", idCol: "candidate_id" },
+    { tab: "VideoLinks", emailCol: "student_email", idCol: "candidate_id" },
+  ];
+  targets.forEach(function (t) {
+    const sheet = getOrCreateSheet(ss, t.tab);
+    if (!sheet || sheet.getLastRow() < 2) return;
+    const headers = getSheetHeaderOrder(sheet, t.tab);
+    const emailIdx = headers.indexOf(t.emailCol) + 1;
+    const idIdx = headers.indexOf(t.idCol) + 1;
+    if (!emailIdx || !idIdx) return;
+    const count = sheet.getLastRow() - 1;
+    const emails = sheet.getRange(2, emailIdx, count, 1).getValues();
+    const current = sheet.getRange(2, idIdx, count, 1).getValues();
+    for (let i = 0; i < count; i++) {
+      const email = String(emails[i][0] || "").trim().toLowerCase();
+      const mapped = ids[email];
+      if (mapped && String(current[i][0] || "") !== mapped) {
+        sheet.getRange(i + 2, idIdx).setValue(safeCell(mapped));
+        updated++;
+      }
+    }
+  });
+  return updated;
+}
+
+function doGet(e) {
+  const params = (e && e.parameter) || {};
+  const properties = PropertiesService.getScriptProperties();
+  const centralSecret = properties.getProperty("CENTRAL_SYNC_SECRET") || "";
+  if (params.action === "list" || params.action === "query" || params.action === "get") {
+    if (!centralSecret || !isCentralHmacSigned(centralSecret, params)) {
+      return jsonResponse({ synced: false, success: false, error: "UNAUTHORIZED", message: "Unauthorized." });
+    }
+  }
   return jsonResponse({
     ok: true,
+    synced: true,
     service: "trustgrid-sheets-db",
-    version: 6,
+    version: 7,
     dailyReportRecipients: getDailyReportRecipients(),
     tabs: Object.keys(SCHEMA),
   });
@@ -1382,14 +1483,75 @@ function doPost(e) {
   try {
     const raw = e && e.postData && e.postData.contents;
     if (!raw || raw.length > 2000000)
-      return jsonResponse({ synced: false, error: "Invalid request." });
+      return jsonResponse({ synced: false, error: "INVALID_REQUEST", message: "Invalid request." });
     const body = JSON.parse(raw);
-    const expectedSecret = PropertiesService.getScriptProperties().getProperty("API_SHARED_SECRET");
-    if (!expectedSecret || !constantTimeEquals(body.apiSecret, expectedSecret)) {
-      return jsonResponse({ synced: false, error: "Unauthorized." });
+    const properties = PropertiesService.getScriptProperties();
+    const expectedSecret = properties.getProperty("API_SHARED_SECRET") || "";
+    const centralSecret = properties.getProperty("CENTRAL_SYNC_SECRET") || "";
+    const secretOk = expectedSecret && constantTimeEquals(body.apiSecret, expectedSecret);
+    const hmacOk = centralSecret && isCentralHmacSigned(centralSecret, body);
+    if (!secretOk && !hmacOk) {
+      return jsonResponse({ synced: false, error: "UNAUTHORIZED", message: "Unauthorized." });
+    }
+
+    const cache = CacheService.getScriptCache();
+    const cacheKey = body.centralRequestId ? "central_" + String(body.centralRequestId) : "";
+    if (cacheKey) {
+      const cached = cache.get(cacheKey);
+      if (cached) return ContentService.createTextOutput(cached).setMimeType(ContentService.MimeType.JSON);
     }
 
     const action = body.action;
+
+    if (action === "mapCandidates") {
+      lock.waitLock(10000);
+      const updated = mapLoomCandidateIds(getSpreadsheet(), body.candidates || {});
+      return jsonResponse({ synced: true, updated: updated });
+    }
+
+    if (action === "syncCandidate" || action === "registerCandidate") {
+      const c = body.candidate || body.user || body;
+      const email = String(c.email || "").trim().toLowerCase();
+      const fullName = String(c.fullName || c.full_name || c.name || "").trim();
+      const candidateId = String(c.candidateId || c.candidate_id || body.centralCandidateId || c.id || "").trim();
+      if (!isValidCentralEmail(email)) {
+        return jsonResponse({ synced: false, error: "INVALID_EMAIL", message: "Valid email is required." });
+      }
+      if (!fullName) {
+        return jsonResponse({ synced: false, error: "INVALID_NAME", message: "Full name is required." });
+      }
+      lock.waitLock(10000);
+      const ss = getSpreadsheet();
+      const userSheet = getOrCreateSheet(ss, "Users");
+      const existing = findUserRowByIdentity(userSheet, candidateId, candidateId, email);
+      const nowIso = new Date().toISOString();
+      const effectiveUserId = (existing && existing.user_id) || candidateId || ("usr_" + Utilities.getUuid().slice(0, 8));
+      const userRecord = Object.assign({}, existing || {}, {
+        user_id: effectiveUserId,
+        candidate_id: candidateId || (existing && existing.candidate_id) || effectiveUserId,
+        full_name: fullName,
+        email: email,
+        phone: String(c.mobileNumber || c.mobile_number || c.phone || (existing && existing.phone) || ""),
+        date_of_birth: String(c.dateOfBirth || c.date_of_birth || (existing && existing.date_of_birth) || ""),
+        registration_date: String(c.registrationDate || c.registration_date || (existing && existing.registration_date) || (existing && existing.created_at) || nowIso),
+        role: (existing && existing.role) || "student",
+        account_status: String(c.accountStatus || c.account_status || (existing && existing.account_status) || "active"),
+        application_status: String(c.applicationStatus || c.application_status || (existing && existing.application_status) || "Registered"),
+        created_at: (existing && existing.created_at) || nowIso,
+        updated_at: nowIso,
+        last_updated: String(c.lastUpdated || c.last_updated || nowIso),
+      });
+      upsertRow(userSheet, "Users", "user_id", userRecord);
+      const out = jsonResponse({
+        synced: true,
+        tab: "Users",
+        candidateId: userRecord.candidate_id,
+        userId: effectiveUserId,
+        operation: existing ? "UPDATED" : "CREATED",
+      });
+      if (cacheKey) cache.put(cacheKey, out.getContent(), 21600);
+      return out;
+    }
 
     if (action === "bootstrap") {
       lock.waitLock(10000);
@@ -1458,13 +1620,20 @@ function doPost(e) {
 
     if (body.entity === "user" && body.user) {
       const user = body.user;
+      if (user.email && !isValidCentralEmail(user.email)) {
+        return jsonResponse({ synced: false, error: "INVALID_EMAIL", message: "Valid email is required." });
+      }
       tab = "Users";
       idColumn = "user_id";
+      const nowIso = new Date().toISOString();
       record = {
         user_id: user.id,
+        candidate_id: user.candidateId || body.centralCandidateId || "",
         full_name: user.name,
-        email: user.email,
+        email: String(user.email || "").trim().toLowerCase(),
         phone: user.phone || "",
+        date_of_birth: user.dateOfBirth || "",
+        registration_date: user.registrationDate || user.createdAt || nowIso,
         year: user.year || "",
         semester: user.semester || "",
         application_number: user.applicationNumber || "",
@@ -1472,6 +1641,7 @@ function doPost(e) {
         designation: user.designation || "",
         role: user.role,
         account_status: user.accountStatus || "active",
+        application_status: user.applicationStatus || "Registered",
         completed_videos: user.completedVideos !== undefined ? user.completedVideos : "",
         video_1_link: user.video1Link || "",
         video_2_link: user.video2Link || "",
@@ -1481,8 +1651,9 @@ function doPost(e) {
         all_video_links: user.allVideoLinks || "",
         wordpress_page_id: user.wordpressPageId || "",
         wordpress_page_url: user.wordpressPageUrl || "",
-        created_at: user.createdAt || new Date().toISOString(),
-        updated_at: new Date().toISOString(),
+        created_at: user.createdAt || nowIso,
+        updated_at: nowIso,
+        last_updated: user.lastUpdated || nowIso,
       };
     } else if (body.entity === "video" && body.video) {
       const video = body.video;
@@ -1618,8 +1789,20 @@ function doPost(e) {
       }
     } else {
       if (body.entity === "user") {
-        const existingUser = findRowById(sheet, "Users", "user_id", record.user_id);
+        const existingUser = findUserRowByIdentity(
+          sheet,
+          record.user_id,
+          record.candidate_id,
+          record.email,
+        );
         if (existingUser) {
+          record.user_id = existingUser.user_id || record.user_id;
+          record.candidate_id = record.candidate_id || existingUser.candidate_id || "";
+          record.date_of_birth = record.date_of_birth || existingUser.date_of_birth || "";
+          record.registration_date =
+            existingUser.registration_date || record.registration_date || existingUser.created_at || "";
+          record.application_status =
+            record.application_status || existingUser.application_status || "Registered";
           record.completed_videos =
             record.completed_videos !== ""
               ? record.completed_videos
@@ -1780,11 +1963,15 @@ function doPost(e) {
       notifyStudent(record);
     }
 
-    return jsonResponse({
+    const output = jsonResponse({
       synced: true,
       tab: tab,
       ...(resolvedVideoLinks ? { videoLinks: resolvedVideoLinks } : {}),
     });
+    if (cacheKey && output.getContent().length < 90000) {
+      cache.put(cacheKey, output.getContent(), 21600);
+    }
+    return output;
   } catch (err) {
     return jsonResponse({ synced: false, error: "Request could not be processed: " + String(err) });
   } finally {

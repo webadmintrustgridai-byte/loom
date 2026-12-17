@@ -27,6 +27,11 @@ export const SHEET_SCHEMA = {
     "updated_at",
     "wordpress_page_id",
     "wordpress_page_url",
+    "candidate_id",
+    "date_of_birth",
+    "registration_date",
+    "application_status",
+    "last_updated",
   ],
   Videos: [
     "video_id",
@@ -180,9 +185,12 @@ export type SheetTabName = keyof typeof SHEET_SCHEMA;
 
 export type SheetUserPayload = {
   id: string;
+  candidateId?: string | undefined;
   name: string;
   email: string;
   phone?: string | undefined;
+  dateOfBirth?: string | undefined;
+  registrationDate?: string | undefined;
   year?: string | undefined;
   semester?: string | undefined;
   applicationNumber?: string | undefined;
@@ -190,10 +198,12 @@ export type SheetUserPayload = {
   designation?: string | undefined;
   role: string;
   accountStatus?: string | undefined;
+  applicationStatus?: string | undefined;
   wordpressPageId?: string | undefined;
   wordpressPageUrl?: string | undefined;
   createdAt?: string | undefined;
   updatedAt?: string | undefined;
+  lastUpdated?: string | undefined;
 };
 
 export type SheetVideoPayload = {
@@ -1027,11 +1037,15 @@ export async function syncUserToGoogleSheets(
   user: SheetUserPayload,
 ): Promise<SheetSyncResult> {
   const webhookUrl = process.env["GOOGLE_SHEETS_WEBHOOK_URL"];
+  const nowIso = new Date().toISOString();
   const webhookUser = {
     id: user.id,
+    candidateId: user.candidateId || "",
     name: user.name,
     email: user.email,
     phone: user.phone,
+    dateOfBirth: user.dateOfBirth || "",
+    registrationDate: user.registrationDate || user.createdAt || nowIso,
     year: user.year,
     semester: user.semester,
     applicationNumber: user.applicationNumber,
@@ -1039,9 +1053,11 @@ export async function syncUserToGoogleSheets(
     designation: user.designation,
     role: user.role,
     accountStatus: user.accountStatus || "active",
+    applicationStatus: user.applicationStatus || "Registered",
     wordpressPageId: user.wordpressPageId || "",
     wordpressPageUrl: user.wordpressPageUrl || "",
-    createdAt: user.createdAt,
+    createdAt: user.createdAt || nowIso,
+    lastUpdated: user.lastUpdated || user.updatedAt || nowIso,
   };
   if (webhookUrl && !isSheetsConfigured()) {
     return postWebhook({ entity: "user", action, user: webhookUser });
@@ -1059,9 +1075,12 @@ export async function syncUserToGoogleSheets(
         "Users",
         {
           user_id: user.id,
+          candidate_id: user.candidateId || "",
           full_name: user.name,
           email: user.email,
           phone: user.phone || "",
+          date_of_birth: user.dateOfBirth || "",
+          registration_date: user.registrationDate || user.createdAt || nowIso,
           year: user.year || "",
           semester: user.semester || "",
           application_number: user.applicationNumber || "",
@@ -1069,8 +1088,10 @@ export async function syncUserToGoogleSheets(
           designation: user.designation || "",
           role: user.role,
           account_status: user.accountStatus || "active",
-          created_at: user.createdAt || new Date().toISOString(),
-          updated_at: user.updatedAt || new Date().toISOString(),
+          application_status: user.applicationStatus || "Registered",
+          created_at: user.createdAt || nowIso,
+          updated_at: user.updatedAt || nowIso,
+          last_updated: user.lastUpdated || user.updatedAt || nowIso,
           wordpress_page_id: user.wordpressPageId || "",
           wordpress_page_url: user.wordpressPageUrl || "",
         },
@@ -1078,8 +1099,10 @@ export async function syncUserToGoogleSheets(
       );
     } else {
       await updateRecord("Users", "user_id", user.id, {
+        ...(user.candidateId ? { candidate_id: user.candidateId } : {}),
         full_name: user.name,
         phone: user.phone || "",
+        ...(user.dateOfBirth ? { date_of_birth: user.dateOfBirth } : {}),
         year: user.year || "",
         semester: user.semester || "",
         application_number: user.applicationNumber || "",
@@ -1087,7 +1110,9 @@ export async function syncUserToGoogleSheets(
         designation: user.designation || "",
         role: user.role,
         account_status: user.accountStatus || "active",
-        updated_at: user.updatedAt || new Date().toISOString(),
+        ...(user.applicationStatus ? { application_status: user.applicationStatus } : {}),
+        updated_at: user.updatedAt || nowIso,
+        last_updated: user.lastUpdated || user.updatedAt || nowIso,
         ...(user.wordpressPageId !== undefined ? { wordpress_page_id: user.wordpressPageId } : {}),
         ...(user.wordpressPageUrl !== undefined
           ? { wordpress_page_url: user.wordpressPageUrl }

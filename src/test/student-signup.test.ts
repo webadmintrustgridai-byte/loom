@@ -29,6 +29,17 @@ function mockSupabase() {
     if (url.pathname === "/auth/v1/user") {
       return reply({ id: ADMIN_ID, email: "admin@example.com", email_confirmed_at: "now" });
     }
+    if (url.pathname === "/auth/v1/verify") {
+      if (body.token !== "123456") return reply({ error_code: "otp_expired" }, 403);
+      const user = db.users.find((u) => u["email"] === body.email);
+      if (user) user["email_confirmed_at"] = "now";
+      return reply({
+        access_token: `h.${Buffer.from(JSON.stringify({ sub: user?.["id"] ?? "user-1", amr: [{ method: "otp" }], aal: "aal1" })).toString("base64url")}.s`,
+        refresh_token: "r1",
+        expires_in: 3600,
+        user: user ?? { id: "user-1", email: body.email },
+      });
+    }
     switch (url.pathname.split("/").pop()) {
       case "resolve_active_platform_role":
         return reply("super_admin");
@@ -89,11 +100,16 @@ afterEach(() => {
 });
 
 describe("student sign-up", () => {
-  it("creates one central account with the password made from the details", async () => {
+  it("creates one central account with the password made from the details and reveals it once after email verification", async () => {
     const db = mockSupabase();
     const result = await post("/api/student/auth/register", student);
 
-    expect(result).toMatchObject({ status: 201, success: true, user: null });
+    expect(result).toMatchObject({
+      status: 201,
+      success: true,
+      user: null,
+      step: "signup_email_code",
+    });
     expect(result.cookies.join()).not.toContain("loom_central_access");
     expect(JSON.stringify(result)).not.toContain("BALA861131");
     expect(db.users).toHaveLength(1);
@@ -104,6 +120,25 @@ describe("student sign-up", () => {
     });
     expect(db.contacts[0]).toMatchObject({ auth_user_id: "user-1", account_status: "active" });
     expect(db.access).toHaveLength(4);
+
+    const pendingCookie = result.cookies
+      .filter((c: string) => c.startsWith("loom_central_pending="))
+      .map((c: string) => c.split(";")[0])
+      .join("; ");
+
+    const badVerify = await post("/api/student/auth/verify-signup", { code: "000000" }, pendingCookie);
+    expect(badVerify.status).toBe(401);
+    expect(JSON.stringify(badVerify)).not.toContain("BALA861131");
+
+    const verified = await post("/api/student/auth/verify-signup", { code: "123456" }, pendingCookie);
+    expect(verified).toMatchObject({
+      status: 200,
+      success: true,
+      verified: true,
+      email: "bala.new@example.com",
+      generatedPassword: "BALA861131",
+      message: "Use these credentials to log in to all four applications.",
+    });
 
     const again = await post("/api/student/auth/register", { ...student, name: "Someone Else" });
     expect(again.status).toBe(409);

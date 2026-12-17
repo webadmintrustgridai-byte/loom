@@ -456,7 +456,12 @@ export function createCentralAuth(options) {
     }
     const pending = await seal(
       "pending",
-      { kind: "email", email, nonce: crypto.randomUUID() },
+      {
+        kind: "email",
+        email,
+        verifyType: isConfirmed ? "email" : "signup",
+        nonce: crypto.randomUUID(),
+      },
       PENDING_MAX_AGE_SECONDS,
     );
     return {
@@ -520,14 +525,18 @@ export function createCentralAuth(options) {
     const pending = value ? await unseal("pending", value) : null;
     if (!pending || pending.kind !== kind) {
       throw new CentralAuthError(
-        "Your sign-in expired. Enter your email and password again.",
+        kind === "signup_email"
+          ? "Your email verification session expired. Please start signup again or sign in."
+          : "Your sign-in expired. Enter your email and password again.",
         401,
         "restart",
       );
     }
     if (tooManyAttempts(`${applicationId}:code:${pending.nonce}`, 6, 15 * 60_000)) {
       throw new CentralAuthError(
-        "Too many incorrect codes. Sign in again to get a new one.",
+        kind === "signup_email"
+          ? "Too many incorrect verification codes. Request a new code or start again."
+          : "Too many incorrect codes. Sign in again to get a new one.",
         429,
         "restart",
       );
@@ -538,7 +547,11 @@ export function createCentralAuth(options) {
   async function verifyCandidateCode(request, code) {
     const pending = await readPending(request, "email");
     const response = await authRequest("/auth/v1/verify", {
-      body: { type: "email", email: pending.email, token: String(code).trim() },
+      body: {
+        type: pending.verifyType || "email",
+        email: pending.email,
+        token: String(code).trim(),
+      },
     });
     const session = await readJson(response);
     if (!response.ok || !isSession(session)) {
@@ -796,10 +809,23 @@ export function createCentralAuth(options) {
 
   /* --------------------------------------------------------------- passwords */
 
-  async function requestPasswordRecovery(email) {
+  async function requestPasswordRecovery(email, request) {
     let redirectTo;
     try {
-      redirectTo = new URL("/reset-password", env("APPLICATION_BASE_URL"));
+      const configured = env("CENTRAL_PASSWORD_RESET_URL") || env("APPLICATION_BASE_URL");
+      if (configured) {
+        redirectTo = configured.includes("/reset-password")
+          ? new URL(configured)
+          : new URL("/reset-password", configured);
+      } else if (request) {
+        const reqUrl = new URL(request.url);
+        const host = request.headers.get("x-forwarded-host") ?? request.headers.get("host");
+        const proto = request.headers.get("x-forwarded-proto") ?? reqUrl.protocol.replace(":", "");
+        const origin = host ? `${proto}://${host}` : reqUrl.origin;
+        redirectTo = new URL("/reset-password", origin);
+      } else {
+        throw new Error("No base URL");
+      }
     } catch {
       throw new CentralAuthUnavailableError();
     }
@@ -912,8 +938,8 @@ export function createCentralAuth(options) {
   }
 
   /**
-   * Sign-up: a new person gets one account for all four applications. The password is never chosen
-   * or returned, because it follows from the details. An existing person is never changed.
+   * Sign-up: a new person gets one account for all four applications, verifies email ownership
+   * via OTP, and then sees their generated password once. An existing person is never changed.
    */
   async function registerCandidate(request, details) {
     const person = {
@@ -933,7 +959,8 @@ export function createCentralAuth(options) {
     }
 
     const registered = (message) => new CentralAuthError(message, 409, "already_registered");
-    const emailTaken = "This email address is already registered. Please sign in.";
+    const emailTaken =
+      "This email address is already registered. Please sign in with your existing credentials.";
     const known = await openAccount({ email: person.email });
     if (known.status === "failed") throw new CentralAuthUnavailableError();
     if (known.status === "invalid" || known.status === "needs_review") {
@@ -947,7 +974,7 @@ export function createCentralAuth(options) {
     if (check.status !== "ready") throw registered(emailTaken);
     if (await isMobileTaken(person.mobile_number)) {
       throw registered(
-        "This mobile number is already registered. Please sign in with the email address you used.",
+        "This mobile number is already registered. Please sign in with your existing credentials.",
       );
     }
 
@@ -967,11 +994,154 @@ export function createCentralAuth(options) {
     if (!candidateId || !isOpen) {
       throw new CentralAuthError("Your account could not be created. Please try again.", 503);
     }
+
+    const sendRes = await authRequest("/auth/v1/resend", {
+      body: { type: "signup", email: person.email },
+    });
+    if (sendRes.status >= 500 || (!sendRes.ok && sendRes.status !== 429)) {
+      if (status === "created") {
+        const contactRes = await adminRequest(
+          `/rest/v1/student_contacts?select=auth_user_id&id=eq.${candidateId}`,
+        ).catch(() => null);
+        const createdAuthUserId = contactRes?.ok
+          ? (await readJson(contactRes))?.[0]?.auth_user_id
+          : null;
+        if (createdAuthUserId) {
+          await adminRequest(`/auth/v1/admin/users/${createdAuthUserId}`, {
+            method: "DELETE",
+          }).catch(() => {});
+        }
+        await adminRequest(`/rest/v1/student_contacts?id=eq.${candidateId}`, {
+          method: "DELETE",
+        }).catch(() => {});
+      }
+      if (sendRes.status >= 500) throw new CentralAuthUnavailableError();
+      throw new CentralAuthError("The verification code could not be sent. Please try again.", 502);
+    }
+
+    const pending = await seal(
+      "pending",
+      {
+        kind: "signup_email",
+        email: person.email,
+        candidateId,
+        verifyType: "signup",
+        nonce: crypto.randomUUID(),
+      },
+      PENDING_MAX_AGE_SECONDS,
+    );
     return {
       candidateId,
       email: person.email,
       fullName: person.full_name,
       mobileNumber: person.mobile_number,
+      step: "signup_email_code",
+      message: "Enter the verification code sent to your registered email address.",
+      cookieHeaders: [cookie(request, cookieNames.pending, pending, PENDING_MAX_AGE_SECONDS)],
+    };
+  }
+
+  async function resendSignupCode(request) {
+    const pending = await readPending(request, "signup_email");
+    if (tooManyAttempts(`${applicationId}:resend_signup:${pending.nonce}`, 5, 15 * 60_000)) {
+      throw new CentralAuthError(
+        "Too many code requests. Please wait a few minutes and try again.",
+        429,
+      );
+    }
+    const response = await authRequest("/auth/v1/resend", {
+      body: { type: "signup", email: pending.email },
+    });
+    if (response.status >= 500) throw new CentralAuthUnavailableError();
+    if (!response.ok && response.status !== 429) {
+      throw new CentralAuthError("The verification code could not be sent. Please try again.", 502);
+    }
+    const refreshed = await seal(
+      "pending",
+      {
+        kind: "signup_email",
+        email: pending.email,
+        candidateId: pending.candidateId,
+        verifyType: "signup",
+        nonce: pending.nonce,
+      },
+      PENDING_MAX_AGE_SECONDS,
+    );
+    return {
+      step: "signup_email_code",
+      email: pending.email,
+      message: "A new verification code was sent to your registered email address.",
+      cookieHeaders: [cookie(request, cookieNames.pending, refreshed, PENDING_MAX_AGE_SECONDS)],
+    };
+  }
+
+  async function verifySignupCode(request, code) {
+    const pending = await readPending(request, "signup_email");
+    const response = await authRequest("/auth/v1/verify", {
+      body: {
+        type: pending.verifyType || "signup",
+        email: pending.email,
+        token: String(code).trim(),
+      },
+    });
+    const session = await readJson(response);
+    if (!response.ok || !isSession(session)) {
+      if (response.status >= 500) throw new CentralAuthUnavailableError();
+      await auditSignIn("candidate.signup_verify", "failure", null, "invalid_email_code");
+      throw new CentralAuthError("That verification code is not correct or has expired.", 401);
+    }
+    await endSession(session.access_token, "local").catch(() => {});
+
+    const contactQuery = new URLSearchParams({
+      select: "id,full_name,email,mobile_number,date_of_birth,account_status,created_at",
+      id: `eq.${pending.candidateId}`,
+    });
+    const contactRes = await adminRequest(`/rest/v1/student_contacts?${contactQuery}`);
+    if (!contactRes.ok) throw new CentralAuthUnavailableError();
+    const contact = (await readJson(contactRes))?.[0];
+    const credential = contact ? buildCandidateCredential(contact) : { error: "missing" };
+    if (credential.error) {
+      throw new CentralAuthError("Your account credentials could not be finalized.", 500);
+    }
+
+    await auditSignIn("candidate.signup_verified", "success", session.user.id);
+
+    if (options.syncCandidateOnVerify !== false && env("APPS_SCRIPT_URL")) {
+      const nowIso = new Date().toISOString();
+      await syncRecord({
+        recordType: "syncCandidate",
+        recordKey: contact.id,
+        candidateId: contact.id,
+        actorAuthUserId: session.user.id,
+        payload: {
+          action: "syncCandidate",
+          candidate: {
+            candidateId: contact.id,
+            fullName: contact.full_name,
+            email: credential.email,
+            mobileNumber: contact.mobile_number,
+            dateOfBirth: contact.date_of_birth,
+            registrationDate: contact.created_at || nowIso,
+            accountStatus: contact.account_status || "active",
+            applicationStatus: "Registered",
+            lastUpdated: nowIso,
+          },
+        },
+      }).catch((syncError) => {
+        console.warn("[central-sync] Signup candidate sync deferred.", syncError);
+      });
+    }
+
+    return {
+      verified: true,
+      candidateId: contact.id,
+      email: credential.email,
+      fullName: contact.full_name,
+      mobileNumber: contact.mobile_number,
+      dateOfBirth: contact.date_of_birth,
+      generatedPassword: credential.password,
+      message: "Use these credentials to log in to all four applications.",
+      cookieHeaders: clearPendingCookies(request),
     };
   }
 
@@ -1387,20 +1557,97 @@ export function createCentralAuth(options) {
               : await signInCandidate(email, password, request),
           );
         }
-        case "register":
+        case "register": {
           if (!options.allowSignUp) break;
-          await registerCandidate(request, body);
-          return json({ success: true, message: "Your account is ready. Please sign in." }, 201);
+          const registered = await registerCandidate(request, body);
+          return json(
+            {
+              success: true,
+              user: null,
+              step: registered.step,
+              email: registered.email,
+              candidateId: registered.candidateId,
+              message: registered.message,
+            },
+            201,
+            registered.cookieHeaders,
+          );
+        }
+        case "resend-signup-code": {
+          if (!options.allowSignUp) break;
+          const resent = await resendSignupCode(request);
+          return json(
+            {
+              success: true,
+              step: resent.step,
+              email: resent.email,
+              message: resent.message,
+            },
+            200,
+            resent.cookieHeaders,
+          );
+        }
         case "verify": {
           const code = String(body.code ?? "").trim();
           if (!/^\d{6,10}$/.test(code)) {
             throw new CentralAuthError("Enter the code using digits only.", 400);
+          }
+          if (body.step === "signup_email_code") {
+            if (!options.allowSignUp) break;
+            const verified = await verifySignupCode(request, code);
+            return json(
+              {
+                success: true,
+                verified: true,
+                candidateId: verified.candidateId,
+                email: verified.email,
+                generatedPassword: verified.generatedPassword,
+                message: verified.message,
+              },
+              200,
+              verified.cookieHeaders,
+            );
           }
           return respondToSignIn(
             body.step === "totp"
               ? await verifyAdminCode(request, code)
               : await verifyCandidateCode(request, code),
           );
+        }
+        case "forgot-password": {
+          const email = normalizeCentralEmail(body.email);
+          if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+            throw new CentralAuthError("Enter a valid email address.", 400);
+          }
+          if (tooManyAttempts(`${applicationId}:forgot:${clientIp(request)}`, 20, 15 * 60_000)) {
+            throw new CentralAuthError("Too many requests. Please try again later.", 429);
+          }
+          if (!tooManyAttempts(`${applicationId}:forgot_account:${email}`, 3, 60 * 60_000)) {
+            await requestPasswordRecovery(email, request);
+          }
+          return json({
+            success: true,
+            message:
+              "If an account uses this email address, a link to set a new password has been sent.",
+          });
+        }
+        case "reset-password": {
+          const accessToken = String(body.accessToken ?? "").trim();
+          const password = String(body.password ?? "");
+          if (!accessToken) {
+            throw new CentralAuthError("This reset link is incomplete or expired.", 400);
+          }
+          if (password.length < 8 || password.length > 128) {
+            throw new CentralAuthError("Password must be between 8 and 128 characters.", 400);
+          }
+          if (tooManyAttempts(`${applicationId}:reset:${clientIp(request)}`, 20, 15 * 60_000)) {
+            throw new CentralAuthError("Too many attempts. Please try again later.", 429);
+          }
+          await resetPassword(accessToken, password);
+          return json({
+            success: true,
+            message: "Your password has been changed. You can sign in now.",
+          });
         }
         case "session": {
           const session = await resolveSession(request);
@@ -1466,6 +1713,7 @@ export function createCentralAuth(options) {
     handleRequest,
     linkCandidate,
     registerCandidate,
+    resendSignupCode,
     requestPasswordRecovery,
     resetPassword,
     resolveSession,
@@ -1475,6 +1723,7 @@ export function createCentralAuth(options) {
     signOut,
     syncRecord,
     verifyCandidateCode,
+    verifySignupCode,
     writeAuditLog,
   };
 }

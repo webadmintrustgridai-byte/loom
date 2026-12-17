@@ -119,6 +119,8 @@ export type CentralAuthOptions = {
   allowLargePayloads?: boolean;
   /** Lets a new person create their own account through the "register" action. */
   allowSignUp?: boolean;
+  /** Syncs candidate registration to Apps Script on email verification (default true when APPS_SCRIPT_URL is set). */
+  syncCandidateOnVerify?: boolean;
   sessionCacheMs?: number;
   accessDeniedMessage?: string;
   mfaSetupMessage?: string;
@@ -150,8 +152,22 @@ export type CentralAuth = {
   registerCandidate(
     request: Request,
     details: CandidateDetails,
-  ): Promise<{ candidateId: string; email: string; fullName: string; mobileNumber: string }>;
-  requestPasswordRecovery(email: string): Promise<void>;
+  ): Promise<{
+    candidateId: string;
+    email: string;
+    fullName: string;
+    mobileNumber: string;
+    step: "signup_email_code";
+    message: string;
+    cookieHeaders: string[];
+  }>;
+  resendSignupCode(request: Request): Promise<{
+    step: "signup_email_code";
+    email: string;
+    message: string;
+    cookieHeaders: string[];
+  }>;
+  requestPasswordRecovery(email: string, request?: Request): Promise<void>;
   resetPassword(accessToken: string, password: string): Promise<void>;
   resolveSession(request: Request): Promise<CentralSession | null>;
   retryPending(
@@ -172,6 +188,20 @@ export type CentralAuth = {
   signOut(request: Request): Promise<string[]>;
   syncRecord: CentralHelpers["syncRecord"];
   verifyCandidateCode(request: Request, code: string): Promise<CentralSignIn<CentralCandidate>>;
+  verifySignupCode(
+    request: Request,
+    code: string,
+  ): Promise<{
+    verified: true;
+    candidateId: string;
+    email: string;
+    fullName: string;
+    mobileNumber: string;
+    dateOfBirth: string | null;
+    generatedPassword: string;
+    message: string;
+    cookieHeaders: string[];
+  }>;
   writeAuditLog(entry: Record<string, unknown>): Promise<void>;
 };
 

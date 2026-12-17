@@ -21,6 +21,7 @@ export const centralAuth = createCentralAuth({
   applicationId: "video_portal",
   cookiePrefix: "loom",
   allowReviewers: true,
+  syncCandidateOnVerify: false,
   sessionCacheMs: 15_000,
   accessDeniedMessage: "Your Loom Video Portal access is not active.",
   mfaSetupMessage: "Set up your authenticator before signing in as Super Admin.",
@@ -66,7 +67,7 @@ export function buildStudentPassword(student: {
     : { password: "", fieldErrors: fieldErrorsOf(credential.error) };
 }
 
-/** Creates one account for all four applications. An existing person is never changed. */
+/** Creates one account for all four applications and sends an email verification code. */
 export async function registerCentralCandidate(
   request: Request,
   student: { name: string; email: string; phone: string; dateOfBirth: string },
@@ -77,8 +78,16 @@ export async function registerCentralCandidate(
     mobileNumber: student.phone,
     dateOfBirth: student.dateOfBirth,
   });
-  return toCentralCandidateProfile({ ...created, portalUserId: created.candidateId });
+  return {
+    profile: toCentralCandidateProfile({ ...created, portalUserId: created.candidateId }),
+    step: created.step,
+    message: created.message,
+    cookieHeaders: created.cookieHeaders,
+  };
 }
+
+export const verifyCentralSignupCode = centralAuth.verifySignupCode;
+export const resendCentralSignupCode = centralAuth.resendSignupCode;
 
 export const centralSupabaseAdminRequest = centralAuth.adminRequest;
 export const clearCentralAuthCookieHeaders = centralAuth.clearSessionCookies;

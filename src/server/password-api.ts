@@ -122,7 +122,7 @@ async function handleForgot(request: Request): Promise<Response> {
   if (isCentralAuthEnabled()) {
     if (perAccount.allowed) {
       try {
-        await requestCentralPasswordRecovery(email.normalized);
+        await requestCentralPasswordRecovery(email.normalized, request);
       } catch (error) {
         if (error instanceof CentralAuthError) {
           if (error.status === 429) return tooManyRequests(error.message, 60);

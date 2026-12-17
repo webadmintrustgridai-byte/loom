@@ -8,6 +8,7 @@ type Outcome = {
   signedIn?: boolean;
   error?: string;
   fieldErrors?: Record<string, string>;
+  data?: Record<string, unknown>;
 };
 
 /** Signed-in user of one portal, kept in step with the server and with other tabs. */
@@ -62,7 +63,11 @@ export function useSession<User extends { id: string }>(authPath: string) {
       if (!result.ok) return { ok: false, error: result.error, fieldErrors: result.fieldErrors };
       setUser(result.data.user);
       tellOtherTabs();
-      return { ok: true, signedIn: Boolean(result.data.user) };
+      return {
+        ok: true,
+        signedIn: Boolean(result.data.user),
+        data: result.data as Record<string, unknown>,
+      };
     },
     [authPath, tellOtherTabs],
   );
