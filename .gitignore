@@ -56,3 +56,4 @@ data/*.tmp.*
 # Candidate credential exports (never commit PII/passwords)
 *Credentials*.csv
 candidate-logins*.csv
+.netlify
