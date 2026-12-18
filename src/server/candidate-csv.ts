@@ -43,9 +43,14 @@ export async function fetchCentralStudentContacts(): Promise<CentralStudentConta
       order: "full_name.asc",
       limit: "2000",
     });
-    const rows = await centralSupabaseAdminRequest(`/rest/v1/student_contacts?${query.toString()}`, {
-      method: "GET",
-    });
+    const response = await centralSupabaseAdminRequest(
+      `/rest/v1/student_contacts?${query.toString()}`,
+      {
+        method: "GET",
+      },
+    );
+    if (!response.ok) return [];
+    const rows: unknown = await response.json();
     return Array.isArray(rows) ? (rows as CentralStudentContactRow[]) : [];
   } catch {
     return [];

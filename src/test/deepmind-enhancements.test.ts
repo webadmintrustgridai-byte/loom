@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   fitAspectDimensions,
   getTargetBitrates,
@@ -11,6 +11,7 @@ import {
   buildCandidateSubmissionsCsv,
   CANDIDATE_CSV_FILENAME,
   CANDIDATE_CSV_HEADERS,
+  fetchCentralStudentContacts,
 } from "@/server/candidate-csv";
 import { resetRateLimitsForTests } from "@/server/security";
 import { searchAndFilterSubmissions } from "@/server/submissions";
@@ -301,5 +302,38 @@ describe("DeepMind submissions persistence & admin candidate CSV export", () => 
       `"","","${ORIGIN}/api/videos/vid-b-3/playback","","","1","In Progress","2026-12-18T09:00:00.000Z"`,
     );
     expect(csv).not.toContain("secret-hash");
+  });
+
+  it("parses Supabase Response from centralSupabaseAdminRequest in fetchCentralStudentContacts", async () => {
+    vi.stubEnv("CENTRAL_AUTH_ENABLED", "true");
+    vi.stubEnv("SUPABASE_URL", "https://supabase.test");
+    vi.stubEnv("SUPABASE_PUBLISHABLE_KEY", "publishable-test-key");
+    vi.stubEnv("SUPABASE_SERVICE_ROLE_KEY", "service-role-test");
+
+    const mockFetch = vi.fn(async () =>
+      new Response(
+        JSON.stringify([
+          {
+            id: "cand-1",
+            full_name: "JANE GRACY",
+            email: "jane@example.com",
+            mobile_number: "7845072426",
+            date_of_birth: "2005-09-14",
+          },
+        ]),
+        { status: 200, headers: { "content-type": "application/json" } },
+      ),
+    );
+    vi.stubGlobal("fetch", mockFetch);
+
+    try {
+      const contacts = await fetchCentralStudentContacts();
+      expect(contacts).toHaveLength(1);
+      expect(contacts[0]?.date_of_birth).toBe("2005-09-14");
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+    }
   });
 });
