@@ -716,7 +716,13 @@ export async function commitChanges(): Promise<void> {
 function lazyCollectionsFor(pathname: string): string[] {
   const needed: string[] = [];
   if (/^\/api\/(enterprise|auth|videos|ai|analytics)\b/.test(pathname)) needed.push("enterprise");
-  if (pathname.startsWith("/api/admin/audit-logs")) needed.push("audit_logs");
+  if (
+    pathname.startsWith("/api/admin/audit-logs") ||
+    pathname === "/api/admin/cms/sheets-export" ||
+    pathname === "/api/admin/cms/sheets-sync-all"
+  ) {
+    needed.push("audit_logs");
+  }
   if (pathname.startsWith("/api/admin/reports") || pathname.startsWith("/api/cron")) {
     needed.push("daily_reports");
   }

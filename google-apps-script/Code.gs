@@ -1,26 +1,25 @@
 /**
  * TRUSTGRID DeepMind – Video Assessment (formerly Loom)
- * Google Sheets Database, Live 5-Video Link Tracker, Analytics & WordPress Page Sync (v11).
+ * Google Apps Script Database, Clean Tab Reset, Live Pull Capture & Real-Time Webhook Sync (v12).
  *
- * SETUP
- * 1. Google Sheet -> Extensions -> Apps Script -> paste this entire file -> Save.
- * 2. Project Settings (gear) -> Script Properties -> add:
+ * ONE-CLICK RESET & CAPTURE SETUP
+ * 1. Open Google Sheet (1nDA8i1eymSQcFS2ewXINIHNjB-8DM7KBUmGu2AXKbQk) -> Extensions -> Apps Script.
+ * 2. Paste this entire file -> Save.
+ * 3. Project Settings (gear icon) -> Script Properties -> add:
  *      API_SHARED_SECRET          = exact value of GOOGLE_SHEETS_WEBHOOK_SECRET in DeepMind/.env & Vercel
- *      CMS_WORDPRESS_USERNAME     = same value as DeepMind app
- *      CMS_WORDPRESS_APP_PASSWORD = same value as DeepMind app
- * 3. Select `setupDeepMind` at the top -> Run -> allow permissions.
- * 4. Deploy -> Manage deployments -> Edit (pencil) -> Version: New version -> Deploy.
- *    Copy the Web App `/exec` URL into `GOOGLE_SHEETS_WEBHOOK_URL` in DeepMind & SuperAdmin.
+ *      CMS_WORDPRESS_USERNAME     = (optional) same value as DeepMind app
+ *      CMS_WORDPRESS_APP_PASSWORD = (optional) same value as DeepMind app
+ * 4. Choose `clearAndSyncFromDeepMind` in the top toolbar -> Run -> Allow permissions.
+ *    -> Deletes all old/stale tabs, builds clean styled DeepMind tabs, and captures all users,
+ *       5 video links & statuses, submissions, reviews, activity logs, and analytics from DeepMind!
+ * 5. Deploy -> Manage deployments -> Edit (pencil) -> Version: New version -> Deploy.
+ *    Make sure the `/exec` URL matches GOOGLE_SHEETS_WEBHOOK_URL in DeepMind & SuperAdmin.
  *
- * TABS MANAGED AUTOMATICALLY
- *   Users         Candidate details, assessment_taken, completion_status, completed_topics,
- *                 all 5 video links + statuses, WordPress & DeepMind 5-video page links, IP & analytics
- *   VideoLinks    Every submitted video with clickable WP media URL, DeepMind player URL, status & IP
- *   Submissions   Full submission lifecycle status & review notes
- *   Videos        Raw video metadata & storage keys
- *   Reviews       Reviewer decisions, comments & rejection reasons
- *   ActivityLogs  Audit log with timestamps & IP addresses
- *   Analytics     Live totals updated on every webhook sync and 5-minute refresh
+ * RUNNABLE FUNCTIONS
+ *   clearAndSyncFromDeepMind   Clears ALL tabs/sheets, rebuilds clean tabs, and pulls live data from DeepMind.
+ *   captureFromDeepMindOnly    Pulls latest live data from DeepMind into existing tabs without wiping first.
+ *   clearAllTabsAndReset       Wipes ALL tabs and recreates clean empty DeepMind tabs (no double-run needed).
+ *   setupDeepMind              Initializes tabs, triggers, and captures live data from DeepMind.
  */
 
 const SPREADSHEET_ID = "1nDA8i1eymSQcFS2ewXINIHNjB-8DM7KBUmGu2AXKbQk";
@@ -190,18 +189,6 @@ const TABS = {
   Analytics: ["metric", "value", "updated_at"],
 };
 
-const OLD_TABS = [
-  "Notifications",
-  "Categories",
-  "Tags",
-  "VideoTags",
-  "Channels",
-  "Groups",
-  "Folders",
-  "VideoTranscripts",
-  "DailyReports",
-];
-
 // Keep identical to DeepMind src/server/wordpress.ts
 const WP_PARENT_SLUG = "student-video-assessment";
 const WP_VIDEOS_MARKER = "<!-- trustgrid-videos:header -->";
@@ -211,47 +198,105 @@ const WP_EVALUATION_MARKER = "<!-- trustgrid-evaluation:section -->";
 const PAGE_WAITING = "WP_PAGE_WAITING_";
 const ANALYTICS_WAITING = "ANALYTICS_WAITING";
 
-/* ------------------------------------------------------------------ setup & triggers */
+/* ------------------------------------------------------------------ top-level runnable actions */
 
-/** RUN THIS ONCE (or call setupLoom): creates/updates all tabs, publishes WP pages and calculates analytics. */
-function setupDeepMind() {
-  const properties = PropertiesService.getScriptProperties();
-  const hasSecret = Boolean(
-    properties.getProperty("API_SHARED_SECRET") ||
-      properties.getProperty("GOOGLE_SHEETS_WEBHOOK_SECRET") ||
-      properties.getProperty("CENTRAL_SYNC_SECRET"),
-  );
-  const missing = [];
-  if (!hasSecret) missing.push("API_SHARED_SECRET");
-  if (!properties.getProperty("CMS_WORDPRESS_USERNAME")) missing.push("CMS_WORDPRESS_USERNAME");
-  if (!properties.getProperty("CMS_WORDPRESS_APP_PASSWORD")) {
-    missing.push("CMS_WORDPRESS_APP_PASSWORD");
-  }
-  if (missing.length > 0) {
-    throw new Error("Add in Project Settings > Script Properties: " + missing.join(", "));
-  }
-
+/**
+ * WIPES EVERY TAB & STALE SHEET, rebuilds the 7 clean DeepMind tabs, and pulls all live data
+ * (users, 5 video links & statuses, submissions, reviews, activity logs, analytics) from DeepMind.
+ */
+function clearAndSyncFromDeepMind() {
+  const secret = requirePrimarySecret_();
+  const exported = pullFromDeepMind_(secret);
   const ss = openSheet_();
-  Object.keys(TABS).forEach((name) => getTab_(ss, name));
+  const lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  let stats;
+  try {
+    clearAllTabsAndReset_(ss);
+    stats = handleBulkSync_(ss, exported);
+    refreshAnalytics_(ss);
+  } finally {
+    lock.releaseLock();
+  }
 
-  ScriptApp.getProjectTriggers()
-    .filter((trigger) => trigger.getHandlerFunction() !== "sendDailyStatusReport")
-    .forEach((trigger) => ScriptApp.deleteTrigger(trigger));
-  ScriptApp.newTrigger("updatePagesAndAnalytics").timeBased().everyMinutes(5).create();
+  ensureFiveMinuteTrigger_();
+  trySyncPendingPages_(ss);
 
-  readRows_(getTab_(ss, "Users"))
-    .filter(isStudent_)
-    .forEach((student) => markPage_(student.user_id));
-  markAnalytics_();
-  return updatePagesAndAnalytics();
+  const msg =
+    "Reset all tabs & captured from DeepMind: " +
+    stats.usersSynced +
+    " users, " +
+    stats.videosSynced +
+    " videos, " +
+    stats.submissionsSynced +
+    " submissions, " +
+    stats.reviewsSynced +
+    " reviews, " +
+    stats.activitySynced +
+    " activity logs.";
+  Logger.log(msg);
+  return msg;
+}
+
+/** Pulls latest live data from DeepMind into existing tabs without deleting custom columns/tabs. */
+function captureFromDeepMindOnly() {
+  const secret = requirePrimarySecret_();
+  const ss = openSheet_();
+  const lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    Object.keys(TABS).forEach((name) => getTab_(ss, name));
+    const exported = pullFromDeepMind_(secret);
+    const stats = handleBulkSync_(ss, exported);
+    refreshAnalytics_(ss);
+    const msg =
+      "Captured from DeepMind: " +
+      stats.usersSynced +
+      " users, " +
+      stats.videosSynced +
+      " videos, " +
+      stats.submissionsSynced +
+      " submissions, " +
+      stats.reviewsSynced +
+      " reviews.";
+    Logger.log(msg);
+    return msg;
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/** Deletes ALL existing tabs/sheets (including stale/old tabs) and creates clean formatted DeepMind tabs. */
+function clearAllTabsAndReset() {
+  const ss = openSheet_();
+  const lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    clearAllTabsAndReset_(ss);
+    refreshAnalytics_(ss);
+    Logger.log("All tabs and sheets cleared and reset to clean DeepMind schema.");
+    return "All tabs cleared and reset cleanly.";
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/** Backwards-compatible name for clearing all sheets cleanly in a single run. */
+function clearAllData() {
+  return clearAllTabsAndReset();
+}
+
+/** Initializes tabs, installs the 5-minute trigger, and captures all live DeepMind records. */
+function setupDeepMind() {
+  return clearAndSyncFromDeepMind();
 }
 
 /** Backwards-compatible alias for setupDeepMind. */
 function setupLoom() {
-  return setupDeepMind();
+  return clearAndSyncFromDeepMind();
 }
 
-/** Refreshes analytics and WordPress pages when dirty. */
+/** Background 5-minute refresh for WordPress pages & analytics. */
 function updatePagesAndAnalytics() {
   const waiting = PropertiesService.getScriptProperties().getProperties();
   const pageKeys = Object.keys(waiting).filter((key) => key.indexOf(PAGE_WAITING) === 0);
@@ -264,8 +309,7 @@ function updatePagesAndAnalytics() {
     const ss = openSheet_();
     refreshAnalytics_(ss);
     finishMark_(ANALYTICS_WAITING, waiting[ANALYTICS_WAITING]);
-    const summary =
-      pageKeys.length > 0 ? updatePages_(ss, pageKeys, waiting) : "No page needed a change.";
+    const summary = pageKeys.length > 0 ? trySyncPendingPages_(ss) : "No page needed a change.";
     Logger.log(summary);
     return summary;
   } finally {
@@ -284,52 +328,98 @@ function sendDailyStatusReport() {
   });
 }
 
-function clearAllData() {
-  const ss = openSheet_();
-  const lock = LockService.getScriptLock();
-  lock.waitLock(20000);
-  try {
-    const tabs = Object.keys(TABS)
-      .concat(OLD_TABS)
-      .map((name) => ss.getSheetByName(name))
-      .filter((sheet) => sheet && sheet.getLastRow() > 1);
-    const found = tabs.map((sheet) => sheet.getName() + " " + (sheet.getLastRow() - 1)).join(", ");
+/* --------------------------------------------------------------- DeepMind live pull & tab reset */
 
-    const cache = CacheService.getScriptCache();
-    if (!cache.get("CLEAR_ALL_DATA")) {
-      cache.put("CLEAR_ALL_DATA", "1", 300);
-      const question =
-        "NOTHING IS DELETED YET. Rows found: " +
-        (found || "none") +
-        ". To delete them, run clearAllData again within 5 minutes.";
-      Logger.log(question);
-      return question;
-    }
-    cache.remove("CLEAR_ALL_DATA");
-
-    tabs.forEach((sheet) => {
-      sheet.getRange(2, 1, sheet.getLastRow() - 1, sheet.getLastColumn()).clearContent();
-    });
-    const properties = PropertiesService.getScriptProperties();
-    Object.keys(properties.getProperties())
-      .filter((key) => key.indexOf(PAGE_WAITING) === 0)
-      .forEach((key) => properties.deleteProperty(key));
-    SpreadsheetApp.flush();
-    Logger.log("DELETED. Rows removed: " + (found || "none"));
-  } finally {
-    lock.releaseLock();
-  }
-  refreshAnalytics_(ss);
-  return "All data is deleted.";
+function appBaseUrl_() {
+  const custom = PropertiesService.getScriptProperties().getProperty("DEEPMIND_APP_URL");
+  return String(custom || DEEPMIND_APP_URL)
+    .trim()
+    .replace(/\/$/, "");
 }
 
-/* --------------------------------------------------------------- HTTP handlers */
+function pullFromDeepMind_(secret) {
+  const url = appBaseUrl_() + "/api/admin/cms/sheets-export";
+  const res = UrlFetchApp.fetch(url, {
+    method: "get",
+    headers: { "x-webhook-secret": secret },
+    muteHttpExceptions: true,
+  });
+  const code = res.getResponseCode();
+  const text = res.getContentText();
+  if (code < 200 || code > 299) {
+    throw new Error(
+      "DeepMind export failed (HTTP " +
+        code +
+        "). Ensure DeepMind is deployed and API_SHARED_SECRET matches GOOGLE_SHEETS_WEBHOOK_SECRET. Response: " +
+        text.slice(0, 300),
+    );
+  }
+  const json = JSON.parse(text);
+  if (!json || !Array.isArray(json.users)) {
+    throw new Error("Unexpected response from DeepMind /api/admin/cms/sheets-export.");
+  }
+  return json;
+}
+
+function clearAllTabsAndReset_(ss) {
+  // Google Sheets requires at least one sheet in the workbook at all times.
+  const tmpName = "__deepmind_reset_tmp__";
+  let tmp = ss.getSheetByName(tmpName);
+  if (tmp) ss.deleteSheet(tmp);
+  tmp = ss.insertSheet(tmpName);
+
+  ss.getSheets().forEach((sheet) => {
+    if (sheet.getName() !== tmpName) {
+      ss.deleteSheet(sheet);
+    }
+  });
+
+  Object.keys(TABS).forEach((name) => {
+    createCleanTab_(ss, name);
+  });
+
+  ss.deleteSheet(tmp);
+
+  const props = PropertiesService.getScriptProperties();
+  Object.keys(props.getProperties())
+    .filter((k) => k.indexOf(PAGE_WAITING) === 0 || k === ANALYTICS_WAITING)
+    .forEach((k) => props.deleteProperty(k));
+
+  SpreadsheetApp.flush();
+}
+
+function createCleanTab_(ss, name) {
+  const headers = TABS[name];
+  const sheet = ss.insertSheet(name);
+  if (sheet.getMaxColumns() < headers.length) {
+    sheet.insertColumnsAfter(sheet.getMaxColumns(), headers.length - sheet.getMaxColumns());
+  } else if (sheet.getMaxColumns() > headers.length) {
+    sheet.deleteColumns(headers.length + 1, sheet.getMaxColumns() - headers.length);
+  }
+  const headerRange = sheet.getRange(1, 1, 1, headers.length);
+  headerRange
+    .setValues([headers])
+    .setFontWeight("bold")
+    .setBackground("#0f172a")
+    .setFontColor("#ffffff");
+  sheet.setFrozenRows(1);
+  return sheet;
+}
+
+function ensureFiveMinuteTrigger_() {
+  ScriptApp.getProjectTriggers()
+    .filter((trigger) => trigger.getHandlerFunction() !== "sendDailyStatusReport")
+    .forEach((trigger) => ScriptApp.deleteTrigger(trigger));
+  ScriptApp.newTrigger("updatePagesAndAnalytics").timeBased().everyMinutes(5).create();
+}
+
+/* --------------------------------------------------------------- HTTP webhook handlers */
 
 function doGet() {
   return reply_({
     synced: true,
     service: "trustgrid-deepmind",
-    version: 11,
+    version: 12,
     tabs: Object.keys(TABS),
   });
 }
@@ -345,11 +435,20 @@ function getConfiguredSecrets_() {
     .filter(Boolean);
 }
 
+function requirePrimarySecret_() {
+  const secrets = getConfiguredSecrets_();
+  if (secrets.length === 0) {
+    throw new Error(
+      "Missing API_SHARED_SECRET in Project Settings -> Script Properties (must match GOOGLE_SHEETS_WEBHOOK_SECRET in DeepMind).",
+    );
+  }
+  return secrets[0];
+}
+
 function isAuthorizedBody_(body) {
   const provided = String(body.apiSecret || body.secret || body.apiKey || "").trim();
   if (!provided) return false;
-  const secrets = getConfiguredSecrets_();
-  return secrets.some((secret) => sameText_(provided, secret));
+  return getConfiguredSecrets_().some((secret) => sameText_(provided, secret));
 }
 
 function doPost(e) {
@@ -364,13 +463,18 @@ function doPost(e) {
     const action = String(body.action || "");
     if (entity === "EmailDispatch") return reply_(sendEmails_(body.email || {}));
 
-    lock.waitLock(20000);
+    lock.waitLock(25000);
     const ss = openSheet_();
 
     if (action === "bootstrap") {
       Object.keys(TABS).forEach((name) => getTab_(ss, name));
       refreshAnalytics_(ss);
-      return reply_({ synced: true, version: 11, tabs: Object.keys(TABS) });
+      return reply_({ synced: true, version: 12, tabs: Object.keys(TABS) });
+    }
+    if (action === "clear_all_tabs") {
+      clearAllTabsAndReset_(ss);
+      refreshAnalytics_(ss);
+      return reply_({ synced: true, version: 12, cleared: true, tabs: Object.keys(TABS) });
     }
     if (action === "list") {
       const tab = ss.getSheetByName(entity);
@@ -378,10 +482,18 @@ function doPost(e) {
       return reply_({ synced: true, tab: entity, records: records });
     }
 
-    let answer = { synced: true, version: 11 };
+    let answer = { synced: true, version: 12 };
     if (action === "clear_non_admin_users") {
       answer = Object.assign(answer, clearNonAdminUsers_(ss));
-    } else if (entity === "bulk" && action === "bulk_sync") {
+    } else if (
+      entity === "bulk" &&
+      (action === "bulk_sync" || action === "reset_and_sync")
+    ) {
+      if (body.clearFirst === true || action === "reset_and_sync") {
+        clearAllTabsAndReset_(ss);
+      } else {
+        Object.keys(TABS).forEach((name) => getTab_(ss, name));
+      }
       answer = Object.assign(answer, handleBulkSync_(ss, body));
     } else if (entity === "user" && body.user) {
       if (action === "delete") deleteUser_(ss, body.user);
@@ -420,23 +532,42 @@ function handleBulkSync_(ss, body) {
   const videos = Array.isArray(body.videos) ? body.videos : [];
   const submissions = Array.isArray(body.submissions) ? body.submissions : [];
   const reviews = Array.isArray(body.reviews) ? body.reviews : [];
+  const activityLogs = Array.isArray(body.activityLogs) ? body.activityLogs : [];
 
-  users.forEach((u) => saveUser_(ss, u));
-  videos.forEach((v) => {
-    saveVideoRecord_(ss, v);
-    saveVideo_(ss, videoFromApp_(v));
+  const userRecords = users.map(mapAppUserToRow_);
+  upsertBatch_(getTab_(ss, "Users"), ["user_id", "candidate_id", "email"], userRecords);
+  userRecords.forEach((u) => {
+    if (isStudent_(u) && !u.wordpress_page_id) markPage_(u.user_id);
   });
-  submissions.forEach((sub) => {
-    saveSubmissionRow_(ss, sub);
-    saveVideo_(ss, videoFromSubmission_(sub));
-  });
-  reviews.forEach((rev) => saveReviewRow_(ss, rev));
+
+  const rawVideoRecords = videos.map(mapAppVideoToRecord_);
+  upsertBatch_(getTab_(ss, "Videos"), ["video_id"], rawVideoRecords);
+
+  const linkRecords = videos.map((v) => enrichVideoLink_(videoFromApp_(v)));
+  const subLinkRecords = submissions.map((s) => enrichVideoLink_(videoFromSubmission_(s)));
+  upsertBatch_(getTab_(ss, "VideoLinks"), ["video_id"], linkRecords.concat(subLinkRecords));
+
+  const subRecords = submissions.map((s) =>
+    Object.assign({}, s, { submission_id: String(s.submission_id || s.submissionId || s.video_id || "") }),
+  );
+  upsertBatch_(getTab_(ss, "Submissions"), ["submission_id"], subRecords);
+
+  const revRecords = reviews.map((r) =>
+    Object.assign({}, r, { review_id: String(r.review_id || r.id || "") }),
+  );
+  upsertBatch_(getTab_(ss, "Reviews"), ["review_id"], revRecords);
+
+  const actRecords = activityLogs.map((l) =>
+    Object.assign({}, l, { log_id: String(l.log_id || l.id || "") }),
+  );
+  upsertBatch_(getTab_(ss, "ActivityLogs"), ["log_id"], actRecords);
 
   return {
     usersSynced: users.length,
     videosSynced: videos.length,
     submissionsSynced: submissions.length,
     reviewsSynced: reviews.length,
+    activitySynced: activityLogs.length,
   };
 }
 
@@ -482,72 +613,75 @@ function sendEmails_(email) {
   return error ? Object.assign(result, { error: error }) : result;
 }
 
-/* ------------------------------------------------------------------------- student details */
+/* ------------------------------------------------------------------------- row mapping */
+
+function mapAppUserToRow_(user) {
+  const id = String(user.user_id || user.id || "");
+  return {
+    user_id: id,
+    candidate_id: user.candidate_id || user.candidateId || "",
+    full_name: user.full_name || user.name || "",
+    email: cleanEmail_(user.email),
+    phone: user.phone || "",
+    date_of_birth: user.date_of_birth || user.dateOfBirth || "",
+    year: user.year || "",
+    semester: user.semester || "",
+    application_number: user.application_number || user.applicationNumber || "",
+    role: user.role || "student",
+    account_status: user.account_status || user.accountStatus || "active",
+    application_status: user.application_status || user.applicationStatus || "Registered",
+    registration_date: user.registration_date || user.registrationDate || user.created_at || user.createdAt || "",
+    assessment_taken: user.assessment_taken || user.assessmentTaken || "",
+    completion_status: user.completion_status || user.completionStatus || "",
+    completed_videos: user.completed_videos !== undefined ? user.completed_videos : user.completedVideos,
+    completed_topics: user.completed_topics || user.completedTopics || "",
+    approved_videos: user.approved_videos !== undefined ? user.approved_videos : user.approvedVideos,
+    pending_videos: user.pending_videos !== undefined ? user.pending_videos : user.pendingVideos,
+    rejected_videos: user.rejected_videos !== undefined ? user.rejected_videos : user.rejectedVideos,
+    resubmission_videos:
+      user.resubmission_videos !== undefined ? user.resubmission_videos : user.resubmissionVideos,
+    video_1_link: user.video_1_link || user.video1Link || "",
+    video_1_status: user.video_1_status || user.video1Status || "",
+    video_2_link: user.video_2_link || user.video2Link || "",
+    video_2_status: user.video_2_status || user.video2Status || "",
+    video_3_link: user.video_3_link || user.video3Link || "",
+    video_3_status: user.video_3_status || user.video3Status || "",
+    video_4_link: user.video_4_link || user.video4Link || "",
+    video_4_status: user.video_4_status || user.video4Status || "",
+    video_5_link: user.video_5_link || user.video5Link || "",
+    video_5_status: user.video_5_status || user.video5Status || "",
+    all_video_links: user.all_video_links || user.allVideoLinks || "",
+    wordpress_page_id: user.wordpress_page_id || user.wordpressPageId || "",
+    wordpress_page_url: user.wordpress_page_url || user.wordpressPageUrl || "",
+    portal_student_page_url:
+      user.portal_student_page_url ||
+      user.portalStudentPageUrl ||
+      (id ? appBaseUrl_() + "/students/" + encodeURIComponent(id) : ""),
+    updated_at: new Date().toISOString(),
+  };
+}
 
 function saveUser_(ss, user) {
   const sheet = getTab_(ss, "Users");
   const rows = readRows_(sheet);
-  const index = findUser_(rows, [user.id, user.candidateId], user.email);
-  const existing = rows[index] || {};
-  const saved = {
-    user_id: existing.user_id || user.id,
-    candidate_id: user.candidateId,
-    full_name: user.name,
-    email: cleanEmail_(user.email),
-    phone: user.phone,
-    date_of_birth: user.dateOfBirth,
-    year: user.year,
-    semester: user.semester,
-    application_number: user.applicationNumber,
-    role: user.role,
-    account_status: user.accountStatus,
-    application_status: user.applicationStatus,
-    registration_date: existing.registration_date || user.registrationDate || user.createdAt,
-    assessment_taken: user.assessmentTaken,
-    completion_status: user.completionStatus,
-    completed_videos: user.completedVideos,
-    completed_topics: user.completedTopics,
-    approved_videos: user.approvedVideos,
-    pending_videos: user.pendingVideos,
-    rejected_videos: user.rejectedVideos,
-    resubmission_videos: user.resubmissionVideos,
-    video_1_link: user.video1Link,
-    video_1_status: user.video1Status,
-    video_2_link: user.video2Link,
-    video_2_status: user.video2Status,
-    video_3_link: user.video3Link,
-    video_3_status: user.video3Status,
-    video_4_link: user.video4Link,
-    video_4_status: user.video4Status,
-    video_5_link: user.video5Link,
-    video_5_status: user.video5Status,
-    all_video_links: user.allVideoLinks,
-    wordpress_page_id: user.wordpressPageId,
-    wordpress_page_url: user.wordpressPageUrl,
-    portal_student_page_url:
-      user.portalStudentPageUrl ||
-      (savedId_(existing.user_id || user.id)
-        ? DEEPMIND_APP_URL + "/students/" + encodeURIComponent(existing.user_id || user.id)
-        : ""),
-    updated_at: new Date().toISOString(),
-  };
-  saveRow_(sheet, index, saved);
-  if (isStudent_(saved) && !saved.wordpress_page_id && !existing.wordpress_page_id) {
-    markPage_(saved.user_id);
+  const index = findUser_(rows, [user.user_id || user.id, user.candidate_id || user.candidateId], user.email);
+  const mapped = mapAppUserToRow_(user);
+  saveRow_(sheet, index, mapped);
+  if (isStudent_(mapped) && !mapped.wordpress_page_id && !(rows[index] || {}).wordpress_page_id) {
+    markPage_(mapped.user_id);
   }
 }
 
-function savedId_(v) {
-  return String(v || "").trim();
-}
-
 function deleteUser_(ss, user) {
-  deleteRows_(getTab_(ss, "Users"), (row) => findUser_([row], [user.id], user.email) === 0);
+  deleteRows_(
+    getTab_(ss, "Users"),
+    (row) => findUser_([row], [user.user_id || user.id, user.candidate_id || user.candidateId], user.email) === 0,
+  );
 }
 
 function clearNonAdminUsers_(ss) {
   const sheet = getTab_(ss, "Users");
-  const removed = deleteRows_(sheet, (row) => row.role.toLowerCase() !== "super_admin");
+  const removed = deleteRows_(sheet, (row) => String(row.role || "").toLowerCase() !== "super_admin");
   return { removedCount: removed, remainingCount: readRows_(sheet).length };
 }
 
@@ -563,80 +697,99 @@ function findUser_(rows, ids, email) {
 }
 
 function isStudent_(user) {
-  return Boolean(user.user_id) && !/admin|reviewer/i.test(String(user.role || ""));
+  return Boolean(user.user_id) && !/admin|reviewer|moderator/i.test(String(user.role || ""));
 }
 
-/* ----------------------------------------------------------------------------- video links */
+/* ----------------------------------------------------------------------------- video & submission helpers */
+
+function mapAppVideoToRecord_(video) {
+  return {
+    video_id: String(video.id || video.video_id || ""),
+    owner_id: video.ownerId || video.owner_id || "",
+    candidate_id: video.candidateId || video.candidate_id || "",
+    author_name: video.authorName || video.author_name || "",
+    author_email: cleanEmail_(video.authorEmail || video.author_email),
+    author_phone: video.authorPhone || video.author_phone || "",
+    application_number: video.applicationNumber || video.application_number || "",
+    assignment_id: video.assignmentId || video.assignment_id || "",
+    assignment_title: video.assignmentTitle || video.assignment_title || "",
+    title: video.title || "",
+    submission_method: video.submissionMethod || video.submission_method || "",
+    duration: video.durationSec !== undefined ? video.durationSec : video.duration,
+    video_link: video.videoLink || video.video_link || "",
+    portal_video_url: video.portalVideoUrl || video.portal_video_url || "",
+    cms_url: video.cmsUrl || video.cms_url || "",
+    cms_media_url: video.cmsMediaUrl || video.cms_media_url || "",
+    cms_sync_status: video.cmsSyncStatus || video.cms_sync_status || "",
+    review_status: video.reviewStatus || video.review_status || "",
+    reviewer_id: video.reviewerId || video.reviewer_id || "",
+    review_date: video.reviewDate || video.review_date || "",
+    review_comments: video.reviewComments || video.review_comments || "",
+    rejection_reason: video.rejectionReason || video.rejection_reason || "",
+    resubmission_count:
+      video.resubmissionCount !== undefined ? video.resubmissionCount : video.resubmission_count,
+    created_at: video.createdAt || video.created_at || "",
+    updated_at: video.updatedAt || new Date().toISOString(),
+  };
+}
 
 function videoFromApp_(video) {
   return {
-    video_id: video.id,
-    submission_id: video.submissionId || video.id,
-    student_id: video.ownerId,
-    candidate_id: video.candidateId,
-    student_name: video.authorName,
-    student_email: video.authorEmail,
-    student_phone: video.authorPhone,
-    topic_id: video.assignmentId,
-    topic_title: video.assignmentTitle || video.title,
-    video_link: video.videoLink,
-    cms_media_url: video.cmsMediaUrl,
-    cms_post_url: video.cmsUrl,
-    portal_video_url: video.portalVideoUrl,
-    admin_review_url: video.adminReviewUrl,
-    submission_method: video.submissionMethod,
-    duration_seconds: video.durationSec,
-    review_status: video.reviewStatus,
-    reviewer_id: video.reviewerId,
-    review_date: video.reviewDate,
-    review_comments: video.reviewComments,
-    rejection_reason: video.rejectionReason,
+    video_id: video.id || video.video_id,
+    submission_id: video.submissionId || video.submission_id || video.id || video.video_id,
+    student_id: video.ownerId || video.owner_id,
+    candidate_id: video.candidateId || video.candidate_id,
+    student_name: video.authorName || video.author_name,
+    student_email: video.authorEmail || video.author_email,
+    student_phone: video.authorPhone || video.author_phone,
+    topic_id: video.assignmentId || video.assignment_id,
+    topic_title: video.assignmentTitle || video.assignment_title || video.title,
+    video_link: video.videoLink || video.video_link,
+    cms_media_url: video.cmsMediaUrl || video.cms_media_url,
+    cms_post_url: video.cmsUrl || video.cms_url,
+    portal_video_url: video.portalVideoUrl || video.portal_video_url,
+    admin_review_url: video.adminReviewUrl || video.admin_review_url,
+    submission_method: video.submissionMethod || video.submission_method,
+    duration_seconds: video.durationSec !== undefined ? video.durationSec : video.duration_seconds,
+    review_status: video.reviewStatus || video.review_status,
+    reviewer_id: video.reviewerId || video.reviewer_id,
+    review_date: video.reviewDate || video.review_date,
+    review_comments: video.reviewComments || video.review_comments,
+    rejection_reason: video.rejectionReason || video.rejection_reason,
     resubmission_count: video.resubmissionCount,
-    submitted_at: video.createdAt,
+    submitted_at: video.createdAt || video.submitted_at,
   };
 }
 
 function videoFromSubmission_(record) {
   return Object.assign({}, record, {
+    video_id: record.video_id || record.videoId,
+    submission_id: record.submission_id || record.submissionId || record.video_id || record.videoId,
+    topic_id: record.topic_id || record.assignmentId,
     topic_title: record.topic_title || record.title || record.assignmentTitle,
     cms_post_url: record.cms_url || record.cms_post_url,
     submitted_at: record.upload_timestamp || record.created_at || record.submitted_at,
   });
 }
 
+function enrichVideoLink_(video) {
+  const saved = Object.assign({}, video, {
+    video_id: String(video.video_id || ""),
+    submission_id: String(video.submission_id || video.video_id || ""),
+    video_number: videoNumber_(video.topic_id, video.topic_title),
+    updated_at: new Date().toISOString(),
+  });
+  saved.video_link = bestVideoLink_(saved);
+  return saved;
+}
+
 function saveVideoRecord_(ss, video) {
-  const id = String(video.id || video.video_id || "");
-  if (!id) return;
+  const mapped = mapAppVideoToRecord_(video);
+  if (!mapped.video_id) return;
   const sheet = getTab_(ss, "Videos");
   const rows = readRows_(sheet);
-  const index = rows.findIndex((row) => row.video_id === id);
-  saveRow_(sheet, index, {
-    video_id: id,
-    owner_id: video.ownerId || video.owner_id,
-    candidate_id: video.candidateId || video.candidate_id,
-    author_name: video.authorName || video.author_name,
-    author_email: cleanEmail_(video.authorEmail || video.author_email),
-    author_phone: video.authorPhone || video.author_phone,
-    application_number: video.applicationNumber || video.application_number,
-    assignment_id: video.assignmentId || video.assignment_id,
-    assignment_title: video.assignmentTitle || video.assignment_title,
-    title: video.title,
-    submission_method: video.submissionMethod || video.submission_method,
-    duration: video.durationSec || video.duration,
-    video_link: video.videoLink || video.video_link,
-    portal_video_url: video.portalVideoUrl || video.portal_video_url,
-    cms_url: video.cmsUrl || video.cms_url,
-    cms_media_url: video.cmsMediaUrl || video.cms_media_url,
-    cms_sync_status: video.cmsSyncStatus || video.cms_sync_status,
-    review_status: video.reviewStatus || video.review_status,
-    reviewer_id: video.reviewerId || video.reviewer_id,
-    review_date: video.reviewDate || video.review_date,
-    review_comments: video.reviewComments || video.review_comments,
-    rejection_reason: video.rejectionReason || video.rejection_reason,
-    resubmission_count: video.resubmissionCount || video.resubmission_count,
-    created_at: video.createdAt || video.created_at,
-    updated_at: video.updatedAt || new Date().toISOString(),
-  });
+  const index = rows.findIndex((row) => row.video_id === mapped.video_id);
+  saveRow_(sheet, index, mapped);
 }
 
 function saveSubmissionRow_(ss, sub) {
@@ -658,7 +811,7 @@ function saveReviewRow_(ss, rev) {
 }
 
 function saveVideo_(ss, video) {
-  if (!video.video_id) throw new Error("The video has no ID.");
+  if (!video.video_id) return;
   const sheet = getTab_(ss, "VideoLinks");
   const rows = readRows_(sheet);
   const index = rows.findIndex((row) => row.video_id === String(video.video_id));
@@ -684,9 +837,10 @@ function saveVideo_(ss, video) {
 }
 
 function deleteVideo_(ss, video) {
-  deleteRows_(getTab_(ss, "VideoLinks"), (row) => row.video_id === String(video.id));
-  deleteRows_(getTab_(ss, "Videos"), (row) => row.video_id === String(video.id));
-  markPageOfVideo_(ss, videoFromApp_(video), video.id);
+  const id = String(video.id || video.video_id || "");
+  deleteRows_(getTab_(ss, "VideoLinks"), (row) => row.video_id === id);
+  deleteRows_(getTab_(ss, "Videos"), (row) => row.video_id === id);
+  markPageOfVideo_(ss, videoFromApp_(video), id);
 }
 
 function markPageOfVideo_(ss, video, deletedVideoId) {
@@ -697,16 +851,18 @@ function markPageOfVideo_(ss, video, deletedVideoId) {
 }
 
 function bestVideoLink_(video) {
-  return [
-    video.cms_media_url,
-    video.video_link,
-    video.portal_video_url,
-    DEEPMIND_APP_URL + "/videos/" + encodeURIComponent(video.video_id),
-  ].find(
-    (url) =>
-      isWebUrl_(url) &&
-      url !== video.cms_post_url &&
-      url.indexOf("/" + WP_PARENT_SLUG + "/") === -1,
+  return (
+    [
+      video.cms_media_url,
+      video.video_link,
+      video.portal_video_url,
+      video.video_id ? appBaseUrl_() + "/videos/" + encodeURIComponent(video.video_id) : "",
+    ].find(
+      (url) =>
+        isWebUrl_(url) &&
+        url !== video.cms_post_url &&
+        url.indexOf("/" + WP_PARENT_SLUG + "/") === -1,
+    ) || ""
   );
 }
 
@@ -744,11 +900,15 @@ function videosOf_(student, rows) {
 /* ---------------------------------------------------------- activity, IP address, analytics */
 
 function saveActivity_(ss, record) {
+  const id = String(record.log_id || record.id || "");
+  if (!id) return;
   const sheet = getTab_(ss, "ActivityLogs");
   const column = headersOf_(sheet).indexOf("log_id") + 1;
   const count = sheet.getLastRow() - 1;
   const ids = count > 0 ? sheet.getRange(2, column, count, 1).getValues() : [];
-  if (!ids.some((row) => String(row[0]) === String(record.log_id))) saveRow_(sheet, -1, record);
+  if (!ids.some((row) => String(row[0]) === id)) {
+    saveRow_(sheet, -1, Object.assign({}, record, { log_id: id }));
+  }
 }
 
 /** Immediately reconciles Users (5 video links, statuses, completed topics, completion status), VideoLinks IPs, and Analytics tab. */
@@ -858,7 +1018,7 @@ function refreshAnalytics_(ss) {
       u.all_video_links = linkLines.join("\n");
     }
     if (!u.portal_student_page_url && u.user_id) {
-      u.portal_student_page_url = DEEPMIND_APP_URL + "/students/" + encodeURIComponent(u.user_id);
+      u.portal_student_page_url = appBaseUrl_() + "/students/" + encodeURIComponent(u.user_id);
     }
   });
 
@@ -922,6 +1082,9 @@ function refreshAnalytics_(ss) {
 
   const now = new Date().toISOString();
   const analyticsSheet = getTab_(ss, "Analytics");
+  if (analyticsSheet.getLastRow() > 1) {
+    analyticsSheet.getRange(2, 1, analyticsSheet.getLastRow() - 1, 3).clearContent();
+  }
   analyticsSheet
     .getRange(2, 1, metrics.length, 3)
     .setValues(metrics.map((metric) => metric.concat(safeCell_(now))));
@@ -935,8 +1098,21 @@ function knownAddress_(address) {
 
 /* ------------------------------------------------- WordPress: public per-student 5-video page */
 
+function trySyncPendingPages_(ss) {
+  const props = PropertiesService.getScriptProperties();
+  const wpUser = String(props.getProperty("CMS_WORDPRESS_USERNAME") || "").trim();
+  const wpPass = String(props.getProperty("CMS_WORDPRESS_APP_PASSWORD") || "").trim();
+  if (!wpUser || !wpPass) {
+    return "WordPress Script Properties omitted; skipped optional WP page push.";
+  }
+  const waiting = props.getProperties();
+  const pageKeys = Object.keys(waiting).filter((key) => key.indexOf(PAGE_WAITING) === 0);
+  if (pageKeys.length === 0) return "No pending WP pages.";
+  return updatePages_(ss, pageKeys, waiting);
+}
+
 function updatePages_(ss, pageKeys, waiting) {
-  const stopAt = Date.now() + 4 * 60 * 1000;
+  const stopAt = Date.now() + 3.5 * 60 * 1000;
   const wordpress = wordPressLogin_();
   const parentId = parentPageId_(wordpress);
   const users = readRows_(getTab_(ss, "Users"));
@@ -965,9 +1141,9 @@ function updatePages_(ss, pageKeys, waiting) {
   return (
     "Pages ready: " +
     ready +
-    ". Failed, will be tried again: " +
+    ". Failed: " +
     failed +
-    ". Left for the next run: " +
+    ". Left: " +
     (pageKeys.length - next) +
     "."
   );
@@ -1247,7 +1423,7 @@ function savePageLink_(ss, student, page) {
   SpreadsheetApp.flush();
 }
 
-/* ------------------------------------------------------------------------------ sheet tools */
+/* ------------------------------------------------------------------------------ fast batch & sheet tools */
 
 function openSheet_() {
   const id = PropertiesService.getScriptProperties().getProperty("SPREADSHEET_ID");
@@ -1255,16 +1431,22 @@ function openSheet_() {
 }
 
 function getTab_(ss, name) {
-  const sheet = ss.getSheetByName(name) || ss.insertSheet(name);
-  const headers = headersOf_(sheet);
+  const existing = ss.getSheetByName(name);
+  if (!existing) return createCleanTab_(ss, name);
+  const headers = headersOf_(existing);
   const missing = TABS[name].filter((header) => headers.indexOf(header) === -1);
   if (missing.length > 0) {
-    const extraColumns = headers.length + missing.length - sheet.getMaxColumns();
-    if (extraColumns > 0) sheet.insertColumnsAfter(sheet.getMaxColumns(), extraColumns);
-    sheet.getRange(1, headers.length + 1, 1, missing.length).setValues([missing]);
-    sheet.setFrozenRows(1);
+    const extraColumns = headers.length + missing.length - existing.getMaxColumns();
+    if (extraColumns > 0) existing.insertColumnsAfter(existing.getMaxColumns(), extraColumns);
+    existing
+      .getRange(1, headers.length + 1, 1, missing.length)
+      .setValues([missing])
+      .setFontWeight("bold")
+      .setBackground("#0f172a")
+      .setFontColor("#ffffff");
+    existing.setFrozenRows(1);
   }
-  return sheet;
+  return existing;
 }
 
 function headersOf_(sheet) {
@@ -1277,6 +1459,7 @@ function headersOf_(sheet) {
 
 function readRows_(sheet) {
   const headers = headersOf_(sheet);
+  if (sheet.getLastRow() < 2) return [];
   const timeZone = sheet.getParent().getSpreadsheetTimeZone();
   const asText = (value) =>
     Object.prototype.toString.call(value) === "[object Date]"
@@ -1293,6 +1476,41 @@ function readRows_(sheet) {
       });
       return row;
     });
+}
+
+function upsertBatch_(sheet, idColumns, records) {
+  if (!records || records.length === 0) return;
+  const headers = headersOf_(sheet);
+  const existing = readRows_(sheet);
+  const merged = existing.slice();
+
+  records.forEach((incoming) => {
+    const idx = merged.findIndex((row) =>
+      idColumns.some((col) => {
+        const a = String(row[col] || "").trim().toLowerCase();
+        const b = String(incoming[col] || "").trim().toLowerCase();
+        return Boolean(a && b && a === b);
+      }),
+    );
+    if (idx === -1) {
+      merged.push(incoming);
+    } else {
+      const current = merged[idx];
+      const next = Object.assign({}, current);
+      Object.keys(incoming).forEach((k) => {
+        const v = incoming[k];
+        if (v !== undefined && v !== null && v !== "") next[k] = v;
+      });
+      merged[idx] = next;
+    }
+  });
+
+  if (merged.length === 0) return;
+  const matrix = merged.map((row) => headers.map((h) => safeCell_(row[h])));
+  if (sheet.getLastRow() > 1) {
+    sheet.getRange(2, 1, sheet.getLastRow() - 1, headers.length).clearContent();
+  }
+  sheet.getRange(2, 1, matrix.length, headers.length).setValues(matrix);
 }
 
 function saveRow_(sheet, index, record) {

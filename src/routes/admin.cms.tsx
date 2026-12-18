@@ -116,7 +116,7 @@ function AdminCmsPage() {
     }
   };
 
-  const handleSyncAllSheets = async () => {
+  const handleSyncAllSheets = async (clearFirst = false) => {
     setBusy(true);
     const result = await requestJson<{
       success: boolean;
@@ -125,11 +125,14 @@ function AdminCmsPage() {
       submissionsCount?: number;
       reason?: string;
       error?: string;
-    }>("/api/admin/cms/sheets-sync-all", { method: "POST" });
+    }>("/api/admin/cms/sheets-sync-all", {
+      method: "POST",
+      body: JSON.stringify({ clearFirst }),
+    });
     setBusy(false);
     if (result.ok && result.data.success) {
       toast.success(
-        `Synced ${result.data.usersCount ?? 0} users and ${result.data.videosCount ?? 0} videos to Google Sheets.`,
+        `${clearFirst ? "Reset all tabs & captured" : "Synced"} ${result.data.usersCount ?? 0} users and ${result.data.videosCount ?? 0} videos to Google Sheets.`,
       );
       await loadAll();
     } else {
@@ -314,10 +317,18 @@ function AdminCmsPage() {
               <button
                 type="button"
                 disabled={busy}
-                onClick={() => void handleSyncAllSheets()}
+                onClick={() => void handleSyncAllSheets(false)}
                 className="rounded-xl bg-emerald-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-60"
               >
                 Sync All Users & 5 Videos to Sheet
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleSyncAllSheets(true)}
+                className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2 text-xs font-semibold text-rose-800 hover:bg-rose-100 disabled:opacity-60"
+              >
+                Reset Sheet Tabs & Re-Capture All
               </button>
             </div>
           </div>

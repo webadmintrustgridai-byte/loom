@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import { SCREENING_ASSIGNMENTS } from "../lib/assignments";
 import {
   validateAcademicYear,
@@ -90,6 +91,7 @@ import {
   sanitizePlainText,
 } from "./security";
 import {
+  buildSheetExportPayload,
   buildSheetVideoPayload,
   buildVideoLinks,
   clearUsersInGoogleSheets,
@@ -1791,16 +1793,50 @@ export async function handlePortalApiRequest(
     return json({ tab, ...result });
   }
 
+  if (pathname === "/api/admin/cms/sheets-export" && method === "GET") {
+    const configuredSecret = process.env["GOOGLE_SHEETS_WEBHOOK_SECRET"]?.trim() ?? "";
+    const providedHeader =
+      request.headers.get("x-webhook-secret")?.trim() ||
+      request.headers
+        .get("authorization")
+        ?.replace(/^Bearer\s+/i, "")
+        .trim() ||
+      "";
+    let secretAuthorized = false;
+    if (configuredSecret && providedHeader) {
+      const a = Buffer.from(configuredSecret);
+      const b = Buffer.from(providedHeader);
+      secretAuthorized = a.length === b.length && crypto.timingSafeEqual(a, b);
+    }
+    if (!secretAuthorized) {
+      requireAdminPortalUser(request, ["super_admin"]);
+    }
+    const payload = buildSheetExportPayload(
+      {
+        users: listRegisteredUsers(),
+        videos: listVideos(),
+        submissions: searchAndFilterSubmissions(),
+        activityLogs: queryAuditLogs({ limit: 500 }),
+      },
+      getAppOrigin(request),
+    );
+    return json({ success: true, ...payload });
+  }
+
   if (pathname === "/api/admin/cms/sheets-sync-all" && method === "POST") {
     const actor = requireAdminPortalUser(request, ["super_admin"]);
     const origin = getAppOrigin(request);
+    const body = await readJsonObject(request).catch(() => ({}) as Record<string, unknown>);
+    const clearFirst = body["clearFirst"] === true || url.searchParams.get("clear") === "1";
     const result = await syncBulkToGoogleSheets(
       {
         users: listRegisteredUsers(),
         videos: listVideos(),
         submissions: searchAndFilterSubmissions(),
+        activityLogs: queryAuditLogs({ limit: 500 }),
       },
       origin,
+      { clearFirst },
     );
     writeAuditLog({
       userId: actor.id,

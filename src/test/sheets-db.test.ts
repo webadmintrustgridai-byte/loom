@@ -433,17 +433,53 @@ describe("Google Sheets Metadata Database & Modular Adapter", () => {
       const bulkResult = await syncBulkToGoogleSheets(
         { users: [rich], videos: [sampleVideo], submissions: [] },
         "https://loom-flame-alpha.vercel.app",
+        { clearFirst: true },
       );
       expect(bulkResult.synced).toBe(true);
       expect(bulkResult.usersCount).toBe(1);
       const bulkBody = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body || "{}")) as {
         entity: string;
         action: string;
+        clearFirst?: boolean;
         users?: Array<Record<string, unknown>>;
       };
       expect(bulkBody.entity).toBe("bulk");
-      expect(bulkBody.action).toBe("bulk_sync");
+      expect(bulkBody.action).toBe("reset_and_sync");
+      expect(bulkBody.clearFirst).toBe(true);
       expect(bulkBody.users?.[0]?.["assessmentTaken"]).toBe("Yes");
+
+      const previousWebhookSecret = process.env["GOOGLE_SHEETS_WEBHOOK_SECRET"];
+      process.env["GOOGLE_SHEETS_WEBHOOK_SECRET"] = "pull-export-secret";
+      try {
+        const deniedRes = await handleApiRequest(
+          new Request("https://loom-flame-alpha.vercel.app/api/admin/cms/sheets-export", {
+            method: "GET",
+            headers: { "x-webhook-secret": "wrong" },
+          }),
+        );
+        expect(deniedRes.status).toBe(401);
+
+        const exportRes = await handleApiRequest(
+          new Request("https://loom-flame-alpha.vercel.app/api/admin/cms/sheets-export", {
+            method: "GET",
+            headers: { "x-webhook-secret": "pull-export-secret" },
+          }),
+        );
+        expect(exportRes.status).toBe(200);
+        const exportJson = (await exportRes.json()) as {
+          success: boolean;
+          users: unknown[];
+          videos: unknown[];
+          submissions: unknown[];
+        };
+        expect(exportJson.success).toBe(true);
+        expect(Array.isArray(exportJson.users)).toBe(true);
+        expect(Array.isArray(exportJson.videos)).toBe(true);
+        expect(Array.isArray(exportJson.submissions)).toBe(true);
+      } finally {
+        if (previousWebhookSecret === undefined) delete process.env["GOOGLE_SHEETS_WEBHOOK_SECRET"];
+        else process.env["GOOGLE_SHEETS_WEBHOOK_SECRET"] = previousWebhookSecret;
+      }
     } finally {
       vi.unstubAllGlobals();
       if (previousUrl === undefined) delete process.env["GOOGLE_SHEETS_WEBHOOK_URL"];

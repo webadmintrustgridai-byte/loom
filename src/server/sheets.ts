@@ -1985,10 +1985,23 @@ export function buildRichSheetUserPayload(
   let resubmissionVideos = 0;
 
   for (const assignment of SCREENING_ASSIGNMENTS) {
-    const matchedSub = submissions.find((s) => s.assignmentId === assignment.id);
+    const matchedSub =
+      submissions.find((s) => s.assignmentId === assignment.id) ??
+      submissions.find(
+        (s) =>
+          !s.assignmentId &&
+          extractTopicNumber(s.assignmentId, s.assignmentTitle || s.title) ===
+            String(assignment.number),
+      );
     const matchedVid =
       (matchedSub ? activeVideos.find((v) => v.id === matchedSub.videoId) : undefined) ??
-      activeVideos.find((v) => v.assignmentId === assignment.id);
+      activeVideos.find((v) => v.assignmentId === assignment.id) ??
+      activeVideos.find(
+        (v) =>
+          !v.assignmentId &&
+          extractTopicNumber(v.assignmentId, v.assignmentTitle || v.title) ===
+            String(assignment.number),
+      );
 
     if (!matchedSub && !matchedVid) {
       slotLinks.push("");
@@ -2048,28 +2061,39 @@ export function buildRichSheetUserPayload(
   };
 }
 
-export async function syncBulkToGoogleSheets(
+export function buildSheetExportPayload(
   input: {
     users: SheetUserPayload[];
     videos: VideoRecord[];
     submissions: SubmissionRecord[];
+    activityLogs?: Array<{
+      id: string;
+      userId: string;
+      userName: string;
+      userEmail: string;
+      action: string;
+      result: string;
+      ipAddress: string;
+      entityType: string;
+      entityId: string;
+      details: string;
+      timestamp: string;
+    }> | undefined;
   },
   appOrigin?: string,
-): Promise<{
-  synced: boolean;
-  usersCount: number;
-  videosCount: number;
-  submissionsCount: number;
-  reviewsCount: number;
-  reason?: string;
-}> {
+) {
   const activeVideos = input.videos.filter((v) => !v.isSample && !v.supersededBy);
   const subByVideoId = new Map<string, SubmissionRecord>();
   for (const sub of input.submissions) subByVideoId.set(sub.videoId, sub);
 
   const richUsers = input.users.map((user) => {
-    const userVideos = activeVideos.filter((v) => v.ownerId === user.id);
-    const userSubs = input.submissions.filter((s) => s.studentId === user.id);
+    const email = (user.email || "").trim().toLowerCase();
+    const userVideos = activeVideos.filter(
+      (v) => v.ownerId === user.id || (email && (v.author.email || "").trim().toLowerCase() === email),
+    );
+    const userSubs = input.submissions.filter(
+      (s) => s.studentId === user.id || (email && (s.studentEmail || "").trim().toLowerCase() === email),
+    );
     return buildRichSheetUserPayload(user, userVideos, userSubs, appOrigin);
   });
 
@@ -2137,6 +2161,49 @@ export async function syncBulkToGoogleSheets(
     }
   }
 
+  const activityRows = (input.activityLogs ?? []).map((log) => ({
+    log_id: log.id,
+    user_id: log.userId,
+    actor_name: log.userName,
+    actor_email: log.userEmail,
+    action: log.action,
+    result: log.result,
+    ip_address: log.ipAddress,
+    entity_type: log.entityType,
+    entity_id: log.entityId,
+    details: log.details,
+    timestamp: log.timestamp,
+  }));
+
+  return {
+    users: richUsers,
+    videos: videoPayloads,
+    submissions: submissionRows,
+    reviews: reviewRows,
+    activityLogs: activityRows,
+    generatedAt: new Date().toISOString(),
+  };
+}
+
+export async function syncBulkToGoogleSheets(
+  input: {
+    users: SheetUserPayload[];
+    videos: VideoRecord[];
+    submissions: SubmissionRecord[];
+    activityLogs?: Parameters<typeof buildSheetExportPayload>[0]["activityLogs"];
+  },
+  appOrigin?: string,
+  options?: { clearFirst?: boolean },
+): Promise<{
+  synced: boolean;
+  usersCount: number;
+  videosCount: number;
+  submissionsCount: number;
+  reviewsCount: number;
+  reason?: string;
+}> {
+  const exported = buildSheetExportPayload(input, appOrigin);
+
   let webhookOutcome: SheetSyncResult = {
     synced: false,
     reason: "Webhook not configured",
@@ -2144,38 +2211,40 @@ export async function syncBulkToGoogleSheets(
   if (process.env["GOOGLE_SHEETS_WEBHOOK_URL"]?.trim()) {
     webhookOutcome = await sendWebhook({
       entity: "bulk",
-      action: "bulk_sync",
-      users: richUsers,
-      videos: videoPayloads,
-      submissions: submissionRows,
-      reviews: reviewRows,
-      generatedAt: new Date().toISOString(),
+      action: options?.clearFirst ? "reset_and_sync" : "bulk_sync",
+      clearFirst: Boolean(options?.clearFirst),
+      users: exported.users,
+      videos: exported.videos,
+      submissions: exported.submissions,
+      reviews: exported.reviews,
+      activityLogs: exported.activityLogs,
+      generatedAt: exported.generatedAt,
     });
   }
 
   if (isSheetsConfigured()) {
-    for (const u of richUsers) {
+    for (const u of exported.users) {
       await syncUserToGoogleSheets("update_profile", u).catch(() => {});
     }
-    for (const vp of videoPayloads) {
+    for (const vp of exported.videos) {
       await syncVideoToGoogleSheets("update", vp).catch(() => {});
     }
     return {
       synced: webhookOutcome.synced || isSheetsConfigured(),
-      usersCount: richUsers.length,
-      videosCount: videoPayloads.length,
-      submissionsCount: submissionRows.length,
-      reviewsCount: reviewRows.length,
+      usersCount: exported.users.length,
+      videosCount: exported.videos.length,
+      submissionsCount: exported.submissions.length,
+      reviewsCount: exported.reviews.length,
       ...(webhookOutcome.reason && !webhookOutcome.synced ? { reason: webhookOutcome.reason } : {}),
     };
   }
 
   return {
     synced: webhookOutcome.synced,
-    usersCount: richUsers.length,
-    videosCount: videoPayloads.length,
-    submissionsCount: submissionRows.length,
-    reviewsCount: reviewRows.length,
+    usersCount: exported.users.length,
+    videosCount: exported.videos.length,
+    submissionsCount: exported.submissions.length,
+    reviewsCount: exported.reviews.length,
     ...(webhookOutcome.reason ? { reason: webhookOutcome.reason } : {}),
   };
 }
