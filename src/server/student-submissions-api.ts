@@ -51,6 +51,7 @@ import {
 import {
   canReplaceVideo,
   createSubmissionRecord,
+  doesSubmissionBelongToUser,
   DuplicateSubmissionError,
   getSubmissionById,
   resubmitSubmissionVideo,
@@ -414,7 +415,7 @@ function buildVideoRecord(
   const thumbnailUrl = sanitizeThumbnail(received.field("thumbnailUrl"));
   return {
     id,
-    ...(user.candidateId ? { candidateId: user.candidateId } : {}),
+    candidateId: user.candidateId || user.id,
     ownerId: user.id,
     ...(user.organizationId ? { organizationId: user.organizationId } : {}),
     author: user,
@@ -435,6 +436,7 @@ function buildVideoRecord(
     isSample: false,
     category: "Student Submission",
     submissionMethod: received.field("submissionMethod") === "recorded" ? "recorded" : "uploaded",
+    videoUrl: `/api/videos/${id}/playback`,
     cmsUrl: `/videos/${id}`,
     cmsSyncStatus: "pending",
     tags: [],
@@ -465,9 +467,11 @@ async function handleSubmit(request: Request): Promise<Response> {
   if (received.field("consent") !== "true") {
     return err("Student consent is required before assessment video storage.", 400);
   }
-  const alreadySubmitted = searchAndFilterSubmissions({ studentId: user.id }).some(
-    (submission) => submission.assignmentId === assignment.id,
-  );
+  const alreadySubmitted = searchAndFilterSubmissions({
+    studentId: user.id,
+    candidateId: user.candidateId,
+    studentEmail: user.email,
+  }).some((submission) => submission.assignmentId === assignment.id);
   if (alreadySubmitted) return err(DUPLICATE_MESSAGE, 409);
 
   const profile = readProfileChanges(received, user.id);
@@ -481,12 +485,14 @@ async function handleSubmit(request: Request): Promise<Response> {
       ? updateRegisteredUser(user.id, profile.changes)
       : findUserById(user.id)) ?? null;
   const applicationNumber = account?.applicationNumber ?? "";
+  const resolvedCandidateId = user.candidateId || account?.candidateId || user.id;
 
   const videoId = createId("vid");
   const video = buildVideoRecord(
     videoId,
     {
       ...user,
+      candidateId: resolvedCandidateId,
       phone: account?.phone || user.phone,
       ...(account?.year ? { year: account.year } : {}),
       ...(account?.semester ? { semester: account.semester } : {}),
@@ -548,6 +554,7 @@ async function handleSubmit(request: Request): Promise<Response> {
   if (received.field("autoTranscribe") !== "false") {
     enqueueTranscriptionJob(videoId, { language: getDefaultTranscriptionLanguage() });
   }
+  await commitChanges();
   announceSubmission(outcome.submission, getAppOrigin(request), {
     isNew: true,
     published: outcome.published,
@@ -638,6 +645,7 @@ async function handleReplace(request: Request, existing: SubmissionRecord): Prom
     received.readAll,
   );
   enqueueTranscriptionJob(videoId, { language: getDefaultTranscriptionLanguage() });
+  await commitChanges();
   announceSubmission(outcome.submission, getAppOrigin(request), {
     isNew: true,
     published: outcome.published,
@@ -671,6 +679,7 @@ async function handleRetry(request: Request, submission: SubmissionRecord): Prom
     { ...user, role: "student", ipAddress: extractClientIp(request) },
     () => readVideoFile(video.storageKey),
   );
+  await commitChanges();
   if (!outcome.published) {
     return err(CMS_FAILED_MESSAGE, 502, {
       submission: sanitizeSubmissionForStudent(outcome.submission),
@@ -684,12 +693,15 @@ function handleList(request: Request, url: URL): Response {
   const user = requireStudentPortalUser(request);
   const submissions = searchAndFilterSubmissions({
     studentId: user.id,
+    candidateId: user.candidateId,
+    studentEmail: user.email,
     search: url.searchParams.get("search") || undefined,
     status: url.searchParams.get("status") || undefined,
   }).map(sanitizeSubmissionForStudent);
   return json({
     submissions,
     assignments: SCREENING_ASSIGNMENTS,
+    uploadLimitBytes: MAX_VIDEO_FILE_SIZE,
     reuploadRequests: submissions.filter((s) => s.reviewStatus === "Reupload Required"),
   });
 }
@@ -716,7 +728,9 @@ export async function handleStudentSubmissionsRequest(
   const user = requireStudentPortalUser(request);
   const submission = getSubmissionById(decodeURIComponent(match[1]));
   // The same answer for "missing" and "someone else's" avoids confirming other students' IDs.
-  if (!submission || submission.studentId !== user.id) return err("Submission not found.", 404);
+  if (!submission || !doesSubmissionBelongToUser(submission, user)) {
+    return err("Submission not found.", 404);
+  }
 
   if (!match[2] && method === "GET") {
     return json({ submission: sanitizeSubmissionForStudent(submission) });

@@ -5,6 +5,7 @@ import {
   ArrowUpRight,
   CheckCircle2,
   Clock,
+  Download,
   ExternalLink,
   FileVideo2,
   Hourglass,
@@ -24,6 +25,7 @@ import { SCREENING_ASSIGNMENTS } from "../lib/assignments";
 import { requestJson } from "../lib/csrf-fetch";
 import { formatDuration, formatElapsed } from "../lib/videos";
 import type { SubmissionRow } from "./admin.reviews.index";
+import { CANDIDATE_CSV_FILENAME } from "../lib/csv";
 
 export const Route = createFileRoute("/admin/dashboard")({
   head: () => ({
@@ -123,6 +125,25 @@ const hasNotStarted = (student: StudentRow) => student.overallStatus === "Pendin
 const studentStatus = (student: StudentRow) =>
   hasNotStarted(student) ? "Not Started" : student.overallStatus;
 
+async function downloadCandidateCsvFile(): Promise<void> {
+  const response = await fetch("/api/admin/candidates/export-csv", {
+    credentials: "include",
+  });
+  if (!response.ok) {
+    throw new Error(`CSV download failed (HTTP ${response.status}).`);
+  }
+  const csvText = await response.text();
+  const blob = new Blob([csvText], { type: "text/csv;charset=utf-8;" });
+  const blobUrl = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = blobUrl;
+  anchor.download = CANDIDATE_CSV_FILENAME;
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  URL.revokeObjectURL(blobUrl);
+}
+
 function AdminDashboardPage() {
   const { isSuperAdmin } = useAdminStore();
   const [data, setData] = useState<DashboardPayload | null>(null);
@@ -133,6 +154,21 @@ function AdminDashboardPage() {
     if (result.ok) setData(result.data);
     setLoadError(result.ok ? null : result.error);
   }, []);
+  const [downloadingCsv, setDownloadingCsv] = useState(false);
+
+  const handleDownloadCandidateCsv = useCallback(async () => {
+    setDownloadingCsv(true);
+    try {
+      await downloadCandidateCsvFile();
+    } catch (downloadErr) {
+      setLoadError(
+        downloadErr instanceof Error ? downloadErr.message : "Could not download candidate CSV.",
+      );
+    } finally {
+      setDownloadingCsv(false);
+    }
+  }, []);
+
   useEffect(() => {
     void load();
   }, [load]);
@@ -211,7 +247,16 @@ function AdminDashboardPage() {
             What has arrived, what is waiting for review, and how far each student is.
           </p>
         </div>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            onClick={() => void handleDownloadCandidateCsv()}
+            disabled={downloadingCsv}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-50"
+          >
+            <Download className="h-3.5 w-3.5" />
+            {downloadingCsv ? "Downloading CSV..." : "Download CSV"}
+          </button>
           <Link
             to="/admin/reviews"
             className="rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700"
@@ -339,6 +384,20 @@ function StudentProgress() {
   const [status, setStatus] = useState("");
   const [registeredOn, setRegisteredOn] = useState("");
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [downloadingCsv, setDownloadingCsv] = useState(false);
+
+  const handleDownloadCandidateCsv = useCallback(async () => {
+    setDownloadingCsv(true);
+    try {
+      await downloadCandidateCsvFile();
+    } catch (downloadErr) {
+      setError(
+        downloadErr instanceof Error ? downloadErr.message : "Could not download candidate CSV.",
+      );
+    } finally {
+      setDownloadingCsv(false);
+    }
+  }, []);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -347,6 +406,7 @@ function StudentProgress() {
     setError(result.ok ? null : result.error);
     setLoading(false);
   }, []);
+
   useEffect(() => {
     void load();
   }, [load]);
@@ -469,11 +529,22 @@ function StudentProgress() {
 
   return (
     <section className="space-y-4">
-      <div>
-        <h2 className="text-lg font-bold text-slate-900">Student progress</h2>
-        <p className="mt-1 text-xs text-slate-600">
-          A video counts as completed once WordPress has confirmed it.
-        </p>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="text-lg font-bold text-slate-900">Student progress</h2>
+          <p className="mt-1 text-xs text-slate-600">
+            A video counts as completed once WordPress has confirmed it.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => void handleDownloadCandidateCsv()}
+          disabled={downloadingCsv}
+          className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white shadow-xs hover:bg-indigo-700 disabled:opacity-50"
+        >
+          <Download className="h-3.5 w-3.5" />
+          {downloadingCsv ? "Downloading CSV..." : "Download CSV"}
+        </button>
       </div>
       {summary && (
         <dl className="grid grid-cols-2 gap-3 lg:grid-cols-5">

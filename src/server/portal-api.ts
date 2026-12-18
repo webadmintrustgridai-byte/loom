@@ -9,7 +9,13 @@ import {
   validatePhone,
   validateSemester,
 } from "../lib/validation";
-import { formatAuditLogsCsv, queryAuditLogs, writeAuditLog } from "./audit-logs";
+import {
+  buildCandidateSubmissionsCsv,
+  CANDIDATE_CSV_FILENAME,
+  fetchCentralStudentContacts,
+  mergeUsersWithCentralContacts,
+} from "./candidate-csv";
+import { writeAuditLog, formatAuditLogsCsv, queryAuditLogs } from "./audit-logs";
 import {
   CentralAuthError,
   beginCentralAdminMfaEnrollment,
@@ -1814,9 +1820,10 @@ export async function handlePortalApiRequest(
     if (!secretAuthorized) {
       requireAdminPortalUser(request, ["super_admin"]);
     }
+    const contacts = await fetchCentralStudentContacts();
     const payload = buildSheetExportPayload(
       {
-        users: listRegisteredUsers(),
+        users: mergeUsersWithCentralContacts(listRegisteredUsers(), contacts),
         videos: listVideos(),
         submissions: searchAndFilterSubmissions(),
         activityLogs: queryAuditLogs({ limit: 500 }),
@@ -1831,9 +1838,10 @@ export async function handlePortalApiRequest(
     const origin = getAppOrigin(request);
     const body = await readJsonObject(request).catch(() => ({}) as Record<string, unknown>);
     const clearFirst = body["clearFirst"] === true || url.searchParams.get("clear") === "1";
+    const contacts = await fetchCentralStudentContacts();
     const result = await syncBulkToGoogleSheets(
       {
-        users: listRegisteredUsers(),
+        users: mergeUsersWithCentralContacts(listRegisteredUsers(), contacts),
         videos: listVideos(),
         submissions: searchAndFilterSubmissions(),
         activityLogs: queryAuditLogs({ limit: 500 }),
@@ -2373,6 +2381,38 @@ export async function handlePortalApiRequest(
       headers: {
         "Content-Type": "text/csv; charset=utf-8",
         "Content-Disposition": `attachment; filename="trustgrid-audit-logs-${new Date().toISOString().slice(0, 10)}.csv"`,
+      },
+    });
+  }
+
+  if (pathname === "/api/admin/candidates/export-csv" && method === "GET") {
+    const actor = requireAdminPortalUser(request, ["super_admin", "reviewer"]);
+    const contacts = await fetchCentralStudentContacts();
+    const csv = buildCandidateSubmissionsCsv({
+      users: listRegisteredUsers(),
+      videos: listVideos(),
+      submissions: searchAndFilterSubmissions(),
+      contacts,
+      appOrigin: getAppOrigin(request),
+    });
+    writeAuditLog({
+      userId: actor.id,
+      userName: actor.name,
+      userEmail: actor.email,
+      userRole: getEffectivePortalRole(actor) === "reviewer" ? "reviewer" : "super_admin",
+      ipAddress,
+      action: "reports.candidate_csv_exported",
+      result: "success",
+      entityType: "CandidateCSV",
+      entityId: CANDIDATE_CSV_FILENAME,
+      details: "Downloaded candidate video submissions CSV report.",
+    });
+    return new Response(csv, {
+      status: 200,
+      headers: {
+        "Content-Type": "text/csv; charset=utf-8",
+        "Content-Disposition": `attachment; filename="${CANDIDATE_CSV_FILENAME}"`,
+        "Cache-Control": "no-store",
       },
     });
   }

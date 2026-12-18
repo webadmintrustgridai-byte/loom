@@ -4,6 +4,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
@@ -67,6 +68,7 @@ export type StudentSubmission = {
   durationSec: number;
   fileSizeBytes: number;
   playbackUrl: string;
+  videoUrl?: string;
   cmsMediaId?: string;
   cmsSyncStatus: "pending" | "synced" | "failed" | "not_configured";
   /** The student may send a new file for this topic. */
@@ -103,17 +105,68 @@ function useStudentStoreValue() {
   const [assignments, setAssignments] = useState<ScreeningAssignment[]>(SCREENING_ASSIGNMENTS);
   const [loadingData, setLoadingData] = useState(false);
   const [dataError, setDataError] = useState<string | null>(null);
+  // Largest video the server can store; recordings are sized to fit it (500 MB until overridden by API).
+  const [uploadLimitBytes, setUploadLimitBytes] = useState(500 * 1024 * 1024);
+  const recentUpsertsRef = useRef(
+    new Map<string, { submission: StudentSubmission; expiresAt: number }>(),
+  );
 
-  const refreshSubmissions = useCallback(async () => {
+  /** Reloads the list from the server; resolves with it, or null when it could not be loaded. */
+  const refreshSubmissions = useCallback(async (): Promise<StudentSubmission[] | null> => {
+    let latest: StudentSubmission[] | null = null;
     const result = await requestJson<{
       submissions: StudentSubmission[];
       assignments: ScreeningAssignment[];
+      uploadLimitBytes?: number;
     }>("/api/student/submissions");
     if (result.ok) {
-      setSubmissions(result.data.submissions);
+      const now = Date.now();
+      const serverList = result.data.submissions;
+      const serverIds = new Set(serverList.map((s) => s.submissionId));
+      const extras: StudentSubmission[] = [];
+      for (const [id, entry] of recentUpsertsRef.current) {
+        if (serverIds.has(id) || entry.expiresAt <= now) {
+          recentUpsertsRef.current.delete(id);
+        } else {
+          extras.push(entry.submission);
+        }
+      }
+      const merged = [
+        ...extras,
+        ...serverList.filter(
+          (item) =>
+            !extras.some(
+              (extra) =>
+                extra.submissionId === item.submissionId ||
+                (extra.assignmentId && extra.assignmentId === item.assignmentId),
+            ),
+        ),
+      ];
+      setSubmissions(merged);
+      latest = merged;
       if (result.data.assignments.length > 0) setAssignments(result.data.assignments);
+      if (typeof result.data.uploadLimitBytes === "number" && result.data.uploadLimitBytes > 0) {
+        setUploadLimitBytes(result.data.uploadLimitBytes);
+      }
     }
     setDataError(result.ok ? null : result.error);
+    return latest;
+  }, []);
+
+  /** Shows a submission the server just saved at once, before the next list refresh. */
+  const upsertSubmission = useCallback((saved: StudentSubmission) => {
+    recentUpsertsRef.current.set(saved.submissionId, {
+      submission: saved,
+      expiresAt: Date.now() + 20_000,
+    });
+    setSubmissions((current) => [
+      saved,
+      ...current.filter(
+        (s) =>
+          s.submissionId !== saved.submissionId &&
+          !(saved.assignmentId && s.assignmentId === saved.assignmentId),
+      ),
+    ]);
   }, []);
 
   const { notifications, unreadCount, markRead, markAllRead } = useNotifications(
@@ -123,6 +176,7 @@ function useStudentStoreValue() {
   );
 
   useEffect(() => {
+    recentUpsertsRef.current.clear();
     setSubmissions([]);
     setDataError(null);
     if (!userId) return;
@@ -200,6 +254,8 @@ function useStudentStoreValue() {
       logout: signOut,
       updateProfile,
       refreshSubmissions,
+      upsertSubmission,
+      uploadLimitBytes,
       markNotificationRead: markRead,
       markAllNotificationsRead: markAllRead,
     }),
@@ -222,6 +278,8 @@ function useStudentStoreValue() {
       signOut,
       updateProfile,
       refreshSubmissions,
+      upsertSubmission,
+      uploadLimitBytes,
       markRead,
       markAllRead,
     ],

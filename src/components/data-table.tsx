@@ -69,20 +69,9 @@ function compareValues(
   return String(a).localeCompare(String(b), undefined, { numeric: true, sensitivity: "base" });
 }
 
-export function toCsv(table: (string | number | null | undefined)[][]): string {
-  return table
-    .map((row) =>
-      row
-        .map((value) => {
-          const text = String(value ?? "");
-          // A leading quote stops spreadsheets from running user-supplied text as a formula.
-          const safe = typeof value === "string" && /^[=+\-@\t\r]/.test(text) ? `'${text}` : text;
-          return `"${safe.replace(/"/g, '""')}"`;
-        })
-        .join(","),
-    )
-    .join("\r\n");
-}
+import { toCsv } from "../lib/csv";
+
+export { toCsv };
 
 function readHiddenColumns<Row>(storageKey: string, columns: Column<Row>[]): string[] {
   const defaults = columns.filter((column) => column.hiddenByDefault).map((column) => column.id);

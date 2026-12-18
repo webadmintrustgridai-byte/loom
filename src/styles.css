@@ -159,3 +159,22 @@
     scroll-behavior: auto !important;
   }
 }
+
+dialog.tg-confirm-dialog {
+  margin: auto;
+  border: 1px solid rgb(226 232 240);
+  border-radius: 1rem;
+  background-color: #ffffff;
+  color: rgb(15 23 42);
+  padding: 0;
+  max-width: min(28rem, calc(100vw - 2rem));
+  width: 100%;
+  box-shadow: 0 25px 50px -12px rgb(15 23 42 / 0.25);
+  overscroll-behavior: contain;
+}
+
+dialog.tg-confirm-dialog::backdrop {
+  background-color: rgb(15 23 42 / 0.45);
+  backdrop-filter: blur(4px);
+  overscroll-behavior: contain;
+}

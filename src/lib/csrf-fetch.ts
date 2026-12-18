@@ -141,6 +141,13 @@ async function sendJson<T>(url: string, options: RequestOptions): Promise<ApiRes
   }
 }
 
+const UPLOAD_TIMEOUT_MS = 240_000;
+const MAX_UPLOAD_ATTEMPTS = 3;
+
+function isTransientUploadStatus(status: number): boolean {
+  return status === 0 || status === 408 || status === 429 || status >= 500;
+}
+
 /** Sends a file with upload progress, which fetch() cannot report. */
 function sendWithProgress(
   method: "POST" | "PUT",
@@ -152,12 +159,15 @@ function sendWithProgress(
   return new Promise((resolve, reject) => {
     const request = new XMLHttpRequest();
     request.open(method, url);
+    request.timeout = UPLOAD_TIMEOUT_MS;
     for (const [name, value] of Object.entries(headers)) request.setRequestHeader(name, value);
     request.upload.onprogress = (event) => {
       if (event.lengthComputable) onProgress(Math.round((event.loaded / event.total) * 100));
     };
     request.onload = () => resolve({ status: request.status, text: request.responseText });
     request.onerror = () => reject(new TypeError(NETWORK_ERROR));
+    request.ontimeout = () =>
+      reject(new TypeError("The upload timed out. Please check your connection and try again."));
     request.onabort = () => reject(new DOMException("Upload cancelled.", "AbortError"));
     request.send(body);
   });
@@ -192,42 +202,67 @@ async function sendVideo<T>(
   fields: Record<string, string>,
   onProgress: (percentage: number) => void,
 ): Promise<ApiResult<T>> {
-  const plan = await requestJson<UploadPlan>("/api/student/uploads", {
-    method: "POST",
-    body: { fileName: file.name, mimeType: file.type, sizeBytes: file.size },
-  });
-  if (!plan.ok) return { ...plan, data: {} };
-
-  try {
-    if (plan.data.mode === "direct") {
-      const { upload, uploadTicket } = plan.data;
-      const stored = await sendWithProgress("PUT", upload.url, file, upload.headers, onProgress);
-      if (stored.status < 200 || stored.status >= 300) {
-        return {
-          ok: false,
-          status: stored.status,
-          error: "The video could not be uploaded. Please try again.",
-          fieldErrors: {},
-          data: {},
-        };
+  for (let attempt = 1; attempt <= MAX_UPLOAD_ATTEMPTS; attempt++) {
+    const plan = await requestJson<UploadPlan>("/api/student/uploads", {
+      method: "POST",
+      body: { fileName: file.name, mimeType: file.type, sizeBytes: file.size },
+    });
+    if (!plan.ok) {
+      if (attempt < MAX_UPLOAD_ATTEMPTS && isTransientUploadStatus(plan.status)) {
+        await new Promise((r) => setTimeout(r, 900 * attempt));
+        continue;
       }
-      return requestJson<T>(endpoint, { method: "POST", body: { ...fields, uploadTicket } });
+      return { ...plan, data: {} };
     }
 
-    const form = new FormData();
-    form.append("file", file);
-    for (const [name, value] of Object.entries(fields)) form.append(name, value);
-    const csrf = await ensureCsrfToken();
-    const sent = await sendWithProgress(
-      "POST",
-      endpoint,
-      form,
-      csrf ? { "x-csrf-token": csrf } : {},
-      onProgress,
-    );
-    reportIfSessionExpired(sent.status);
-    return readResult<T>(sent.status, sent.text);
-  } catch {
-    return { ok: false, status: 0, error: NETWORK_ERROR, fieldErrors: {}, data: {} };
+    try {
+      if (plan.data.mode === "direct") {
+        const { upload, uploadTicket } = plan.data;
+        const stored = await sendWithProgress("PUT", upload.url, file, upload.headers, onProgress);
+        if (stored.status < 200 || stored.status >= 300) {
+          if (attempt < MAX_UPLOAD_ATTEMPTS && isTransientUploadStatus(stored.status)) {
+            onProgress(0);
+            await new Promise((r) => setTimeout(r, 1000 * attempt));
+            continue;
+          }
+          return {
+            ok: false,
+            status: stored.status,
+            error: "The video could not be uploaded. Please try again.",
+            fieldErrors: {},
+            data: {},
+          };
+        }
+        return requestJson<T>(endpoint, { method: "POST", body: { ...fields, uploadTicket } });
+      }
+
+      const form = new FormData();
+      form.append("file", file);
+      for (const [name, value] of Object.entries(fields)) form.append(name, value);
+      const csrf = await ensureCsrfToken();
+      const sent = await sendWithProgress(
+        "POST",
+        endpoint,
+        form,
+        csrf ? { "x-csrf-token": csrf } : {},
+        onProgress,
+      );
+      reportIfSessionExpired(sent.status);
+      if (sent.status >= 500 && attempt < MAX_UPLOAD_ATTEMPTS) {
+        onProgress(0);
+        await new Promise((r) => setTimeout(r, 1000 * attempt));
+        continue;
+      }
+      return readResult<T>(sent.status, sent.text);
+    } catch {
+      if (attempt < MAX_UPLOAD_ATTEMPTS) {
+        onProgress(0);
+        await new Promise((r) => setTimeout(r, 1000 * attempt));
+        continue;
+      }
+      return { ok: false, status: 0, error: NETWORK_ERROR, fieldErrors: {}, data: {} };
+    }
   }
+
+  return { ok: false, status: 0, error: NETWORK_ERROR, fieldErrors: {}, data: {} };
 }

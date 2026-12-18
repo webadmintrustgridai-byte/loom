@@ -47,12 +47,20 @@ function topicStatus(video: VideoRecord): TopicStatus {
 /** One small row per student, because a whole year of students has to fit in one response. */
 export function summarizeStudentProgress() {
   const byOwner = new Map<string, VideoRecord[]>();
+  const byCandidate = new Map<string, VideoRecord[]>();
+  const byEmail = new Map<string, VideoRecord[]>();
+  const push = (map: Map<string, VideoRecord[]>, key: string | undefined, video: VideoRecord) => {
+    const clean = (key || "").trim();
+    if (!clean) return;
+    const list = map.get(clean);
+    if (list) list.push(video);
+    else map.set(clean, [video]);
+  };
   for (const video of listVideos()) {
     if (video.supersededBy || video.isSample) continue;
-    const owner = video.ownerId || video.author?.id;
-    const owned = byOwner.get(owner);
-    if (owned) owned.push(video);
-    else byOwner.set(owner, [video]);
+    push(byOwner, video.ownerId || video.author?.id, video);
+    push(byCandidate, video.candidateId || video.author?.candidateId, video);
+    push(byEmail, (video.author?.email || "").toLowerCase(), video);
   }
 
   const students = listRegisteredUsers()
@@ -63,7 +71,19 @@ export function summarizeStudentProgress() {
         user.userCategory !== "reviewer",
     )
     .map<StudentProgress>((student) => {
-      const videos = byOwner.get(student.id) ?? [];
+      const seenVideoIds = new Set<string>();
+      const videos: VideoRecord[] = [];
+      for (const list of [
+        byOwner.get(student.id) ?? [],
+        student.candidateId ? (byCandidate.get(student.candidateId) ?? []) : [],
+        byEmail.get(student.email.trim().toLowerCase()) ?? [],
+      ]) {
+        for (const vid of list) {
+          if (seenVideoIds.has(vid.id)) continue;
+          seenVideoIds.add(vid.id);
+          videos.push(vid);
+        }
+      }
       const assignments: StudentProgress["assignments"] = {};
       let completedCount = 0;
       for (const { id, title } of SCREENING_ASSIGNMENTS) {

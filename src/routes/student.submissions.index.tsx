@@ -41,9 +41,21 @@ function badgeStyle(status: StudentSubmissionStatus) {
 }
 
 function StudentSubmissionsPage() {
-  const { submissions, loadingData, dataError, refreshSubmissions } = useStudentStore();
+  const { assignments, submissions, loadingData, dataError, refreshSubmissions } = useStudentStore();
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState<"All" | StudentSubmissionStatus>("All");
+  const [refreshing, setRefreshing] = useState(false);
+
+  const assignmentNumberById = useMemo(
+    () => new Map<string, number>(assignments.map((a) => [a.id as string, a.number])),
+    [assignments],
+  );
+
+  const handleRefresh = async () => {
+    setRefreshing(true);
+    await refreshSubmissions();
+    setRefreshing(false);
+  };
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -71,7 +83,16 @@ function StudentSubmissionsPage() {
             videos.
           </p>
         </div>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            disabled={refreshing || loadingData}
+            onClick={() => void handleRefresh()}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-60"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`} />
+            Refresh
+          </button>
           <Link
             to="/student/dashboard"
             className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-indigo-700"
@@ -138,51 +159,75 @@ function StudentSubmissionsPage() {
         </div>
       ) : (
         <div className="space-y-3">
-          {filtered.map((item) => (
-            <div
-              key={item.submissionId}
-              className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs space-y-3"
-            >
-              <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-                <div>
+          {filtered.map((item) => {
+            const topicNumber = item.assignmentId
+              ? assignmentNumberById.get(item.assignmentId)
+              : undefined;
+            return (
+              <div
+                key={item.submissionId}
+                className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs space-y-3"
+              >
+                <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {topicNumber && (
+                        <span className="rounded-md bg-indigo-50 px-2 py-0.5 font-mono text-[11px] font-bold text-indigo-700">
+                          Video {topicNumber}/5
+                        </span>
+                      )}
+                      <Link
+                        to="/student/submissions/$submissionId"
+                        params={{ submissionId: item.submissionId }}
+                        className="text-base font-bold text-slate-900 hover:text-indigo-600"
+                      >
+                        {item.title}
+                      </Link>
+                      <span
+                        className={`rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${badgeStyle(
+                          item.reviewStatus,
+                        )}`}
+                      >
+                        {statusLabel(item.reviewStatus)}
+                      </span>
+                      {item.resubmissionCount > 0 && (
+                        <span className="rounded-full bg-indigo-50 px-2.5 py-0.5 text-[11px] font-semibold text-indigo-700">
+                          Resubmissions: {item.resubmissionCount}
+                        </span>
+                      )}
+                    </div>
+                    <p className="mt-1 text-xs text-slate-600">
+                      ID: <code>{item.submissionId}</code> · Submitted{" "}
+                      {new Date(item.uploadTimestamp).toLocaleString()} ·{" "}
+                      {item.submissionMethod === "recorded" ? "Recorded" : "Uploaded"} ·{" "}
+                      {formatDuration(item.durationSec)} ·{" "}
+                      {(item.fileSizeBytes / (1024 * 1024)).toFixed(2)} MB
+                    </p>
+                  </div>
+
                   <div className="flex flex-wrap items-center gap-2">
                     <Link
                       to="/student/submissions/$submissionId"
                       params={{ submissionId: item.submissionId }}
-                      className="text-base font-bold text-slate-900 hover:text-indigo-600"
+                      className="rounded-xl bg-slate-900 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-slate-800"
                     >
-                      {item.title}
+                      View submission
                     </Link>
-                    <span
-                      className={`rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${badgeStyle(
-                        item.reviewStatus,
-                      )}`}
-                    >
-                      {statusLabel(item.reviewStatus)}
-                    </span>
-                    {item.resubmissionCount > 0 && (
-                      <span className="rounded-full bg-indigo-50 px-2.5 py-0.5 text-[11px] font-semibold text-indigo-700">
-                        Resubmissions: {item.resubmissionCount}
-                      </span>
-                    )}
                   </div>
-                  <p className="mt-1 text-xs text-slate-600">
-                    ID: <code>{item.submissionId}</code> · Application number:{" "}
-                    {item.applicationNumber} · {formatDuration(item.durationSec)} ·{" "}
-                    {(item.fileSizeBytes / (1024 * 1024)).toFixed(2)} MB
-                  </p>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-2">
-                  <Link
-                    to="/student/submissions/$submissionId"
-                    params={{ submissionId: item.submissionId }}
-                    className="rounded-xl bg-slate-900 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-slate-800"
-                  >
-                    View submission
-                  </Link>
-                </div>
-              </div>
+                {item.playbackUrl && (
+                  <div className="overflow-hidden rounded-xl border border-slate-200 bg-slate-100">
+                    <video
+                      src={item.playbackUrl}
+                      controls
+                      playsInline
+                      preload="metadata"
+                      aria-label={item.title}
+                      className="aspect-video max-h-64 w-full object-contain bg-slate-900/5"
+                    />
+                  </div>
+                )}
 
               {(item.comments || item.rejectionReason) && (
                 <div className="rounded-xl border border-slate-100 bg-slate-50 px-4 py-2.5 text-xs text-slate-700">
@@ -230,7 +275,8 @@ function StudentSubmissionsPage() {
                 </div>
               )}
             </div>
-          ))}
+            );
+          })}
         </div>
       )}
     </div>

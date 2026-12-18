@@ -419,7 +419,7 @@ function doGet() {
   return reply_({
     synced: true,
     service: "trustgrid-deepmind",
-    version: 12,
+    version: 13,
     tabs: Object.keys(TABS),
   });
 }
@@ -469,12 +469,12 @@ function doPost(e) {
     if (action === "bootstrap") {
       Object.keys(TABS).forEach((name) => getTab_(ss, name));
       refreshAnalytics_(ss);
-      return reply_({ synced: true, version: 12, tabs: Object.keys(TABS) });
+      return reply_({ synced: true, version: 13, tabs: Object.keys(TABS) });
     }
     if (action === "clear_all_tabs") {
       clearAllTabsAndReset_(ss);
       refreshAnalytics_(ss);
-      return reply_({ synced: true, version: 12, cleared: true, tabs: Object.keys(TABS) });
+      return reply_({ synced: true, version: 13, cleared: true, tabs: Object.keys(TABS) });
     }
     if (action === "list") {
       const tab = ss.getSheetByName(entity);
@@ -482,7 +482,7 @@ function doPost(e) {
       return reply_({ synced: true, tab: entity, records: records });
     }
 
-    let answer = { synced: true, version: 12 };
+    let answer = { synced: true, version: 13 };
     if (action === "clear_non_admin_users") {
       answer = Object.assign(answer, clearNonAdminUsers_(ss));
     } else if (
@@ -717,7 +717,8 @@ function mapAppVideoToRecord_(video) {
     submission_method: video.submissionMethod || video.submission_method || "",
     duration: video.durationSec !== undefined ? video.durationSec : video.duration,
     video_link: video.videoLink || video.video_link || "",
-    portal_video_url: video.portalVideoUrl || video.portal_video_url || "",
+    portal_video_url:
+      video.portalVideoUrl || video.portal_video_url || video.videoUrl || video.playbackUrl || "",
     cms_url: video.cmsUrl || video.cms_url || "",
     cms_media_url: video.cmsMediaUrl || video.cms_media_url || "",
     cms_sync_status: video.cmsSyncStatus || video.cms_sync_status || "",
@@ -747,7 +748,8 @@ function videoFromApp_(video) {
     video_link: video.videoLink || video.video_link,
     cms_media_url: video.cmsMediaUrl || video.cms_media_url,
     cms_post_url: video.cmsUrl || video.cms_url,
-    portal_video_url: video.portalVideoUrl || video.portal_video_url,
+    portal_video_url:
+      video.portalVideoUrl || video.portal_video_url || video.videoUrl || video.playbackUrl,
     admin_review_url: video.adminReviewUrl || video.admin_review_url,
     submission_method: video.submissionMethod || video.submission_method,
     duration_seconds: video.durationSec !== undefined ? video.durationSec : video.duration_seconds,

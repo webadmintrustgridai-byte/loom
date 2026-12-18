@@ -22,6 +22,19 @@ function getSubmissionsDbPath(): string {
   return process.env["SUBMISSIONS_DATABASE_FILE"] || getDefaultDataFilePath("submissions-db.json");
 }
 
+export function doesSubmissionBelongToUser(
+  submission: Pick<SubmissionRecord, "studentId" | "candidateId" | "studentEmail">,
+  user: { id: string; candidateId?: string | undefined; email?: string | undefined },
+): boolean {
+  if (submission.studentId === user.id) return true;
+  if (user.candidateId && (submission.candidateId === user.candidateId || submission.studentId === user.candidateId)) {
+    return true;
+  }
+  const userEmail = (user.email || "").trim().toLowerCase();
+  const subEmail = (submission.studentEmail || "").trim().toLowerCase();
+  return Boolean(userEmail && subEmail && userEmail === subEmail);
+}
+
 export class DuplicateSubmissionError extends Error {
   constructor() {
     super("A submission already exists for this assessment.");
@@ -213,6 +226,10 @@ export function createSubmissionRecord(input: {
     storagePath: input.video.storageKey,
     uploadTimestamp: input.video.createdAt || now,
     updatedAt: now,
+    videoUrl:
+      input.video.videoUrl ||
+      input.video.cmsMediaUrl ||
+      `/api/videos/${input.video.id}/playback`,
     cmsUrl: input.video.cmsUrl || `/videos/${input.video.id}`,
     ...(input.video.cmsEntryId ? { cmsEntryId: input.video.cmsEntryId } : {}),
     ...(input.video.cmsMediaId ? { cmsMediaId: input.video.cmsMediaId } : {}),
@@ -283,6 +300,9 @@ export function updateSubmissionCmsStatus(
   const updated: SubmissionRecord = {
     ...existing,
     cmsSyncStatus: cms.cmsSyncStatus,
+    ...(cms.cmsMediaUrl || existing.videoUrl
+      ? { videoUrl: cms.cmsMediaUrl || existing.videoUrl }
+      : {}),
     ...(cms.cmsUrl ? { cmsUrl: cms.cmsUrl } : {}),
     ...(cms.cmsEntryId ? { cmsEntryId: cms.cmsEntryId } : {}),
     ...(cms.cmsMediaId ? { cmsMediaId: cms.cmsMediaId } : {}),
@@ -300,6 +320,7 @@ export function updateSubmissionCmsStatus(
   saveSubmissionsDb();
 
   updateVideo(existing.videoId, {
+    ...(cms.cmsMediaUrl ? { videoUrl: cms.cmsMediaUrl } : {}),
     ...(cms.cmsUrl ? { cmsUrl: cms.cmsUrl } : {}),
     ...(cms.cmsEntryId ? { cmsEntryId: cms.cmsEntryId } : {}),
     ...(cms.cmsMediaId ? { cmsMediaId: cms.cmsMediaId } : {}),
@@ -613,6 +634,8 @@ export type SubmissionFilterParams = {
   status?: string | undefined;
   reviewerId?: string | undefined;
   studentId?: string | undefined;
+  candidateId?: string | undefined;
+  studentEmail?: string | undefined;
   dateFrom?: string | undefined;
   dateTo?: string | undefined;
   submissionDate?: string | undefined;
@@ -627,8 +650,14 @@ export function searchAndFilterSubmissions(
   ensureVideosHydrated();
   let rows = [...cachedSubmissions];
 
-  if (params.studentId) {
-    rows = rows.filter((s) => s.studentId === params.studentId);
+  if (params.studentId || params.candidateId || params.studentEmail) {
+    rows = rows.filter((s) =>
+      doesSubmissionBelongToUser(s, {
+        id: params.studentId ?? "",
+        candidateId: params.candidateId,
+        email: params.studentEmail,
+      }),
+    );
   }
 
   if (params.search) {
@@ -689,6 +718,18 @@ export function searchAndFilterSubmissions(
 
   return rows
     .sort((a, b) => new Date(b.uploadTimestamp).getTime() - new Date(a.uploadTimestamp).getTime())
+    .filter((row, index, list) => {
+      if (!row.assignmentId) return true;
+      const email = (row.studentEmail || "").trim().toLowerCase();
+      return (
+        list.findIndex(
+          (candidate) =>
+            candidate.assignmentId === row.assignmentId &&
+            (candidate.studentId === row.studentId ||
+              (email && (candidate.studentEmail || "").trim().toLowerCase() === email)),
+        ) === index
+      );
+    })
     .map((s) => {
       const token = generateSignedPlaybackToken(s.videoId);
       return {
@@ -708,6 +749,7 @@ export function sanitizeSubmissionForStudent(
   const {
     internalNotes: _notes,
     storagePath: _path,
+    videoUrl: _internalVideoUrl,
     cmsUrl: _cmsUrl,
     cmsEntryId: _cmsEntryId,
     cmsMediaUrl: _cmsMediaUrl,
@@ -716,15 +758,17 @@ export function sanitizeSubmissionForStudent(
     ...rest
   } = submission;
   const linkedVideo = getVideoById(submission.videoId);
+  const playbackUrl =
+    submission.playbackUrl ||
+    `/api/videos/${submission.videoId}/playback?token=${generateSignedPlaybackToken(submission.videoId)}`;
   return {
     ...rest,
     canReplaceVideo: canReplaceVideo(submission),
     reviewHistory: submission.reviewHistory
       .filter((h) => h.action !== "note")
       .map(({ internalNote: _hidden, reviewerId: _id, ...entry }) => entry),
-    playbackUrl:
-      submission.playbackUrl ||
-      `/api/videos/${submission.videoId}/playback?token=${generateSignedPlaybackToken(submission.videoId)}`,
+    playbackUrl,
+    videoUrl: playbackUrl,
     transcriptionStatus: linkedVideo?.transcriptionStatus || "Not Started",
     transcript: linkedVideo?.transcript || [],
     speechAnalytics: linkedVideo?.speechAnalytics,

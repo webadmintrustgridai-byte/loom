@@ -847,21 +847,42 @@ export async function syncWordPressSubmission(
         /[^a-zA-Z0-9._-]/g,
         "_",
       );
-      const mediaUpload = await wordpressRequest(
-        config,
-        config.mediaApiUrl,
-        {
-          method: "POST",
-          headers: {
-            "Content-Disposition": `attachment; filename="${safeFilename}"`,
-            "Content-Type": video.mimeType || "video/webm",
-          },
-          body: new Uint8Array(options.fileBuffer),
-        },
-        // One minute plus time for a slow 4 Mbit/s connection to carry the file.
-        60_000 + options.fileBuffer.length / 500,
-        sessionRef,
-      );
+      const uploadTimeoutMs = 60_000 + options.fileBuffer.length / 500;
+      let mediaUpload: { response?: Response; errorReason?: string } | null = null;
+      for (let attempt = 1; attempt <= 2; attempt++) {
+        try {
+          mediaUpload = await wordpressRequest(
+            config,
+            config.mediaApiUrl,
+            {
+              method: "POST",
+              headers: {
+                "Content-Disposition": `attachment; filename="${safeFilename}"`,
+                "Content-Type": video.mimeType || "video/webm",
+              },
+              body: new Uint8Array(options.fileBuffer),
+            },
+            uploadTimeoutMs,
+            sessionRef,
+          );
+          if (
+            mediaUpload.response &&
+            mediaUpload.response.status < 500
+          ) {
+            break;
+          }
+        } catch (uploadErr) {
+          if (attempt === 2) {
+            throw uploadErr;
+          }
+        }
+        if (attempt < 2) {
+          await new Promise((r) => setTimeout(r, 800));
+        }
+      }
+      if (!mediaUpload) {
+        return { synced: false, reason: "WordPress Media upload did not complete." };
+      }
       if (mediaUpload.errorReason) {
         return { synced: false, reason: mediaUpload.errorReason };
       }

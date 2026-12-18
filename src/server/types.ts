@@ -103,6 +103,7 @@ export type VideoRecord = {
   studentPhone?: string | undefined;
   year?: string | undefined;
   semester?: string | undefined;
+  videoUrl?: string | undefined;
   cmsUrl?: string | undefined;
   cmsEntryId?: string | undefined;
   cmsMediaId?: string | undefined;
@@ -192,6 +193,7 @@ export type SubmissionRecord = {
   storagePath: string;
   uploadTimestamp: string;
   updatedAt: string;
+  videoUrl?: string | undefined;
   cmsUrl: string;
   cmsEntryId?: string | undefined;
   cmsMediaId?: string | undefined;

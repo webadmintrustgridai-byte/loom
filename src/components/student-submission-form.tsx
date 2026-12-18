@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { AlertCircle, CheckCircle2, Clock, FileVideo2, Loader2, Send } from "lucide-react";
 import { toast } from "sonner";
@@ -26,6 +26,8 @@ type Props = {
   lockTopicSelection?: boolean | undefined;
   onAssignmentChange?: ((assignmentId: string) => void) | undefined;
   onSuccess?: ((submissionId: string) => void) | undefined;
+  /** Told when an upload starts and ends, so the page can lock its controls meanwhile. */
+  onUploadingChange?: ((uploading: boolean) => void) | undefined;
 };
 
 type SubmitResult = {
@@ -40,8 +42,12 @@ export function StudentSubmissionForm({
   lockTopicSelection = false,
   onAssignmentChange,
   onSuccess,
+  onUploadingChange,
 }: Props) {
-  const { user, assignments, submissions, refreshSubmissions } = useStudentStore();
+  const { user, assignments, submissions, refreshSubmissions, upsertSubmission, uploadLimitBytes } =
+    useStudentStore();
+  // State updates arrive a render late; this blocks a second click in the meantime.
+  const submittingRef = useRef(false);
   const navigate = useNavigate();
   const existingSubmission = resubmitSubmissionId
     ? submissions.find((submission) => submission.submissionId === resubmitSubmissionId)
@@ -79,6 +85,10 @@ export function StudentSubmissionForm({
     existingSubmission ?? (submittedForTopic?.canReplaceVideo ? submittedForTopic : undefined);
 
   useEffect(() => {
+    onUploadingChange?.(uploading);
+  }, [uploading, onUploadingChange]);
+
+  useEffect(() => {
     if (!uploading) return;
     const warn = (event: BeforeUnloadEvent) => event.preventDefault();
     window.addEventListener("beforeunload", warn);
@@ -87,7 +97,7 @@ export function StudentSubmissionForm({
 
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
-    if (uploading) return;
+    if (uploading || submittingRef.current || result) return;
     setFormError(null);
     const errors: Record<string, string> = {};
 
@@ -96,8 +106,9 @@ export function StudentSubmissionForm({
     } else {
       if (asset.sizeBytes < MIN_VIDEO_FILE_SIZE_BYTES) {
         errors["video"] = "This file is too small to be a video.";
-      } else if (asset.sizeBytes > MAX_VIDEO_FILE_SIZE_BYTES) {
-        errors["video"] = "The video exceeds the 500 MB size limit.";
+      } else if (asset.sizeBytes > Math.min(MAX_VIDEO_FILE_SIZE_BYTES, uploadLimitBytes)) {
+        errors["video"] =
+          `This video is ${(asset.sizeBytes / 1048576).toFixed(1)} MB; the largest that can be stored is ${Math.floor(Math.min(MAX_VIDEO_FILE_SIZE_BYTES, uploadLimitBytes) / 1048576)} MB.`;
       }
       if (
         selectedAssignment &&
@@ -127,6 +138,7 @@ export function StudentSubmissionForm({
     }
 
     setFieldErrors({});
+    submittingRef.current = true;
     setUploading(true);
     setUploadProgress(0);
 
@@ -134,7 +146,7 @@ export function StudentSubmissionForm({
       asset!.file instanceof File
         ? asset!.file
         : new File([asset!.file], asset!.fileName, { type: asset!.mimeType || "video/webm" });
-    const result = await submitVideo<{ submission: StudentSubmission; cmsSynced: boolean }>(
+    const uploadOutcome = await submitVideo<{ submission: StudentSubmission; cmsSynced: boolean }>(
       replacing
         ? `/api/student/submissions/${encodeURIComponent(replacing.submissionId)}/reupload`
         : "/api/student/submissions",
@@ -148,19 +160,34 @@ export function StudentSubmissionForm({
       },
       setUploadProgress,
     );
-    setUploading(false);
 
-    if (!result.ok) {
-      setFieldErrors(result.fieldErrors);
-      setFormError(result.error);
-      // Another tab may have submitted this topic already; show the current state.
-      if (result.status === 409) void refreshSubmissions();
+    if (!uploadOutcome.ok) {
+      // A repeated request or interrupted response after a save may already exist in the DB;
+      // verify against the server before telling the student it failed.
+      const shouldVerifyServerState =
+        !replacing &&
+        (uploadOutcome.status === 409 || uploadOutcome.status === 0 || uploadOutcome.status >= 500);
+      const latest = shouldVerifyServerState ? await refreshSubmissions() : null;
+      const saved = latest?.find((s) => s.assignmentId === selectedAssignment!.id);
+      submittingRef.current = false;
+      setUploading(false);
+      if (saved) {
+        upsertSubmission(saved);
+        setResult({ submissionId: saved.submissionId, cmsSynced: isDelivered(saved) });
+        onSuccess?.(saved.submissionId);
+        return;
+      }
+      setFieldErrors(uploadOutcome.fieldErrors);
+      setFormError(uploadOutcome.error);
       return;
     }
-    const { submission, cmsSynced } = result.data;
+    const { submission, cmsSynced } = uploadOutcome.data;
+    submittingRef.current = false;
+    setUploading(false);
+    upsertSubmission(submission);
     setResult({ submissionId: submission.submissionId, cmsSynced });
-    void refreshSubmissions();
     onSuccess?.(submission.submissionId);
+    void refreshSubmissions();
     if (cmsSynced) toast.success("Video submitted.");
   };
 
