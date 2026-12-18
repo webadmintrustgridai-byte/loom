@@ -4,7 +4,7 @@ import { AdminSignIn } from "../components/admin-sign-in";
 export const Route = createFileRoute("/admin/login")({
   head: () => ({
     meta: [
-      { title: "Staff Sign In — TRUSTGRID" },
+      { title: "Admin Sign In — DeepMind – Video Assessment | TRUSTGRID.AI" },
       { name: "description", content: "For reviewers and administrators only." },
     ],
   }),

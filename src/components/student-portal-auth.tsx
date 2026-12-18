@@ -80,7 +80,12 @@ export function StudentPortalAuth(_props: Props = {}) {
       <div className="w-full max-w-md rounded-3xl border border-slate-200 bg-white p-6 shadow-sm sm:p-8">
         <div className="flex items-center justify-between gap-3">
           <Logo asLink={false} />
-          <p className="text-xs font-semibold text-indigo-700">Student Portal</p>
+          <div className="text-right">
+            <span className="block text-xs font-extrabold tracking-tight text-slate-900">
+              TRUSTGRID.AI
+            </span>
+            <p className="text-[11px] font-semibold text-indigo-700">DeepMind – Video Assessment</p>
+          </div>
         </div>
 
         <h1 className="mt-6 text-2xl font-bold tracking-tight text-slate-900">Sign in</h1>

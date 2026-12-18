@@ -79,16 +79,16 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
     meta: [
       { charSet: "utf-8" },
       { name: "viewport", content: "width=device-width, initial-scale=1" },
-      { title: "TRUSTGRID — Student Video Assessment" },
+      { title: "TRUSTGRID.AI | DeepMind – Video Assessment" },
       {
         name: "description",
         content:
-          "Record or upload your TRUSTGRID video assessments and follow their review in one place.",
+          "DeepMind – Video Assessment: Record or upload your TRUSTGRID.AI video assessments and follow their review in one place.",
       },
-      { property: "og:title", content: "TRUSTGRID — Student Video Assessment" },
+      { property: "og:title", content: "TRUSTGRID.AI | DeepMind – Video Assessment" },
       {
         property: "og:description",
-        content: "Record or upload your video assessments and follow their review.",
+        content: "DeepMind – Video Assessment by TRUSTGRID.AI.",
       },
       { property: "og:type", content: "website" },
       { name: "twitter:card", content: "summary_large_image" },

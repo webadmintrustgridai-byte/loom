@@ -98,19 +98,21 @@ export function AdminSignIn() {
       <div className="w-full max-w-md rounded-3xl border border-slate-800 bg-slate-900 p-7 sm:p-8 shadow-2xl">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2.5">
-            <div className="grid h-10 w-10 place-items-center rounded-xl bg-indigo-600 text-white">
-              <ShieldCheck className="h-5 w-5" />
-            </div>
+            <img
+              src="/trustgrid-logo.png"
+              alt="TRUSTGRID.AI"
+              className="h-10 w-auto shrink-0 rounded-xl bg-white p-1 object-contain"
+            />
             <div>
-              <span className="block text-sm font-bold text-white">TRUSTGRID</span>
+              <span className="block text-sm font-bold text-white">TRUSTGRID.AI</span>
               <span className="block text-[11px] font-medium text-indigo-300">
-                Super Admin Portal
+                DeepMind – Video Assessment
               </span>
             </div>
           </div>
         </div>
 
-        <h1 className="mt-6 text-2xl font-bold tracking-tight text-white">Super Admin sign in</h1>
+        <h1 className="mt-6 text-2xl font-bold tracking-tight text-white">DeepMind Admin Sign In</h1>
         <p className="mt-1 text-sm text-slate-400">
           Authorized administrator access only.{" "}
           <Link to="/student/login" className="font-semibold text-indigo-300 hover:underline">

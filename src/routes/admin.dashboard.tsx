@@ -27,7 +27,7 @@ import type { SubmissionRow } from "./admin.reviews.index";
 
 export const Route = createFileRoute("/admin/dashboard")({
   head: () => ({
-    meta: [{ title: "Super Admin Dashboard — TRUSTGRID" }],
+    meta: [{ title: "DeepMind – Video Assessment | Admin — TRUSTGRID.AI" }],
   }),
   component: AdminDashboardPage,
 });

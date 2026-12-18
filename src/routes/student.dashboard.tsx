@@ -23,7 +23,7 @@ import { formatDuration } from "../lib/videos";
 
 export const Route = createFileRoute("/student/dashboard")({
   head: () => ({
-    meta: [{ title: "Student Assessment Dashboard — TRUSTGRID" }],
+    meta: [{ title: "DeepMind – Video Assessment | Dashboard — TRUSTGRID.AI" }],
   }),
   component: StudentDashboardPage,
 });

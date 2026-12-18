@@ -89,7 +89,7 @@ export function StudentShell({ children }: { children: ReactNode }) {
       <header className="sticky top-0 z-40 border-b border-slate-200 bg-white">
         <div className="mx-auto flex h-16 max-w-7xl items-center justify-between gap-2 px-4 sm:px-6">
           <div className="flex min-w-0 items-center gap-3">
-            <MobileMenu title="Student Video Portal">
+            <MobileMenu title="DeepMind – Video Assessment">
               {(close) => (
                 <nav aria-label="Main" className="space-y-1">
                   {renderLinks(close)}
@@ -98,12 +98,12 @@ export function StudentShell({ children }: { children: ReactNode }) {
             </MobileMenu>
             <Link to="/student/dashboard" className="flex min-w-0 items-center gap-2.5">
               <Logo asLink={false} />
-              <span className="hidden leading-tight min-[400px]:block">
+              <span className="leading-tight">
                 <span className="block text-sm font-bold tracking-tight text-slate-900">
-                  TRUSTGRID
+                  TRUSTGRID.AI
                 </span>
-                <span className="block text-[11px] font-medium text-indigo-700">
-                  Student Video Portal
+                <span className="block text-[11px] font-medium text-indigo-700 truncate max-w-[160px] sm:max-w-none">
+                  DeepMind – Video Assessment
                 </span>
               </span>
             </Link>

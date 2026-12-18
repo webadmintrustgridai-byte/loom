@@ -36,7 +36,7 @@ function StudentGuard() {
       <div className="flex min-h-screen items-center justify-center bg-slate-50">
         <div role="status" className="flex flex-col items-center gap-3 text-center">
           <div className="h-9 w-9 animate-spin rounded-full border-4 border-indigo-600 border-t-transparent" />
-          <p className="text-sm font-medium text-slate-600">Loading Student Portal…</p>
+          <p className="text-sm font-medium text-slate-600">Loading DeepMind – Video Assessment…</p>
         </div>
       </div>
     );

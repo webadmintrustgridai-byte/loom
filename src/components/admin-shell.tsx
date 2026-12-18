@@ -9,7 +9,6 @@ import {
   FileBarChart2,
   LayoutGrid,
   LogOut,
-  ShieldCheck,
   Users,
 } from "lucide-react";
 import { useAdminStore } from "../lib/admin-store";
@@ -86,13 +85,15 @@ export function AdminShell({ children }: { children: ReactNode }) {
       <SkipLink />
       <aside className="sticky top-0 hidden h-screen w-60 shrink-0 flex-col gap-4 overflow-y-auto bg-slate-950 p-3 text-slate-100 lg:flex">
         <div className="flex items-center gap-3 px-2 pt-2">
-          <div className="grid h-9 w-9 place-items-center rounded-xl bg-indigo-600 text-white">
-            <ShieldCheck className="h-5 w-5" aria-hidden="true" />
-          </div>
-          <div className="leading-tight">
-            <p className="text-sm font-bold tracking-tight text-white">TRUSTGRID Admin</p>
-            <p className="text-[11px] font-medium text-indigo-300">
-              {isSuperAdmin ? "Super Admin Console" : "Reviewer Workspace"}
+          <img
+            src="/trustgrid-logo.png"
+            alt="TRUSTGRID.AI"
+            className="h-9 w-auto shrink-0 rounded-lg bg-white p-1 object-contain"
+          />
+          <div className="leading-tight min-w-0">
+            <p className="text-sm font-bold tracking-tight text-white">TRUSTGRID.AI</p>
+            <p className="text-[11px] font-medium text-indigo-300 truncate">
+              DeepMind – Video Assessment
             </p>
           </div>
         </div>
@@ -102,10 +103,17 @@ export function AdminShell({ children }: { children: ReactNode }) {
       <div className="flex min-w-0 flex-1 flex-col">
         <header className="sticky top-0 z-30 flex h-16 items-center justify-between gap-3 border-b border-slate-200 bg-white px-4 sm:px-6">
           <div className="flex min-w-0 items-center gap-3">
-            <MobileMenu title="TRUSTGRID Admin" dark>
+            <MobileMenu title="DeepMind – Video Assessment" dark>
               {(close) => sidebar(close)}
             </MobileMenu>
-            <p className="truncate text-xs font-semibold text-slate-600">Assessment review</p>
+            <img
+              src="/trustgrid-logo.png"
+              alt="TRUSTGRID.AI"
+              className="h-7 w-auto shrink-0 object-contain lg:hidden"
+            />
+            <p className="truncate text-xs font-semibold text-slate-600">
+              DeepMind – Video Assessment · {isSuperAdmin ? "Admin Console" : "Reviewer"}
+            </p>
           </div>
           <NotificationBell
             notifications={notifications}

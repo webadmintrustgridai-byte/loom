@@ -7,7 +7,7 @@ export const Route = createFileRoute("/student/login")({
     search["registered"] === true ? { registered: true } : {},
   head: () => ({
     meta: [
-      { title: "Student Sign In — TRUSTGRID Portal" },
+      { title: "Candidate Sign In — DeepMind – Video Assessment | TRUSTGRID.AI" },
       { name: "description", content: "Sign in to your secure student account." },
     ],
   }),
