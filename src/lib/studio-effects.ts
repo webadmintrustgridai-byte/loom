@@ -352,6 +352,7 @@ export class PersonSegmenter {
   private maskImageData: ImageData | null = null;
   private personCanvas: HTMLCanvasElement | null = null;
   private personCtx: CanvasRenderingContext2D | null = null;
+  private lastTimestampMs = -1;
 
   getStatus(): SegmentationEngineStatus {
     return this.status;
@@ -437,9 +438,12 @@ export class PersonSegmenter {
     timestampMs: number,
   ): HTMLCanvasElement | null {
     if (this.status !== "ml-ready" || !this.segmenter) return null;
+    if (camVid.readyState < 2 || camVid.videoWidth <= 0 || camVid.videoHeight <= 0) return null;
 
     try {
-      const segResult = this.segmenter.segmentForVideo(camVid, timestampMs);
+      const safeTs = timestampMs > this.lastTimestampMs ? timestampMs : this.lastTimestampMs + 1;
+      this.lastTimestampMs = safeTs;
+      const segResult = this.segmenter.segmentForVideo(camVid, safeTs);
       const mask = segResult?.confidenceMasks?.[0];
       if (!mask) return null;
 
@@ -482,6 +486,8 @@ export class PersonSegmenter {
       if (!this.personCtx) return null;
 
       const pCtx = this.personCtx;
+      pCtx.imageSmoothingEnabled = true;
+      pCtx.imageSmoothingQuality = "high";
       pCtx.clearRect(0, 0, destW, destH);
       pCtx.save();
       // Draw soft-feathered alpha mask aligned to the cover-crop region
@@ -614,7 +620,7 @@ export function drawCameraWithEffects(
     );
     ctx.restore();
   } else {
-    // Draw replacement background image or Glacier Studio fallback gradient
+    // Draw replacement background image or matching light/studio fallback gradient
     if (bgImage && bgImage.complete && bgImage.naturalWidth > 0) {
       drawImageCover(
         ctx,
@@ -626,6 +632,13 @@ export function drawCameraWithEffects(
         destW,
         destH,
       );
+    } else if (bgSettings.mode === "custom") {
+      const grad = ctx.createLinearGradient(destX, destY, destX + destW, destY + destH);
+      grad.addColorStop(0, "#f8fafc");
+      grad.addColorStop(0.55, "#eef2ff");
+      grad.addColorStop(1, "#e2e8f0");
+      ctx.fillStyle = grad;
+      ctx.fillRect(destX, destY, destW, destH);
     } else {
       const grad = ctx.createLinearGradient(destX, destY, destX + destW, destY + destH);
       grad.addColorStop(0, "#071e1c");
@@ -663,8 +676,9 @@ export function drawCameraWithEffects(
   ctx.ellipse(centerX, centerY, rx, ry, 0, 0, Math.PI * 2);
   ctx.closePath();
   if ("filter" in ctx) {
-    // Subtle soft portrait framing
-    ctx.shadowColor = "rgba(0, 0, 0, 0.35)";
+    // Subtle soft portrait framing suited for light or dark studio backgrounds
+    ctx.shadowColor =
+      bgSettings.mode === "custom" ? "rgba(15, 23, 42, 0.16)" : "rgba(0, 0, 0, 0.35)";
     ctx.shadowBlur = Math.max(8, Math.round(destW * 0.02));
   }
   ctx.clip();

@@ -6,6 +6,7 @@ import {
   createInitialBrandingSettings,
   drawBrandingOverlay,
   drawCameraWithEffects,
+  drawImageCover,
   drawLowerThirdOverlay,
   persistDefaultBackgroundSettings,
   PersonSegmenter,
@@ -90,6 +91,8 @@ export const DEFAULT_PIP_LAYOUT: PipLayout = {
 export type UseRecorderOptions = {
   /** Keep the real camera background untouched (no virtual background replacement or cutout). */
   preserveOriginalBackground?: boolean;
+  /** Lock recording & live camera preview to a fixed custom background image (e.g. "/RIT_background.png"). */
+  fixedBackgroundImageUrl?: string;
 };
 
 const QUALITY_DIMENSIONS: Record<RecordingQuality, { width: number; height: number; fps: number }> =
@@ -316,7 +319,9 @@ export function useRecorder(
   initialSubtitle: string = "",
   options: UseRecorderOptions = {},
 ) {
-  const preserveOriginalBackground = Boolean(options.preserveOriginalBackground);
+  const fixedBackgroundImageUrl = options.fixedBackgroundImageUrl?.trim() || undefined;
+  const preserveOriginalBackground =
+    !fixedBackgroundImageUrl && Boolean(options.preserveOriginalBackground);
   const [status, setStatus] = useState<RecorderStatus>("idle");
   const [elapsed, setElapsed] = useState(0);
   const [error, setError] = useState<string | null>(null);
@@ -336,6 +341,17 @@ export function useRecorder(
   // Background settings & segmentation engine state
   const [backgroundSettings, setBackgroundSettingsState] = useState<BackgroundSettings>(() => {
     const initial = createInitialBackgroundSettings();
+    if (fixedBackgroundImageUrl) {
+      return {
+        ...initial,
+        mode: "custom",
+        customImageUrl: fixedBackgroundImageUrl,
+        customImageName: "RIT Background",
+        defaultMode: "custom",
+        defaultCustomImageUrl: fixedBackgroundImageUrl,
+        defaultCustomImageName: "RIT Background",
+      };
+    }
     return preserveOriginalBackground
       ? { ...initial, mode: "original", defaultMode: "original" }
       : initial;
@@ -344,7 +360,7 @@ export function useRecorder(
 
   // Presenter Name, Attire & Branding Overlay state
   const [nameOverlay, setNameOverlayState] = useState<NameOverlaySettings>({
-    enabled: !preserveOriginalBackground,
+    enabled: !preserveOriginalBackground && !fixedBackgroundImageUrl,
     name: initialDisplayName,
     subtitle: initialSubtitle,
     style: "glass-pill",
@@ -720,6 +736,8 @@ export function useRecorder(
         }
         const pCtx = pipCanvas.getContext("2d");
         if (pCtx) {
+          pCtx.imageSmoothingEnabled = true;
+          pCtx.imageSmoothingQuality = "high";
           drawCameraWithEffects(pCtx, vid, 0, 0, targetW, targetH, bg, bgImg, seg, now);
         }
       }
@@ -1042,9 +1060,31 @@ export function useRecorder(
           );
         }
 
-        // Automatically ensure default background settings & segmenter are active when recording starts
+        // Ensure configured background image & ML segmenter are ready before frame 1 records
         const activeBg = backgroundSettingsRef.current;
-        getLoadedBgImage(activeBg);
+        const loadedBgImg = getLoadedBgImage(activeBg);
+        if (loadedBgImg && (!loadedBgImg.complete || loadedBgImg.naturalWidth === 0)) {
+          await new Promise<void>((resolve) => {
+            const done = () => resolve();
+            const timer = window.setTimeout(done, 2000);
+            loadedBgImg.addEventListener(
+              "load",
+              () => {
+                window.clearTimeout(timer);
+                done();
+              },
+              { once: true },
+            );
+            loadedBgImg.addEventListener(
+              "error",
+              () => {
+                window.clearTimeout(timer);
+                done();
+              },
+              { once: true },
+            );
+          });
+        }
         if (mode !== "screen" && mode !== "audio" && activeBg.mode !== "original") {
           await ensureSegmenterForBg(activeBg);
         }
@@ -1134,7 +1174,11 @@ export function useRecorder(
                 pCanvas.height = recCanvas.height;
               }
               const pCtx = pCanvas.getContext("2d");
-              pCtx?.drawImage(recCanvas, 0, 0, pCanvas.width, pCanvas.height);
+              if (pCtx) {
+                pCtx.imageSmoothingEnabled = true;
+                pCtx.imageSmoothingQuality = "high";
+                pCtx.drawImage(recCanvas, 0, 0, pCanvas.width, pCanvas.height);
+              }
             }
           };
 
@@ -1258,7 +1302,7 @@ export function useRecorder(
             hiddenElementsRef.current = { canvas, camVideo: camVid };
 
             startCompositorTicker(canvas, (now) => {
-              ctx.fillStyle = "#090b0f";
+              ctx.fillStyle = "#f8fafc";
               ctx.fillRect(0, 0, canvas.width, canvas.height);
 
               if (
@@ -1281,8 +1325,23 @@ export function useRecorder(
                   now,
                 );
               } else {
-                ctx.fillStyle = "#f1f5f9";
-                ctx.fillRect(0, 0, canvas.width, canvas.height);
+                const bg = backgroundSettingsRef.current;
+                const bgImg = getLoadedBgImage(bg);
+                if (bgImg && bgImg.complete && bgImg.naturalWidth > 0) {
+                  drawImageCover(
+                    ctx,
+                    bgImg,
+                    bgImg.naturalWidth,
+                    bgImg.naturalHeight,
+                    0,
+                    0,
+                    canvas.width,
+                    canvas.height,
+                  );
+                } else {
+                  ctx.fillStyle = "#f8fafc";
+                  ctx.fillRect(0, 0, canvas.width, canvas.height);
+                }
                 ctx.fillStyle = "#334155";
                 ctx.font = `700 ${Math.round(canvas.width * 0.025)}px "Plus Jakarta Sans", sans-serif`;
                 ctx.textAlign = "center";
@@ -1474,7 +1533,7 @@ export function useRecorder(
             hiddenElementsRef.current = { canvas, screenVideo: screenVid };
 
             startCompositorTicker(canvas, () => {
-              ctx.fillStyle = "#090b0f";
+              ctx.fillStyle = "#f8fafc";
               ctx.fillRect(0, 0, canvas.width, canvas.height);
 
               if (

@@ -1,15 +1,17 @@
 /**
  * TRUSTGRID DeepMind – Video Assessment (formerly Loom)
- * Google Apps Script Database, Clean Tab Reset, Live Pull Capture & Real-Time Webhook Sync (v12).
+ * Google Apps Script Database, Clean Tab Reset, Live Pull Capture & Real-Time Webhook Sync (v13).
  *
  * ONE-CLICK RESET & CAPTURE SETUP
  * 1. Open Google Sheet (1nDA8i1eymSQcFS2ewXINIHNjB-8DM7KBUmGu2AXKbQk) -> Extensions -> Apps Script.
  * 2. Paste this entire file -> Save.
  * 3. Project Settings (gear icon) -> Script Properties -> add:
  *      API_SHARED_SECRET          = exact value of GOOGLE_SHEETS_WEBHOOK_SECRET in DeepMind/.env & Vercel
+ *      SPREADSHEET_ID             = 1nDA8i1eymSQcFS2ewXINIHNjB-8DM7KBUmGu2AXKbQk (already defaulted below)
  *      CMS_WORDPRESS_USERNAME     = (optional) same value as DeepMind app
  *      CMS_WORDPRESS_APP_PASSWORD = (optional) same value as DeepMind app
- * 4. Choose `clearAndSyncFromDeepMind` in the top toolbar -> Run -> Allow permissions.
+ *    (Or use the "TRUSTGRID DeepMind -> Set API Shared Secret" menu inside Google Sheets.)
+ * 4. Choose `clearAndSyncFromDeepMind` (or `setupDeepMind`) in the top toolbar -> Run -> Allow permissions.
  *    -> Deletes all old/stale tabs, builds clean styled DeepMind tabs, and captures all users,
  *       5 video links & statuses, submissions, reviews, activity logs, and analytics from DeepMind!
  * 5. Deploy -> Manage deployments -> Edit (pencil) -> Version: New version -> Deploy.
@@ -291,6 +293,38 @@ function setupDeepMind() {
   return clearAndSyncFromDeepMind();
 }
 
+/** Adds a helper menu inside Google Sheets for setting Script Properties and running syncs. */
+function onOpen() {
+  try {
+    SpreadsheetApp.getUi()
+      .createMenu("TRUSTGRID DeepMind")
+      .addItem("1. Set API Shared Secret", "setApiSharedSecret")
+      .addItem("2. Clear & Sync All From DeepMind", "setupDeepMind")
+      .addItem("3. Capture Latest Without Clearing", "captureFromDeepMindOnly")
+      .addToUi();
+  } catch (e) {
+    Logger.log("onOpen skipped outside spreadsheet UI: " + e);
+  }
+}
+
+/** Interactive prompt (from Google Sheets menu) to save API_SHARED_SECRET in Script Properties. */
+function setApiSharedSecret() {
+  const ui = SpreadsheetApp.getUi();
+  const res = ui.prompt(
+    "Set TRUSTGRID DeepMind API_SHARED_SECRET",
+    "Paste the exact GOOGLE_SHEETS_WEBHOOK_SECRET from DeepMind:",
+    ui.ButtonSet.OK_CANCEL,
+  );
+  if (res.getSelectedButton() !== ui.Button.OK) return;
+  const val = String(res.getResponseText() || "").trim();
+  if (!val) {
+    ui.alert("Secret cannot be empty.");
+    return;
+  }
+  PropertiesService.getScriptProperties().setProperty("API_SHARED_SECRET", val);
+  ui.alert("Saved API_SHARED_SECRET. Now run '2. Clear & Sync All From DeepMind'.");
+}
+
 /** Backwards-compatible alias for setupDeepMind. */
 function setupLoom() {
   return clearAndSyncFromDeepMind();
@@ -439,7 +473,7 @@ function requirePrimarySecret_() {
   const secrets = getConfiguredSecrets_();
   if (secrets.length === 0) {
     throw new Error(
-      "Missing API_SHARED_SECRET in Project Settings -> Script Properties (must match GOOGLE_SHEETS_WEBHOOK_SECRET in DeepMind).",
+      "Missing API_SHARED_SECRET in Project Settings -> Script Properties (must match GOOGLE_SHEETS_WEBHOOK_SECRET in DeepMind). Open Project Settings (gear icon) -> Script Properties -> Add script property 'API_SHARED_SECRET', or use Sheet menu 'TRUSTGRID DeepMind -> 1. Set API Shared Secret'.",
     );
   }
   return secrets[0];

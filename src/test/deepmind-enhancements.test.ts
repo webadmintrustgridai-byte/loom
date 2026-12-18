@@ -1,6 +1,10 @@
 // @vitest-environment node
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  drawCameraWithEffects,
+  PersonSegmenter,
+} from "@/lib/studio-effects";
+import {
   fitAspectDimensions,
   getTargetBitrates,
   pickSupportedRecorderMimeType,
@@ -70,6 +74,57 @@ describe("DeepMind recording quality & aspect ratio helpers", () => {
 
   it("handles MediaRecorder codec probe safely even when MediaRecorder is unavailable", () => {
     expect(pickSupportedRecorderMimeType(false)).toBe("");
+  });
+
+  it("uses light theme gradient fallback for custom RIT background mode and embeds RIT_background.png when loaded", () => {
+    const gradientStops: string[] = [];
+    const drawImageCalls: unknown[][] = [];
+    const ctx = {
+      fillStyle: "",
+      shadowColor: "",
+      shadowBlur: 0,
+      save: vi.fn(),
+      restore: vi.fn(),
+      beginPath: vi.fn(),
+      closePath: vi.fn(),
+      ellipse: vi.fn(),
+      clip: vi.fn(),
+      fillRect: vi.fn(),
+      drawImage: vi.fn((...args: unknown[]) => drawImageCalls.push(args)),
+      createLinearGradient: vi.fn(() => ({
+        addColorStop: vi.fn((_stop: number, color: string) => {
+          gradientStops.push(color);
+        }),
+      })),
+    } as unknown as CanvasRenderingContext2D;
+
+    const camVid = { videoWidth: 1920, videoHeight: 1080, readyState: 4 } as HTMLVideoElement;
+    const ritSettings = {
+      mode: "custom" as const,
+      presetId: "glacier-studio",
+      customImageUrl: "/RIT_background.png",
+      blurPx: 14,
+      defaultMode: "custom" as const,
+      defaultPresetId: "glacier-studio",
+      defaultCustomImageUrl: "/RIT_background.png",
+    };
+
+    // Unloaded custom image still uses the bright light gradient, never dark studio green
+    drawCameraWithEffects(ctx, camVid, 0, 0, 1920, 1080, ritSettings, null, null, 0);
+    expect(gradientStops).toEqual(["#f8fafc", "#eef2ff", "#e2e8f0"]);
+
+    // Loaded RIT background image is drawn behind presenter
+    drawImageCalls.length = 0;
+    const ritImg = {
+      complete: true,
+      naturalWidth: 1920,
+      naturalHeight: 1080,
+    } as unknown as HTMLImageElement;
+    drawCameraWithEffects(ctx, camVid, 0, 0, 1920, 1080, ritSettings, ritImg, null, 16);
+    expect(drawImageCalls[0]?.[0]).toBe(ritImg);
+
+    const seg = new PersonSegmenter();
+    expect(seg.extractForegroundCanvas(camVid, 0, 0, 1920, 1080, 1920, 1080, 0)).toBeNull();
   });
 });
 
