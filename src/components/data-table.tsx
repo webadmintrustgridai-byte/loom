@@ -309,7 +309,7 @@ export function DataTable<Row>({
                               : undefined
                           }
                           className={cn(
-                            "whitespace-nowrap px-4 py-2.5 font-semibold",
+                            "whitespace-nowrap px-3 py-2.5 font-semibold",
                             column.className,
                           )}
                         >
@@ -339,7 +339,7 @@ export function DataTable<Row>({
                       {visibleColumns.map((column) => (
                         <td
                           key={column.id}
-                          className={cn("px-4 py-3 align-middle", column.className)}
+                          className={cn("px-3 py-3 align-middle", column.className)}
                         >
                           {column.cell(row)}
                         </td>

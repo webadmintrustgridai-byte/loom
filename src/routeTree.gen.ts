@@ -22,6 +22,7 @@ import { Route as AdminAnalyticsRouteImport } from './routes/admin.analytics'
 import { Route as AdminAuditLogsRouteImport } from './routes/admin.audit-logs'
 import { Route as AdminCentralAuthRouteImport } from './routes/admin.central-auth'
 import { Route as AdminCmsRouteImport } from './routes/admin.cms'
+import { Route as AdminCmsPagesRouteImport } from './routes/admin.cms-pages'
 import { Route as AdminDashboardRouteImport } from './routes/admin.dashboard'
 import { Route as AdminLoginRouteImport } from './routes/admin.login'
 import { Route as AdminNotificationsRouteImport } from './routes/admin.notifications'
@@ -108,6 +109,11 @@ const AdminCentralAuthRoute = AdminCentralAuthRouteImport.update({
 const AdminCmsRoute = AdminCmsRouteImport.update({
   id: '/cms',
   path: '/cms',
+  getParentRoute: () => AdminRoute,
+} as any)
+const AdminCmsPagesRoute = AdminCmsPagesRouteImport.update({
+  id: '/cms-pages',
+  path: '/cms-pages',
   getParentRoute: () => AdminRoute,
 } as any)
 const AdminDashboardRoute = AdminDashboardRouteImport.update({
@@ -237,6 +243,7 @@ export interface FileRoutesByFullPath {
   '/admin/audit-logs': typeof AdminAuditLogsRoute
   '/admin/central-auth': typeof AdminCentralAuthRoute
   '/admin/cms': typeof AdminCmsRoute
+  '/admin/cms-pages': typeof AdminCmsPagesRoute
   '/admin/dashboard': typeof AdminDashboardRoute
   '/admin/login': typeof AdminLoginRoute
   '/admin/notifications': typeof AdminNotificationsRoute
@@ -272,6 +279,7 @@ export interface FileRoutesByTo {
   '/admin/audit-logs': typeof AdminAuditLogsRoute
   '/admin/central-auth': typeof AdminCentralAuthRoute
   '/admin/cms': typeof AdminCmsRoute
+  '/admin/cms-pages': typeof AdminCmsPagesRoute
   '/admin/dashboard': typeof AdminDashboardRoute
   '/admin/login': typeof AdminLoginRoute
   '/admin/notifications': typeof AdminNotificationsRoute
@@ -310,6 +318,7 @@ export interface FileRoutesById {
   '/admin/audit-logs': typeof AdminAuditLogsRoute
   '/admin/central-auth': typeof AdminCentralAuthRoute
   '/admin/cms': typeof AdminCmsRoute
+  '/admin/cms-pages': typeof AdminCmsPagesRoute
   '/admin/dashboard': typeof AdminDashboardRoute
   '/admin/login': typeof AdminLoginRoute
   '/admin/notifications': typeof AdminNotificationsRoute
@@ -349,6 +358,7 @@ export interface FileRouteTypes {
     | '/admin/audit-logs'
     | '/admin/central-auth'
     | '/admin/cms'
+    | '/admin/cms-pages'
     | '/admin/dashboard'
     | '/admin/login'
     | '/admin/notifications'
@@ -384,6 +394,7 @@ export interface FileRouteTypes {
     | '/admin/audit-logs'
     | '/admin/central-auth'
     | '/admin/cms'
+    | '/admin/cms-pages'
     | '/admin/dashboard'
     | '/admin/login'
     | '/admin/notifications'
@@ -421,6 +432,7 @@ export interface FileRouteTypes {
     | '/admin/audit-logs'
     | '/admin/central-auth'
     | '/admin/cms'
+    | '/admin/cms-pages'
     | '/admin/dashboard'
     | '/admin/login'
     | '/admin/notifications'
@@ -550,6 +562,13 @@ declare module '@tanstack/react-router' {
       path: '/cms'
       fullPath: '/admin/cms'
       preLoaderRoute: typeof AdminCmsRouteImport
+      parentRoute: typeof AdminRoute
+    }
+    '/admin/cms-pages': {
+      id: '/admin/cms-pages'
+      path: '/cms-pages'
+      fullPath: '/admin/cms-pages'
+      preLoaderRoute: typeof AdminCmsPagesRouteImport
       parentRoute: typeof AdminRoute
     }
     '/admin/dashboard': {
@@ -714,6 +733,7 @@ interface AdminRouteChildren {
   AdminAuditLogsRoute: typeof AdminAuditLogsRoute
   AdminCentralAuthRoute: typeof AdminCentralAuthRoute
   AdminCmsRoute: typeof AdminCmsRoute
+  AdminCmsPagesRoute: typeof AdminCmsPagesRoute
   AdminDashboardRoute: typeof AdminDashboardRoute
   AdminLoginRoute: typeof AdminLoginRoute
   AdminNotificationsRoute: typeof AdminNotificationsRoute
@@ -731,6 +751,7 @@ const AdminRouteChildren: AdminRouteChildren = {
   AdminAuditLogsRoute: AdminAuditLogsRoute,
   AdminCentralAuthRoute: AdminCentralAuthRoute,
   AdminCmsRoute: AdminCmsRoute,
+  AdminCmsPagesRoute: AdminCmsPagesRoute,
   AdminDashboardRoute: AdminDashboardRoute,
   AdminLoginRoute: AdminLoginRoute,
   AdminNotificationsRoute: AdminNotificationsRoute,

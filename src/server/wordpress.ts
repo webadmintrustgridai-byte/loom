@@ -44,6 +44,29 @@ type WordPressConfig = {
   webhookSecret: string;
 };
 
+function isSameWordPressOrigin(url: string | undefined, expectedOrigin: string): boolean {
+  if (!url || !/^https?:\/\//i.test(url)) return false;
+  try {
+    return new URL(url).origin === expectedOrigin;
+  } catch {
+    return false;
+  }
+}
+
+export function isVideoSyncedToCurrentWordPress(video: {
+  cmsMediaId?: string | undefined;
+  cmsMediaUrl?: string | undefined;
+}): boolean {
+  const rawUrl = process.env["CMS_WORDPRESS_URL"]?.trim();
+  if (!video.cmsMediaId) return false;
+  if (!rawUrl || !video.cmsMediaUrl) return true;
+  try {
+    return isSameWordPressOrigin(video.cmsMediaUrl, new URL(rawUrl).origin);
+  } catch {
+    return true;
+  }
+}
+
 export function resolveWordPressPageStatus(): "publish" | "private" {
   const raw = process.env["CMS_WORDPRESS_PAGE_STATUS"]?.trim().toLowerCase();
   return raw === "private" ? "private" : "publish";
@@ -664,6 +687,7 @@ export async function ensureStudentWordPressPage(
     | "semester"
     | "createdAt"
     | "wordpressPageId"
+    | "wordpressPageUrl"
   >,
   appOrigin?: string,
 ): Promise<WordPressSyncResult> {
@@ -692,10 +716,13 @@ export async function ensureStudentWordPressPage(
 
     const candidateId = user.applicationNumber || user.id;
     const slug = candidatePageSlug(candidateId);
+    const sameOriginPageId = isSameWordPressOrigin(user.wordpressPageUrl, effectiveConfig.origin)
+      ? user.wordpressPageId
+      : undefined;
     const pageLookup = await readStudentPage(
       effectiveConfig,
       slug,
-      user.wordpressPageId,
+      sameOriginPageId,
       sessionRef,
     );
     if (pageLookup.errorReason) {
@@ -799,6 +826,13 @@ export async function syncWordPressSubmission(
     return { synced: false, reason: "WordPress application credentials are not configured." };
   }
 
+  const sameOriginMedia = isSameWordPressOrigin(video.cmsMediaUrl, config.origin);
+  const effectiveMediaId = sameOriginMedia || !video.cmsMediaUrl ? video.cmsMediaId : undefined;
+  const effectiveVideoForHtml: VideoRecord =
+    sameOriginMedia || !video.cmsMediaUrl
+      ? video
+      : { ...video, cmsMediaId: undefined, cmsMediaUrl: undefined };
+
   const sessionRef: SessionRef = { current: null };
   let mediaInfo: WordPressMedia | null = null;
   // Report an uploaded file even when a later step fails, so a retry does not upload it again.
@@ -808,7 +842,7 @@ export async function syncWordPressSubmission(
     ...(mediaInfo ? { cmsMediaId: String(mediaInfo.id), cmsMediaUrl: mediaInfo.source_url } : {}),
   });
   try {
-    if (config.uploadMedia && options?.fileBuffer && !video.cmsMediaId) {
+    if (config.uploadMedia && options?.fileBuffer && !effectiveMediaId) {
       const safeFilename = (video.originalFilename || `${video.id}.webm`).replace(
         /[^a-zA-Z0-9._-]/g,
         "_",
@@ -855,7 +889,11 @@ export async function syncWordPressSubmission(
     const profile = findUserById(video.ownerId);
     const candidateId = profile?.applicationNumber || video.applicationNumber || video.ownerId;
     const slug = candidatePageSlug(candidateId);
-    const pageLookup = await readStudentPage(config, slug, profile?.wordpressPageId, sessionRef);
+    const sameOriginPageId =
+      profile && isSameWordPressOrigin(profile.wordpressPageUrl, config.origin)
+        ? profile.wordpressPageId
+        : undefined;
+    const pageLookup = await readStudentPage(config, slug, sameOriginPageId, sessionRef);
     if (pageLookup.errorReason) return failed(pageLookup.errorReason);
 
     let studentPage = pageLookup.page || null;
@@ -879,7 +917,7 @@ export async function syncWordPressSubmission(
           ? `Completed (${projectedCount}/5 videos)`
           : `In Progress (${projectedCount}/5 videos)`,
     });
-    const videoSectionHtml = buildVideoItemHtml(video, mediaInfo, config.appUrl);
+    const videoSectionHtml = buildVideoItemHtml(effectiveVideoForHtml, mediaInfo, config.appUrl);
     const nextContent = mergeStudentPageContent(existingRaw, profileHtml, {
       id: video.id,
       order: assignmentSortOrder(video.assignmentId, video.assignmentTitle || video.title),
@@ -955,8 +993,12 @@ export async function syncWordPressSubmission(
       });
     }
 
-    const resolvedMediaId = mediaInfo ? String(mediaInfo.id) : video.cmsMediaId;
-    const resolvedMediaUrl = mediaInfo ? mediaInfo.source_url : video.cmsMediaUrl;
+    const resolvedMediaId = mediaInfo ? String(mediaInfo.id) : effectiveMediaId;
+    const resolvedMediaUrl = mediaInfo
+      ? mediaInfo.source_url
+      : sameOriginMedia
+        ? video.cmsMediaUrl
+        : undefined;
 
     await notifyCmsWebhook(config.webhookUrl, config.webhookSecret, {
       event: "cms.submission_synced",
@@ -1080,4 +1122,27 @@ export async function testWordPressConnection(): Promise<{
       error: err instanceof Error ? err.message : "Unable to reach WordPress REST API.",
     };
   }
+}
+
+export async function getWordPressParentPageInfo(): Promise<{
+  cmsOrigin: string | null;
+  parentPageId?: string | undefined;
+  parentPageUrl?: string | undefined;
+}> {
+  let config: WordPressConfig | null = null;
+  try {
+    config = getWordPressConfig();
+  } catch {
+    config = null;
+  }
+  if (!config) {
+    return { cmsOrigin: process.env["CMS_WORDPRESS_URL"]?.trim() || null };
+  }
+  const sessionRef: SessionRef = { current: null };
+  const parentRes = await ensureParentPage(config, sessionRef).catch(() => null);
+  return {
+    cmsOrigin: config.origin,
+    ...(parentRes?.parentPage?.id ? { parentPageId: String(parentRes.parentPage.id) } : {}),
+    ...(parentRes?.parentPage?.link ? { parentPageUrl: parentRes.parentPage.link } : {}),
+  };
 }

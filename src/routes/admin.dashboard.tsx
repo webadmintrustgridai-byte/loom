@@ -357,12 +357,13 @@ function StudentProgress() {
         id: "student",
         header: "Student",
         required: true,
+        className: "min-w-[220px]",
         value: (student) => student.name,
         cell: (student) => (
-          <>
-            <p className="font-semibold text-slate-900">{student.name}</p>
-            <p className="break-all text-[11px] text-slate-600">{student.email}</p>
-          </>
+          <div className="space-y-0.5">
+            <p className="whitespace-nowrap font-semibold text-slate-900">{student.name}</p>
+            <p className="whitespace-nowrap text-[11px] text-slate-600">{student.email}</p>
+          </div>
         ),
       },
       {
@@ -375,6 +376,7 @@ function StudentProgress() {
       {
         id: "phone",
         header: "Phone",
+        className: "whitespace-nowrap tabular-nums text-slate-700",
         value: (student) => student.phone,
         cell: (student) => student.phone || "—",
       },
@@ -388,12 +390,14 @@ function StudentProgress() {
       {
         id: "registered",
         header: "Registered",
+        className: "whitespace-nowrap tabular-nums text-slate-700",
         value: (student) => student.createdAt,
         cell: (student) => new Date(student.createdAt).toLocaleDateString(),
       },
       ...SCREENING_ASSIGNMENTS.map<Column<StudentRow>>((assignment) => ({
         id: assignment.id,
         header: `Video ${assignment.number}`,
+        className: "whitespace-nowrap px-2 text-center",
         value: (student) => student.assignments[assignment.id]?.status ?? "Pending",
         cell: (student) => (
           <StatusBadge status={student.assignments[assignment.id]?.status ?? "Pending"} />
@@ -402,12 +406,14 @@ function StudentProgress() {
       {
         id: "progress",
         header: "Done",
+        className: "whitespace-nowrap text-center tabular-nums font-medium text-slate-700",
         value: (student) => student.completedCount,
-        cell: (student) => `${student.completedCount} of ${student.totalAssignments}`,
+        cell: (student) => `${student.completedCount} / ${student.totalAssignments}`,
       },
       {
         id: "status",
         header: "Status",
+        className: "whitespace-nowrap text-center",
         value: studentStatus,
         cell: (student) => <StatusBadge status={studentStatus(student)} />,
       },
@@ -422,12 +428,13 @@ function StudentProgress() {
         id: "actions",
         header: "Details",
         required: true,
+        className: "whitespace-nowrap text-right",
         cell: (student) => (
-          <div className="flex flex-wrap items-center gap-1.5">
+          <div className="inline-flex items-center gap-1.5 whitespace-nowrap">
             <button
               type="button"
               onClick={() => setSelectedId(student.id)}
-              className="rounded-lg bg-slate-900 px-3 py-1.5 font-semibold text-white hover:bg-slate-800"
+              className="whitespace-nowrap rounded-lg bg-slate-900 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-slate-800"
             >
               View
               <span className="sr-only"> {student.name}</span>
@@ -435,7 +442,7 @@ function StudentProgress() {
             <Link
               to="/admin/students/$studentId"
               params={{ studentId: student.id }}
-              className="rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1.5 text-xs font-semibold text-indigo-700 hover:bg-indigo-100"
+              className="whitespace-nowrap rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1.5 text-xs font-semibold text-indigo-700 hover:bg-indigo-100"
             >
               5-Video Page
             </Link>

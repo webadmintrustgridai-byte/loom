@@ -7,6 +7,7 @@ import {
   ClipboardCheck,
   Database,
   FileBarChart2,
+  Globe,
   LayoutGrid,
   LogOut,
   Users,
@@ -19,6 +20,7 @@ const NAV_ITEMS = [
   { to: "/admin/reviews", label: "Review Queue", icon: ClipboardCheck, superOnly: false },
   { to: "/admin/analytics", label: "Analytics", icon: BarChart3, superOnly: false },
   { to: "/admin/reports", label: "Daily Reports", icon: FileBarChart2, superOnly: false },
+  { to: "/admin/cms-pages", label: "CMS Pages", icon: Globe, superOnly: false },
   { to: "/admin/cms", label: "CMS & Sheets", icon: Database, superOnly: true },
   { to: "/admin/users", label: "Users & Roles", icon: Users, superOnly: true },
   { to: "/admin/audit-logs", label: "Audit Logs", icon: Activity, superOnly: false },
@@ -143,7 +145,7 @@ export function AdminShell({ children }: { children: ReactNode }) {
         <main
           id="main-content"
           tabIndex={-1}
-          className="mx-auto w-full max-w-7xl flex-1 p-4 outline-none sm:p-6 lg:p-8"
+          className="mx-auto w-full max-w-[1440px] flex-1 p-4 outline-none sm:p-6 lg:p-8"
         >
           {children}
         </main>

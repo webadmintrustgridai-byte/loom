@@ -144,6 +144,8 @@ import {
 } from "./users";
 import {
   ensureStudentWordPressPage,
+  getWordPressParentPageInfo,
+  isVideoSyncedToCurrentWordPress,
   syncWordPressSubmission,
   testWordPressConnection,
 } from "./wordpress";
@@ -1578,7 +1580,8 @@ export async function handlePortalApiRequest(
         const linkedVideo = getVideoById(updated.videoId);
         if (linkedVideo) {
           const buffer =
-            !linkedVideo.cmsMediaId && (await videoFileExists(linkedVideo.storageKey))
+            !isVideoSyncedToCurrentWordPress(linkedVideo) &&
+            (await videoFileExists(linkedVideo.storageKey))
               ? await readVideoFile(linkedVideo.storageKey).catch(() => undefined)
               : undefined;
           const page = await syncWordPressSubmission(
@@ -1855,12 +1858,123 @@ export async function handlePortalApiRequest(
     return json({ success: result.synced, ...result }, result.synced ? 200 : 502);
   }
 
+  if (pathname === "/api/admin/cms/pages" && method === "GET") {
+    requireAdminPortalUser(request, ["super_admin", "reviewer"]);
+    const origin = getAppOrigin(request);
+    const [wpStatus, parentInfo] = await Promise.all([
+      testWordPressConnection(),
+      getWordPressParentPageInfo(),
+    ]);
+    const students = listRegisteredUsers()
+      .filter((u) => getEffectivePortalRole(u) === "student")
+      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+    const allSubs = searchAndFilterSubmissions();
+
+    const pages = students.map((student) => {
+      const studentEmail = (student.email || "").trim().toLowerCase();
+      const studentVids = listVideos({ authorId: student.id }).filter(
+        (v) => !v.isSample && !v.supersededBy,
+      );
+      const emailVids = studentEmail
+        ? listVideos().filter(
+            (v) =>
+              !v.isSample &&
+              !v.supersededBy &&
+              v.ownerId !== student.id &&
+              (v.author.email || "").trim().toLowerCase() === studentEmail,
+          )
+        : [];
+      const activeVideos = [...studentVids, ...emailVids];
+      const studentSubs = allSubs.filter(
+        (s) =>
+          s.studentId === student.id ||
+          (studentEmail && (s.studentEmail || "").trim().toLowerCase() === studentEmail),
+      );
+
+      const slots = SCREENING_ASSIGNMENTS.map((assignment) => {
+        const sub = studentSubs.find((s) => s.assignmentId === assignment.id);
+        const vid =
+          (sub ? activeVideos.find((v) => v.id === sub.videoId) : undefined) ??
+          activeVideos.find((v) => v.assignmentId === assignment.id);
+        if (!sub && !vid) {
+          return {
+            assignmentId: assignment.id,
+            number: assignment.number,
+            shortTitle: assignment.shortTitle,
+            submitted: false,
+            reviewStatus: "Pending",
+          };
+        }
+        const videoId = vid?.id || sub!.videoId;
+        const links = buildVideoLinks({
+          videoId,
+          cmsUrl: vid?.cmsUrl || sub?.cmsUrl,
+          cmsMediaUrl: vid?.cmsMediaUrl || sub?.cmsMediaUrl,
+          appOrigin: origin,
+        });
+        return {
+          assignmentId: assignment.id,
+          number: assignment.number,
+          shortTitle: assignment.shortTitle,
+          submitted: true,
+          videoId,
+          submissionId: sub?.submissionId || videoId,
+          reviewStatus: sub?.reviewStatus || vid?.submissionStatus || "Submitted",
+          cmsSyncStatus: sub?.cmsSyncStatus || vid?.cmsSyncStatus || "pending",
+          cmsMediaUrl: vid?.cmsMediaUrl || sub?.cmsMediaUrl || "",
+          videoLink: links.videoLink,
+          portalVideoUrl: links.portalVideoUrl,
+        };
+      });
+
+      const wpMatchesCurrentOrigin = (() => {
+        if (!student.wordpressPageUrl || !wpStatus.cmsOrigin) return false;
+        try {
+          return new URL(student.wordpressPageUrl).origin === new URL(wpStatus.cmsOrigin).origin;
+        } catch {
+          return false;
+        }
+      })();
+
+      return {
+        studentId: student.id,
+        name: student.name,
+        email: student.email,
+        phone: student.phone,
+        applicationNumber: student.applicationNumber || "",
+        createdAt: student.createdAt,
+        wordpressPageId: wpMatchesCurrentOrigin ? student.wordpressPageId || "" : "",
+        wordpressPageUrl: wpMatchesCurrentOrigin ? student.wordpressPageUrl || "" : "",
+        cmsSyncStatus: wpMatchesCurrentOrigin ? "synced" : "pending",
+        portalStudentPageUrl: `/admin/students/${encodeURIComponent(student.id)}`,
+        submittedCount: slots.filter((s) => s.submitted).length,
+        totalAssignments: SCREENING_ASSIGNMENTS.length,
+        slots,
+      };
+    });
+
+    return json({
+      wordpress: {
+        ...wpStatus,
+        parentPageId: parentInfo.parentPageId ?? null,
+        parentPageUrl: parentInfo.parentPageUrl ?? null,
+        wpAdminUrl: wpStatus.cmsOrigin ? `${wpStatus.cmsOrigin}/wp-admin/` : null,
+      },
+      pages,
+    });
+  }
+
   if (pathname === "/api/admin/cms/sync-student-pages" && method === "POST") {
     const actor = requireAdminPortalUser(request, ["super_admin"]);
     const origin = getAppOrigin(request);
     const publicBase = resolvePublicBaseUrl(origin) || origin;
+    const requestedStudentId = url.searchParams.get("studentId")?.trim() || "";
     const students = listRegisteredUsers()
-      .filter((u) => getEffectivePortalRole(u) === "student")
+      .filter(
+        (u) =>
+          getEffectivePortalRole(u) === "student" &&
+          (!requestedStudentId || u.id === requestedStudentId),
+      )
       .sort((a, b) => (a.id < b.id ? -1 : 1));
     // Each student takes several WordPress calls, so a request does what it can in this time and
     // returns where the next one should continue.
@@ -1906,7 +2020,7 @@ export async function handlePortalApiRequest(
 
       for (const vid of studentVideos) {
         const buffer =
-          !vid.cmsMediaId && (await videoFileExists(vid.storageKey))
+          !isVideoSyncedToCurrentWordPress(vid) && (await videoFileExists(vid.storageKey))
             ? await readVideoFile(vid.storageKey)
             : undefined;
         const vidRes = await syncWordPressSubmission(

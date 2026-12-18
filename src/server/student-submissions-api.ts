@@ -67,7 +67,7 @@ import {
   toSafeUser,
   updateRegisteredUser,
 } from "./users";
-import { syncWordPressSubmission } from "./wordpress";
+import { isVideoSyncedToCurrentWordPress, syncWordPressSubmission } from "./wordpress";
 
 const MAX_THUMBNAIL_LENGTH = 180_000;
 const DUPLICATE_MESSAGE =
@@ -258,7 +258,8 @@ export async function publishSubmission(
 ): Promise<CmsOutcome> {
   let result: Awaited<ReturnType<typeof syncWordPressSubmission>>;
   try {
-    const fileBuffer = !video.cmsMediaId && readAll ? await readAll() : undefined;
+    const fileBuffer =
+      !isVideoSyncedToCurrentWordPress(video) && readAll ? await readAll() : undefined;
     result = await syncWordPressSubmission(video, fileBuffer ? { fileBuffer } : undefined);
   } catch (error) {
     console.error(`[cms] Publishing ${submission.submissionId} failed:`, error);

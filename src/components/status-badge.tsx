@@ -36,7 +36,7 @@ export function StatusBadge({ status }: { status: string }) {
   return (
     <span
       className={cn(
-        "inline-block whitespace-nowrap rounded-full border px-2.5 py-0.5 text-[11px] font-semibold",
+        "inline-block whitespace-nowrap rounded-full border px-2 py-0.5 text-[11px] font-semibold",
         TONES[status] ?? "border-slate-200 bg-slate-100 text-slate-800",
       )}
     >

@@ -260,14 +260,22 @@ function AdminCmsPage() {
                 {status.wordpress.error}
               </p>
             )}
-            <button
-              type="button"
-              disabled={pageProgress !== null}
-              onClick={() => void syncAllStudentPages()}
-              className="rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-60"
-            >
-              {pageProgress ?? "Sync All Student WordPress Pages"}
-            </button>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                disabled={pageProgress !== null}
+                onClick={() => void syncAllStudentPages()}
+                className="rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-60"
+              >
+                {pageProgress ?? "Sync All Student WordPress Pages"}
+              </button>
+              <Link
+                to="/admin/cms-pages"
+                className="rounded-xl border border-indigo-200 bg-indigo-50 px-3.5 py-2 text-xs font-semibold text-indigo-700 hover:bg-indigo-100"
+              >
+                Open CMS Pages Directory
+              </Link>
+            </div>
           </div>
 
           <div className="rounded-3xl border border-slate-200 bg-white p-6 space-y-3">

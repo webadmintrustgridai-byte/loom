@@ -344,7 +344,15 @@ export function renderDailyReportPdf(report: DailyStatusReport): Buffer {
   }
 
   lines.push({ text: "", size: 8 });
-  lines.push({ text: "3. CMS INTEGRATION METRICS (cms.govenics.com)", size: 12, bold: true });
+  const cmsHost = (() => {
+    try {
+      const raw = process.env["CMS_WORDPRESS_URL"]?.trim();
+      return raw ? new URL(raw).host : "intercms.govenics.com";
+    } catch {
+      return "intercms.govenics.com";
+    }
+  })();
+  lines.push({ text: `3. CMS INTEGRATION METRICS (${cmsHost})`, size: 12, bold: true });
   lines.push({ text: `   CMS Upload Success:          ${c.cmsUploadSuccess}`, size: 10 });
   lines.push({ text: `   CMS Upload Failure:          ${c.cmsUploadFailure}`, size: 10 });
   lines.push({ text: `   CMS Links Generated:         ${c.cmsLinksGenerated}`, size: 10 });
