@@ -1,3 +1,4 @@
+import { SCREENING_ASSIGNMENTS } from "../lib/assignments";
 import {
   validateAcademicYear,
   validateApplicationNumber,
@@ -44,6 +45,7 @@ import {
   createAdminSessionCookieHeader,
   createSessionCookieHeader,
   getAdminSessionProfile,
+  getAuthenticatedUser,
   getOptionalAuthenticatedUser,
   getSessionUserProfile,
   isAdminOrReviewerRole,
@@ -52,7 +54,7 @@ import {
   requireStudentPortalUser,
 } from "./auth";
 import { runInBackground } from "./background";
-import { getVideoById } from "./db";
+import { getVideoById, listVideos } from "./db";
 import { commitChanges } from "./durable-store";
 import {
   err,
@@ -89,10 +91,15 @@ import {
 } from "./security";
 import {
   buildSheetVideoPayload,
+  buildVideoLinks,
   clearUsersInGoogleSheets,
   ensureSpreadsheetSchema,
   querySheetsViaAppsScript,
+  resolvePublicBaseUrl,
   SHEET_SCHEMA,
+  syncBulkToGoogleSheets,
+  syncReviewToGoogleSheets,
+  syncSubmissionToGoogleSheets,
   syncUserToGoogleSheets,
   syncVideoToGoogleSheets,
   testSheetsConnection,
@@ -102,6 +109,7 @@ import {
   announceSubmission,
   handleStudentSubmissionsRequest,
   publishSubmission,
+  syncStudentSummaryToGoogleSheets,
 } from "./student-submissions-api";
 import {
   applyReviewAction,
@@ -1566,10 +1574,50 @@ export async function handlePortalApiRequest(
       runInBackground("review follow-up", async () => {
         if (decided) await notifyOnReviewCompleted(updated, appOrigin);
         const linkedVideo = getVideoById(updated.videoId);
-        if (linkedVideo?.cmsEntryId) {
-          const page = await syncWordPressSubmission(linkedVideo);
-          if (!page.synced) console.warn(`[cms] Review status not published: ${page.reason}`);
+        if (linkedVideo) {
+          const buffer =
+            !linkedVideo.cmsMediaId && (await videoFileExists(linkedVideo.storageKey))
+              ? await readVideoFile(linkedVideo.storageKey).catch(() => undefined)
+              : undefined;
+          const page = await syncWordPressSubmission(
+            linkedVideo,
+            buffer ? { fileBuffer: buffer } : undefined,
+          );
+          if (!page.synced) {
+            console.warn(`[cms] Review status not published: ${page.reason}`);
+          } else if (page.cmsUrl && (!linkedVideo.cmsUrl || !linkedVideo.cmsMediaId)) {
+            updateSubmissionCmsStatus(updated.submissionId, {
+              cmsSyncStatus: page.cmsMediaId ? "synced" : updated.cmsSyncStatus,
+              cmsUrl: page.cmsUrl,
+              ...(page.cmsEntryId ? { cmsEntryId: page.cmsEntryId } : {}),
+              ...(page.cmsMediaId ? { cmsMediaId: page.cmsMediaId } : {}),
+              ...(page.cmsMediaUrl ? { cmsMediaUrl: page.cmsMediaUrl } : {}),
+            });
+            await commitChanges().catch(() => {});
+          }
+          const refreshedVideo = getVideoById(updated.videoId) || linkedVideo;
+          await syncVideoToGoogleSheets(
+            "update",
+            buildSheetVideoPayload(refreshedVideo, appOrigin, updated.submissionId),
+          ).catch(() => {});
         }
+        await syncSubmissionToGoogleSheets("update", updated).catch(() => {});
+        const latestReview = updated.reviewHistory.at(-1);
+        if (latestReview) {
+          await syncReviewToGoogleSheets({
+            reviewId: latestReview.id,
+            submissionId: updated.submissionId,
+            videoId: updated.videoId,
+            reviewerId: latestReview.reviewerId,
+            reviewerName: latestReview.reviewerName,
+            status: latestReview.newStatus,
+            comments: latestReview.comments || updated.comments || "",
+            rejectionReason: latestReview.rejectionReason || updated.rejectionReason || "",
+            createdAt: latestReview.createdAt,
+            updatedAt: updated.updatedAt,
+          }).catch(() => {});
+        }
+        await syncStudentSummaryToGoogleSheets(updated.studentId, appOrigin);
       });
 
       return json({ success: true, submission: updated });
@@ -1588,6 +1636,7 @@ export async function handlePortalApiRequest(
         { ...actor, role: getEffectivePortalRole(actor), ipAddress },
         hasFile ? () => readVideoFile(video.storageKey) : undefined,
       );
+      await commitChanges();
       if (!outcome.published) {
         return err(outcome.submission.cmsSyncError || "CMS sync failed.", 502, {
           submission: outcome.submission,
@@ -1742,9 +1791,38 @@ export async function handlePortalApiRequest(
     return json({ tab, ...result });
   }
 
+  if (pathname === "/api/admin/cms/sheets-sync-all" && method === "POST") {
+    const actor = requireAdminPortalUser(request, ["super_admin"]);
+    const origin = getAppOrigin(request);
+    const result = await syncBulkToGoogleSheets(
+      {
+        users: listRegisteredUsers(),
+        videos: listVideos(),
+        submissions: searchAndFilterSubmissions(),
+      },
+      origin,
+    );
+    writeAuditLog({
+      userId: actor.id,
+      userName: actor.name,
+      userEmail: actor.email,
+      userRole: "super_admin",
+      ipAddress,
+      action: "cms.sheets_sync_all",
+      result: result.synced ? "success" : "failure",
+      entityType: "GoogleSheets",
+      entityId: "bulk",
+      details: result.synced
+        ? `Synchronized ${result.usersCount} users, ${result.videosCount} videos, ${result.submissionsCount} submissions to Google Sheets.`
+        : `Google Sheets bulk sync failed: ${result.reason ?? "Unknown error"}`,
+    });
+    return json({ success: result.synced, ...result }, result.synced ? 200 : 502);
+  }
+
   if (pathname === "/api/admin/cms/sync-student-pages" && method === "POST") {
     const actor = requireAdminPortalUser(request, ["super_admin"]);
     const origin = getAppOrigin(request);
+    const publicBase = resolvePublicBaseUrl(origin) || origin;
     const students = listRegisteredUsers()
       .filter((u) => getEffectivePortalRole(u) === "student")
       .sort((a, b) => (a.id < b.id ? -1 : 1));
@@ -1760,6 +1838,7 @@ export async function handlePortalApiRequest(
       synced: boolean;
       wordpressPageId?: string;
       wordpressPageUrl?: string;
+      portalStudentPageUrl?: string;
       videosSynced: number;
       error?: string;
     }> = [];
@@ -1770,9 +1849,18 @@ export async function handlePortalApiRequest(
         break;
       }
       const pageRes = await ensureStudentWordPressPage(student, origin);
-      const studentVideos = searchAndFilterSubmissions({ studentId: student.id })
-        .map((sub) => getVideoById(sub.videoId))
-        .filter((v): v is VideoRecord => Boolean(v && !v.isSample))
+      const seenVideoIds = new Set<string>();
+      const studentVideos = [
+        ...searchAndFilterSubmissions({ studentId: student.id })
+          .map((sub) => getVideoById(sub.videoId))
+          .filter((v): v is VideoRecord => Boolean(v && !v.isSample && !v.supersededBy)),
+        ...listVideos({ authorId: student.id }).filter((v) => !v.isSample && !v.supersededBy),
+      ]
+        .filter((v) => {
+          if (seenVideoIds.has(v.id)) return false;
+          seenVideoIds.add(v.id);
+          return true;
+        })
         .sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime());
 
       let videosSynced = 0;
@@ -1798,12 +1886,12 @@ export async function handlePortalApiRequest(
           cmsMediaUrl: vidRes.cmsMediaUrl,
           ...(published ? {} : { cmsSyncError: vidRes.reason ?? "No video media in WordPress." }),
         });
-        if (!published) {
+        if (!vidRes.synced && !published) {
           lastError = vidRes.reason || lastError;
           continue;
         }
-        latestPageId = vidRes.cmsEntryId;
-        latestPageUrl = vidRes.cmsUrl;
+        if (vidRes.cmsEntryId) latestPageId = vidRes.cmsEntryId;
+        if (vidRes.cmsUrl) latestPageUrl = vidRes.cmsUrl;
         const refreshed = getVideoById(vid.id);
         if (refreshed) {
           await syncVideoToGoogleSheets(
@@ -1811,11 +1899,12 @@ export async function handlePortalApiRequest(
             buildSheetVideoPayload(refreshed, origin, owner?.submissionId),
           );
         }
-        videosSynced++;
+        if (published) videosSynced++;
       }
 
-      const refreshedStudent = findUserById(student.id) || student;
-      await syncUserToGoogleSheets("update_profile", refreshedStudent).catch(() => {});
+      await commitChanges();
+      await syncStudentSummaryToGoogleSheets(student.id, origin);
+      const portalStudentPageUrl = `${publicBase}/students/${encodeURIComponent(student.id)}`;
 
       results.push({
         studentId: student.id,
@@ -1824,6 +1913,7 @@ export async function handlePortalApiRequest(
         synced: Boolean(latestPageId && latestPageUrl),
         ...(latestPageId ? { wordpressPageId: latestPageId } : {}),
         ...(latestPageUrl ? { wordpressPageUrl: latestPageUrl } : {}),
+        portalStudentPageUrl,
         videosSynced,
         ...(lastError && !latestPageUrl ? { error: lastError } : {}),
       });
@@ -2153,6 +2243,100 @@ export async function handlePortalApiRequest(
     const actor = requireAdminPortalUser(request, ["super_admin", "reviewer"]);
     const updated = markAllNotificationsReadForUser(actor);
     return json({ success: true, updated });
+  }
+
+  const portfolioMatch = pathname.match(/^\/api\/students\/([^/]+)\/portfolio$/);
+  if (portfolioMatch?.[1] && method === "GET") {
+    const viewer = getAuthenticatedUser(request);
+    const requestedId = decodeURIComponent(portfolioMatch[1]);
+    const target =
+      findUserById(requestedId) ??
+      listRegisteredUsers().find(
+        (u) => u.candidateId === requestedId || u.applicationNumber === requestedId,
+      );
+    if (!target) return err("Student not found.", 404);
+
+    const staff = isAdminOrReviewerRole(viewer);
+    const isSelf =
+      viewer.id === target.id ||
+      (Boolean(viewer.candidateId) && viewer.candidateId === target.candidateId);
+    if (!staff && !isSelf) {
+      return err("You can only view your own assessment page.", 403);
+    }
+
+    const origin = getAppOrigin(request);
+    const activeVideos = listVideos({ authorId: target.id }).filter(
+      (v) => !v.isSample && !v.supersededBy,
+    );
+    const studentSubs = searchAndFilterSubmissions({ studentId: target.id });
+
+    const slots = SCREENING_ASSIGNMENTS.map((assignment) => {
+      const sub = studentSubs.find((s) => s.assignmentId === assignment.id);
+      const vid =
+        (sub ? activeVideos.find((v) => v.id === sub.videoId) : undefined) ??
+        activeVideos.find((v) => v.assignmentId === assignment.id);
+      if (!sub && !vid) {
+        return {
+          assignmentId: assignment.id,
+          number: assignment.number,
+          shortTitle: assignment.shortTitle,
+          title: assignment.title,
+          submitted: false,
+          reviewStatus: "Not Submitted",
+        };
+      }
+      const videoId = vid?.id || sub!.videoId;
+      const links = buildVideoLinks({
+        videoId,
+        cmsUrl: vid?.cmsUrl || sub?.cmsUrl,
+        cmsMediaUrl: vid?.cmsMediaUrl || sub?.cmsMediaUrl,
+        appOrigin: origin,
+      });
+      return {
+        assignmentId: assignment.id,
+        number: assignment.number,
+        shortTitle: assignment.shortTitle,
+        title: assignment.title,
+        submitted: true,
+        videoId,
+        submissionId: sub?.submissionId || videoId,
+        videoTitle: sub?.title || vid?.title || assignment.title,
+        durationSec: sub?.durationSec ?? vid?.durationSec ?? 0,
+        submissionMethod: sub?.submissionMethod || vid?.submissionMethod || "recorded",
+        playbackUrl: `/api/videos/${encodeURIComponent(videoId)}/playback`,
+        portalVideoUrl: links.portalVideoUrl,
+        cmsUrl: staff ? vid?.cmsUrl || sub?.cmsUrl : undefined,
+        cmsMediaUrl: staff ? vid?.cmsMediaUrl || sub?.cmsMediaUrl : undefined,
+        cmsSyncStatus: sub?.cmsSyncStatus || vid?.cmsSyncStatus || "pending",
+        reviewStatus: sub?.reviewStatus || vid?.submissionStatus || "Submitted",
+        reviewerName: sub?.reviewerName || vid?.reviewerName,
+        reviewDate: sub?.reviewDate || vid?.reviewDate,
+        comments: sub?.comments || vid?.reviewComments,
+        rejectionReason: sub?.rejectionReason || vid?.rejectionReason,
+        resubmissionCount: sub?.resubmissionCount ?? vid?.resubmissionCount ?? 0,
+        createdAt: sub?.uploadTimestamp || vid?.createdAt || "",
+      };
+    });
+
+    const completedCount = slots.filter((s) => s.submitted).length;
+    return json({
+      student: {
+        id: target.id,
+        candidateId: target.candidateId,
+        name: target.name,
+        email: target.email,
+        phone: target.phone,
+        applicationNumber: target.applicationNumber,
+        year: target.year,
+        semester: target.semester,
+        createdAt: target.createdAt,
+        wordpressPageUrl: staff ? target.wordpressPageUrl : undefined,
+      },
+      viewerRole: staff ? getEffectivePortalRole(viewer) : "student",
+      completedCount,
+      totalAssignments: SCREENING_ASSIGNMENTS.length,
+      slots,
+    });
   }
 
   return null;

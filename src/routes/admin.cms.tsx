@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { createFileRoute } from "@tanstack/react-router";
+import { Link, createFileRoute } from "@tanstack/react-router";
 import { CheckCircle2, Database, ExternalLink, Globe, RefreshCw, XCircle } from "lucide-react";
 import { toast } from "sonner";
 import { DataTable, type Column } from "../components/data-table";
@@ -48,6 +48,7 @@ type StudentPageSyncResult = {
   synced: boolean;
   wordpressPageId?: string;
   wordpressPageUrl?: string;
+  portalStudentPageUrl?: string;
   videosSynced: number;
   error?: string;
 };
@@ -111,6 +112,30 @@ function AdminCmsPage() {
     } else {
       toast.error(
         (result.ok ? result.data.error : result.error) ?? "Google Sheets could not be set up.",
+      );
+    }
+  };
+
+  const handleSyncAllSheets = async () => {
+    setBusy(true);
+    const result = await requestJson<{
+      success: boolean;
+      usersCount?: number;
+      videosCount?: number;
+      submissionsCount?: number;
+      reason?: string;
+      error?: string;
+    }>("/api/admin/cms/sheets-sync-all", { method: "POST" });
+    setBusy(false);
+    if (result.ok && result.data.success) {
+      toast.success(
+        `Synced ${result.data.usersCount ?? 0} users and ${result.data.videosCount ?? 0} videos to Google Sheets.`,
+      );
+      await loadAll();
+    } else {
+      toast.error(
+        (result.ok ? result.data.reason || result.data.error : result.error) ??
+          "Google Sheets full sync failed.",
       );
     }
   };
@@ -277,14 +302,24 @@ function AdminCmsPage() {
                   <code>API_SHARED_SECRET</code> in Google Apps Script Script Properties.
                 </p>
               )}
-            <button
-              type="button"
-              disabled={busy}
-              onClick={handleBootstrap}
-              className="rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800"
-            >
-              Bootstrap / Sync Schema Tabs
-            </button>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleBootstrap()}
+                className="rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-60"
+              >
+                Bootstrap / Sync Schema Tabs
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleSyncAllSheets()}
+                className="rounded-xl bg-emerald-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-60"
+              >
+                Sync All Users & 5 Videos to Sheet
+              </button>
+            </div>
           </div>
         </section>
       )}
@@ -311,21 +346,30 @@ function AdminCmsPage() {
                     {student.error ? ` · ${student.error}` : ""}
                   </p>
                 </div>
-                {student.wordpressPageUrl ? (
-                  <a
-                    href={student.wordpressPageUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 font-semibold text-indigo-700 hover:bg-indigo-100"
+                <div className="flex flex-wrap items-center gap-2">
+                  <Link
+                    to="/admin/students/$studentId"
+                    params={{ studentId: student.studentId }}
+                    className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 font-semibold text-slate-700 hover:bg-slate-100"
                   >
-                    Open Student Page
-                    <ExternalLink className="h-3 w-3" />
-                  </a>
-                ) : (
-                  <span className="rounded-lg bg-amber-50 px-2.5 py-1 font-semibold text-amber-800">
-                    Pending Sync
-                  </span>
-                )}
+                    In-App 5-Video Page
+                  </Link>
+                  {student.wordpressPageUrl ? (
+                    <a
+                      href={student.wordpressPageUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 font-semibold text-indigo-700 hover:bg-indigo-100"
+                    >
+                      Open WordPress Page
+                      <ExternalLink className="h-3 w-3" />
+                    </a>
+                  ) : (
+                    <span className="rounded-lg bg-amber-50 px-2.5 py-1 font-semibold text-amber-800">
+                      Pending Sync
+                    </span>
+                  )}
+                </div>
               </div>
             ))}
           </div>

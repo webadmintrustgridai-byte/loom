@@ -43,6 +43,7 @@ const envKeys = [
   "CMS_WORDPRESS_URL",
   "CMS_WORDPRESS_USERNAME",
   "CMS_WORDPRESS_APP_PASSWORD",
+  "CMS_WORDPRESS_PAGE_STATUS",
   "APPLICATION_BASE_URL",
 ] as const;
 const originalEnv = Object.fromEntries(envKeys.map((key) => [key, process.env[key]]));
@@ -56,8 +57,8 @@ afterEach(() => {
   }
 });
 
-describe("private WordPress submission synchronization", () => {
-  it("creates an idempotent private CMS post without uploading the video file", async () => {
+describe("WordPress submission synchronization", () => {
+  it("creates an idempotent published CMS post without uploading the video file", async () => {
     process.env["CMS_WORDPRESS_URL"] = "https://cms.govenics.com";
     process.env["CMS_WORDPRESS_USERNAME"] = "reviewer";
     process.env["CMS_WORDPRESS_APP_PASSWORD"] = "generated application password";
@@ -96,7 +97,7 @@ describe("private WordPress submission synchronization", () => {
       slug: string;
       content: string;
     };
-    expect(postBody.status).toBe("private");
+    expect(postBody.status).toBe("publish");
     expect(postBody.slug).toBe("student-student-123");
     expect(postBody.content).toContain("Student &lt;One&gt;");
     expect(postRequest?.headers).toHaveProperty("Authorization");

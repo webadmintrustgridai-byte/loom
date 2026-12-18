@@ -423,14 +423,23 @@ function StudentProgress() {
         header: "Details",
         required: true,
         cell: (student) => (
-          <button
-            type="button"
-            onClick={() => setSelectedId(student.id)}
-            className="rounded-lg bg-slate-900 px-3 py-1.5 font-semibold text-white hover:bg-slate-800"
-          >
-            View
-            <span className="sr-only"> {student.name}</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setSelectedId(student.id)}
+              className="rounded-lg bg-slate-900 px-3 py-1.5 font-semibold text-white hover:bg-slate-800"
+            >
+              View
+              <span className="sr-only"> {student.name}</span>
+            </button>
+            <Link
+              to="/admin/students/$studentId"
+              params={{ studentId: student.id }}
+              className="rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1.5 text-xs font-semibold text-indigo-700 hover:bg-indigo-100"
+            >
+              5-Video Page
+            </Link>
+          </div>
         ),
       },
     ],
@@ -538,11 +547,21 @@ function StudentDetails({ student }: { student: StudentRow }) {
           {new Date(student.createdAt).toLocaleDateString()}
         </DialogDescription>
       </div>
-      {student.wordpressPageUrl && (
-        <p className="text-xs">
-          WordPress page: <CmsLink url={student.wordpressPageUrl} status="pending" />
-        </p>
-      )}
+      <div className="flex flex-wrap items-center gap-3 text-xs">
+        <Link
+          to="/admin/students/$studentId"
+          params={{ studentId: student.id }}
+          className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 font-semibold text-indigo-700 hover:bg-indigo-100"
+        >
+          Open Dedicated 5-Video Page
+          <ExternalLink className="h-3 w-3" />
+        </Link>
+        {student.wordpressPageUrl && (
+          <span>
+            WordPress page: <CmsLink url={student.wordpressPageUrl} status="pending" />
+          </span>
+        )}
+      </div>
       <ul className="grid gap-4 md:grid-cols-2">
         {SCREENING_ASSIGNMENTS.map((assignment) => {
           const video = student.assignments[assignment.id];

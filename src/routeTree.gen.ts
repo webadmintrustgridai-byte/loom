@@ -11,6 +11,7 @@
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as AdminRouteImport } from './routes/admin'
+import { Route as CmsRouteImport } from './routes/cms'
 import { Route as ForgotPasswordRouteImport } from './routes/forgot-password'
 import { Route as LoginRouteImport } from './routes/login'
 import { Route as ResetPasswordRouteImport } from './routes/reset-password'
@@ -34,9 +35,12 @@ import { Route as StudentProfileRouteImport } from './routes/student.profile'
 import { Route as StudentRecordRouteImport } from './routes/student.record'
 import { Route as StudentSignupRouteImport } from './routes/student.signup'
 import { Route as StudentUploadRouteImport } from './routes/student.upload'
+import { Route as StudentsStudentIdRouteImport } from './routes/students.$studentId'
 import { Route as VideosVideoIdRouteImport } from './routes/videos.$videoId'
 import { Route as AdminReviewsIndexRouteImport } from './routes/admin.reviews.index'
 import { Route as AdminReviewsSubmissionIdRouteImport } from './routes/admin.reviews.$submissionId'
+import { Route as AdminStudentsIndexRouteImport } from './routes/admin.students.index'
+import { Route as AdminStudentsStudentIdRouteImport } from './routes/admin.students.$studentId'
 import { Route as StudentSubmissionsIndexRouteImport } from './routes/student.submissions.index'
 import { Route as StudentSubmissionsSubmissionIdRouteImport } from './routes/student.submissions.$submissionId'
 import { Route as StudentAssignmentsAssignmentIdRecordRouteImport } from './routes/student.assignments.$assignmentId.record'
@@ -49,6 +53,11 @@ const IndexRoute = IndexRouteImport.update({
 const AdminRoute = AdminRouteImport.update({
   id: '/admin',
   path: '/admin',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const CmsRoute = CmsRouteImport.update({
+  id: '/cms',
+  path: '/cms',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ForgotPasswordRoute = ForgotPasswordRouteImport.update({
@@ -166,6 +175,11 @@ const StudentUploadRoute = StudentUploadRouteImport.update({
   path: '/upload',
   getParentRoute: () => StudentRoute,
 } as any)
+const StudentsStudentIdRoute = StudentsStudentIdRouteImport.update({
+  id: '/students/$studentId',
+  path: '/students/$studentId',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const VideosVideoIdRoute = VideosVideoIdRouteImport.update({
   id: '/videos/$videoId',
   path: '/videos/$videoId',
@@ -182,6 +196,16 @@ const AdminReviewsSubmissionIdRoute =
     path: '/reviews/$submissionId',
     getParentRoute: () => AdminRoute,
   } as any)
+const AdminStudentsIndexRoute = AdminStudentsIndexRouteImport.update({
+  id: '/students/',
+  path: '/students/',
+  getParentRoute: () => AdminRoute,
+} as any)
+const AdminStudentsStudentIdRoute = AdminStudentsStudentIdRouteImport.update({
+  id: '/students/$studentId',
+  path: '/students/$studentId',
+  getParentRoute: () => AdminRoute,
+} as any)
 const StudentSubmissionsIndexRoute = StudentSubmissionsIndexRouteImport.update({
   id: '/submissions/',
   path: '/submissions/',
@@ -203,6 +227,7 @@ const StudentAssignmentsAssignmentIdRecordRoute =
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/admin': typeof AdminRouteWithChildren
+  '/cms': typeof CmsRoute
   '/forgot-password': typeof ForgotPasswordRoute
   '/login': typeof LoginRoute
   '/reset-password': typeof ResetPasswordRoute
@@ -224,17 +249,21 @@ export interface FileRoutesByFullPath {
   '/student/record': typeof StudentRecordRoute
   '/student/signup': typeof StudentSignupRoute
   '/student/upload': typeof StudentUploadRoute
+  '/students/$studentId': typeof StudentsStudentIdRoute
   '/videos/$videoId': typeof VideosVideoIdRoute
   '/admin/': typeof AdminIndexRoute
   '/student/': typeof StudentIndexRoute
   '/admin/reviews/$submissionId': typeof AdminReviewsSubmissionIdRoute
+  '/admin/students/$studentId': typeof AdminStudentsStudentIdRoute
   '/student/submissions/$submissionId': typeof StudentSubmissionsSubmissionIdRoute
   '/admin/reviews/': typeof AdminReviewsIndexRoute
+  '/admin/students/': typeof AdminStudentsIndexRoute
   '/student/submissions/': typeof StudentSubmissionsIndexRoute
   '/student/assignments/$assignmentId/record': typeof StudentAssignmentsAssignmentIdRecordRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
+  '/cms': typeof CmsRoute
   '/forgot-password': typeof ForgotPasswordRoute
   '/login': typeof LoginRoute
   '/reset-password': typeof ResetPasswordRoute
@@ -255,12 +284,15 @@ export interface FileRoutesByTo {
   '/student/record': typeof StudentRecordRoute
   '/student/signup': typeof StudentSignupRoute
   '/student/upload': typeof StudentUploadRoute
+  '/students/$studentId': typeof StudentsStudentIdRoute
   '/videos/$videoId': typeof VideosVideoIdRoute
   '/admin': typeof AdminIndexRoute
   '/student': typeof StudentIndexRoute
   '/admin/reviews/$submissionId': typeof AdminReviewsSubmissionIdRoute
+  '/admin/students/$studentId': typeof AdminStudentsStudentIdRoute
   '/student/submissions/$submissionId': typeof StudentSubmissionsSubmissionIdRoute
   '/admin/reviews': typeof AdminReviewsIndexRoute
+  '/admin/students': typeof AdminStudentsIndexRoute
   '/student/submissions': typeof StudentSubmissionsIndexRoute
   '/student/assignments/$assignmentId/record': typeof StudentAssignmentsAssignmentIdRecordRoute
 }
@@ -268,6 +300,7 @@ export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
   '/admin': typeof AdminRouteWithChildren
+  '/cms': typeof CmsRoute
   '/forgot-password': typeof ForgotPasswordRoute
   '/login': typeof LoginRoute
   '/reset-password': typeof ResetPasswordRoute
@@ -289,12 +322,15 @@ export interface FileRoutesById {
   '/student/record': typeof StudentRecordRoute
   '/student/signup': typeof StudentSignupRoute
   '/student/upload': typeof StudentUploadRoute
+  '/students/$studentId': typeof StudentsStudentIdRoute
   '/videos/$videoId': typeof VideosVideoIdRoute
   '/admin/': typeof AdminIndexRoute
   '/student/': typeof StudentIndexRoute
   '/admin/reviews/$submissionId': typeof AdminReviewsSubmissionIdRoute
+  '/admin/students/$studentId': typeof AdminStudentsStudentIdRoute
   '/student/submissions/$submissionId': typeof StudentSubmissionsSubmissionIdRoute
   '/admin/reviews/': typeof AdminReviewsIndexRoute
+  '/admin/students/': typeof AdminStudentsIndexRoute
   '/student/submissions/': typeof StudentSubmissionsIndexRoute
   '/student/assignments/$assignmentId/record': typeof StudentAssignmentsAssignmentIdRecordRoute
 }
@@ -303,6 +339,7 @@ export interface FileRouteTypes {
   fullPaths:
     | '/'
     | '/admin'
+    | '/cms'
     | '/forgot-password'
     | '/login'
     | '/reset-password'
@@ -324,17 +361,21 @@ export interface FileRouteTypes {
     | '/student/record'
     | '/student/signup'
     | '/student/upload'
+    | '/students/$studentId'
     | '/videos/$videoId'
     | '/admin/'
     | '/student/'
     | '/admin/reviews/$submissionId'
+    | '/admin/students/$studentId'
     | '/student/submissions/$submissionId'
     | '/admin/reviews/'
+    | '/admin/students/'
     | '/student/submissions/'
     | '/student/assignments/$assignmentId/record'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
+    | '/cms'
     | '/forgot-password'
     | '/login'
     | '/reset-password'
@@ -355,18 +396,22 @@ export interface FileRouteTypes {
     | '/student/record'
     | '/student/signup'
     | '/student/upload'
+    | '/students/$studentId'
     | '/videos/$videoId'
     | '/admin'
     | '/student'
     | '/admin/reviews/$submissionId'
+    | '/admin/students/$studentId'
     | '/student/submissions/$submissionId'
     | '/admin/reviews'
+    | '/admin/students'
     | '/student/submissions'
     | '/student/assignments/$assignmentId/record'
   id:
     | '__root__'
     | '/'
     | '/admin'
+    | '/cms'
     | '/forgot-password'
     | '/login'
     | '/reset-password'
@@ -388,12 +433,15 @@ export interface FileRouteTypes {
     | '/student/record'
     | '/student/signup'
     | '/student/upload'
+    | '/students/$studentId'
     | '/videos/$videoId'
     | '/admin/'
     | '/student/'
     | '/admin/reviews/$submissionId'
+    | '/admin/students/$studentId'
     | '/student/submissions/$submissionId'
     | '/admin/reviews/'
+    | '/admin/students/'
     | '/student/submissions/'
     | '/student/assignments/$assignmentId/record'
   fileRoutesById: FileRoutesById
@@ -401,11 +449,13 @@ export interface FileRouteTypes {
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   AdminRoute: typeof AdminRouteWithChildren
+  CmsRoute: typeof CmsRoute
   ForgotPasswordRoute: typeof ForgotPasswordRoute
   LoginRoute: typeof LoginRoute
   ResetPasswordRoute: typeof ResetPasswordRoute
   SignupRoute: typeof SignupRoute
   StudentRoute: typeof StudentRouteWithChildren
+  StudentsStudentIdRoute: typeof StudentsStudentIdRoute
   VideosVideoIdRoute: typeof VideosVideoIdRoute
 }
 
@@ -423,6 +473,13 @@ declare module '@tanstack/react-router' {
       path: '/admin'
       fullPath: '/admin'
       preLoaderRoute: typeof AdminRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/cms': {
+      id: '/cms'
+      path: '/cms'
+      fullPath: '/cms'
+      preLoaderRoute: typeof CmsRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/forgot-password': {
@@ -586,6 +643,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof StudentUploadRouteImport
       parentRoute: typeof StudentRoute
     }
+    '/students/$studentId': {
+      id: '/students/$studentId'
+      path: '/students/$studentId'
+      fullPath: '/students/$studentId'
+      preLoaderRoute: typeof StudentsStudentIdRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/videos/$videoId': {
       id: '/videos/$videoId'
       path: '/videos/$videoId'
@@ -605,6 +669,20 @@ declare module '@tanstack/react-router' {
       path: '/reviews/$submissionId'
       fullPath: '/admin/reviews/$submissionId'
       preLoaderRoute: typeof AdminReviewsSubmissionIdRouteImport
+      parentRoute: typeof AdminRoute
+    }
+    '/admin/students/': {
+      id: '/admin/students/'
+      path: '/students'
+      fullPath: '/admin/students/'
+      preLoaderRoute: typeof AdminStudentsIndexRouteImport
+      parentRoute: typeof AdminRoute
+    }
+    '/admin/students/$studentId': {
+      id: '/admin/students/$studentId'
+      path: '/students/$studentId'
+      fullPath: '/admin/students/$studentId'
+      preLoaderRoute: typeof AdminStudentsStudentIdRouteImport
       parentRoute: typeof AdminRoute
     }
     '/student/submissions/': {
@@ -643,7 +721,9 @@ interface AdminRouteChildren {
   AdminUsersRoute: typeof AdminUsersRoute
   AdminIndexRoute: typeof AdminIndexRoute
   AdminReviewsSubmissionIdRoute: typeof AdminReviewsSubmissionIdRoute
+  AdminStudentsStudentIdRoute: typeof AdminStudentsStudentIdRoute
   AdminReviewsIndexRoute: typeof AdminReviewsIndexRoute
+  AdminStudentsIndexRoute: typeof AdminStudentsIndexRoute
 }
 
 const AdminRouteChildren: AdminRouteChildren = {
@@ -658,7 +738,9 @@ const AdminRouteChildren: AdminRouteChildren = {
   AdminUsersRoute: AdminUsersRoute,
   AdminIndexRoute: AdminIndexRoute,
   AdminReviewsSubmissionIdRoute: AdminReviewsSubmissionIdRoute,
+  AdminStudentsStudentIdRoute: AdminStudentsStudentIdRoute,
   AdminReviewsIndexRoute: AdminReviewsIndexRoute,
+  AdminStudentsIndexRoute: AdminStudentsIndexRoute,
 }
 
 const AdminRouteWithChildren = AdminRoute._addFileChildren(AdminRouteChildren)
@@ -698,11 +780,13 @@ const StudentRouteWithChildren =
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   AdminRoute: AdminRouteWithChildren,
+  CmsRoute: CmsRoute,
   ForgotPasswordRoute: ForgotPasswordRoute,
   LoginRoute: LoginRoute,
   ResetPasswordRoute: ResetPasswordRoute,
   SignupRoute: SignupRoute,
   StudentRoute: StudentRouteWithChildren,
+  StudentsStudentIdRoute: StudentsStudentIdRoute,
   VideosVideoIdRoute: VideosVideoIdRoute,
 }
 export const routeTree = rootRouteImport

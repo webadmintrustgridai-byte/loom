@@ -18,7 +18,7 @@ import { bytesSource, readContainerDuration, type ByteSource } from "../lib/vide
 import { writeAuditLog } from "./audit-logs";
 import { requireStudentPortalUser } from "./auth";
 import { runInBackground } from "./background";
-import { createVideo, deleteVideo, getVideoById, updateVideo } from "./db";
+import { createVideo, deleteVideo, getVideoById, listVideos, updateVideo } from "./db";
 import { commitChanges, DurableConflictError } from "./durable-store";
 import { err, getAppOrigin, json, readJsonObject, text, tooManyRequests } from "./http";
 import {
@@ -29,7 +29,12 @@ import {
 import { isObjectStorageConfigured } from "./object-storage";
 import { isSupabaseStorageConfigured } from "./supabase-storage";
 import { checkRateLimit, extractClientIp, sanitizePlainText } from "./security";
-import { buildSheetVideoPayload, syncVideoToGoogleSheets } from "./sheets";
+import {
+  buildRichSheetUserPayload,
+  buildSheetVideoPayload,
+  syncUserToGoogleSheets,
+  syncVideoToGoogleSheets,
+} from "./sheets";
 import {
   createDirectUploadUrl,
   createUploadTicket,
@@ -59,6 +64,7 @@ import {
   findStudentByApplicationNumber,
   findStudentByPhone,
   findUserById,
+  toSafeUser,
   updateRegisteredUser,
 } from "./users";
 import { syncWordPressSubmission } from "./wordpress";
@@ -312,6 +318,27 @@ async function thankStudentWhenComplete(
   });
 }
 
+/** Syncs a student's latest profile, all 5 video links, per-video statuses, and completion analytics to Sheets. */
+export async function syncStudentSummaryToGoogleSheets(
+  studentId: string,
+  appOrigin: string,
+): Promise<void> {
+  const user = findUserById(studentId);
+  if (!user) return;
+  const studentVideos = listVideos({ authorId: studentId });
+  const studentSubs = searchAndFilterSubmissions({ studentId });
+  const richUser = buildRichSheetUserPayload(
+    toSafeUser(user),
+    studentVideos,
+    studentSubs,
+    appOrigin,
+  );
+  const res = await syncUserToGoogleSheets("update_profile", richUser);
+  if (!res.synced) {
+    console.warn(`[sheets] Student summary row not synced for ${user.email}: ${res.reason}`);
+  }
+}
+
 /** Spreadsheet updates and emails, which a student should not have to wait for. */
 export function announceSubmission(
   submission: SubmissionRecord,
@@ -327,6 +354,7 @@ export function announceSubmission(
       );
       if (!result.synced) console.warn(`[sheets] Video row not synced: ${result.reason}`);
     }
+    await syncStudentSummaryToGoogleSheets(submission.studentId, appOrigin);
     if (options.isNew) await notifyOnSubmissionCreated(submission, appOrigin);
     if (options.published) {
       await notifyOnCmsLinkGenerated(submission, appOrigin);

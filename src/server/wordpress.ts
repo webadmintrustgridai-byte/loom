@@ -39,9 +39,15 @@ type WordPressConfig = {
   authorization: string;
   appUrl: string;
   uploadMedia: boolean;
+  pageStatus: "publish" | "private";
   webhookUrl: string;
   webhookSecret: string;
 };
+
+export function resolveWordPressPageStatus(): "publish" | "private" {
+  const raw = process.env["CMS_WORDPRESS_PAGE_STATUS"]?.trim().toLowerCase();
+  return raw === "private" ? "private" : "publish";
+}
 
 function getWordPressConfig(): WordPressConfig | null {
   const cmsUrl = process.env["CMS_WORDPRESS_URL"]?.trim();
@@ -85,6 +91,7 @@ function getWordPressConfig(): WordPressConfig | null {
     )}`,
     appUrl: appUrl.replace(/\/$/, ""),
     uploadMedia: process.env["CMS_WORDPRESS_UPLOAD_MEDIA"] !== "false",
+    pageStatus: resolveWordPressPageStatus(),
     webhookUrl: process.env["CMS_WEBHOOK_URL"]?.trim() || "",
     webhookSecret: process.env["CMS_WEBHOOK_SECRET"]?.trim() || "",
   };
@@ -466,12 +473,23 @@ function mergeStudentPageContent(
     new RegExp(`${escapeRegExp(EVALUATION_MARKER)}[\\s\\S]*$`),
   );
 
+  const videoSectionLines = [1, 2, 3, 4, 5].map((num) => {
+    const matchBlock = existingBlocks.find((b) => b.order === num);
+    if (matchBlock) return matchBlock.html;
+    return [
+      `<section class="trustgrid-video-assessment trustgrid-video-pending" data-assignment-order="${num}">`,
+      `<h3>Video ${num}</h3>`,
+      `<p><strong>Status:</strong> Pending submission</p>`,
+      `</section>`,
+    ].join("\n");
+  });
+  const extraBlocks = existingBlocks.filter((b) => b.order < 1 || b.order > 5).map((b) => b.html);
+
   const videosSection = [
     VIDEOS_HEADER_MARKER,
-    `<h2>Video Assessments</h2>`,
-    existingBlocks.length > 0
-      ? existingBlocks.map((b) => b.html).join("\n")
-      : `<p>No assessment videos submitted yet.</p>`,
+    `<h2>Video Assessments (5 Assessment Slots)</h2>`,
+    ...videoSectionLines,
+    ...extraBlocks,
   ].join("\n");
 
   const assignmentsSection = assignmentsMatch
@@ -517,7 +535,24 @@ async function ensureParentPage(
 
   const parentPages = (await lookup.response.json()) as WordPressPage[];
   if (Array.isArray(parentPages) && parentPages[0]) {
-    return { parentPage: parentPages[0] };
+    const existingParent = parentPages[0];
+    if (existingParent.status && existingParent.status !== config.pageStatus) {
+      const upgraded = await wordpressRequest(
+        config,
+        `${config.pagesApiUrl}/${existingParent.id}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ status: config.pageStatus }),
+        },
+        15_000,
+        sessionRef,
+      );
+      if (upgraded.response?.ok) {
+        return { parentPage: (await upgraded.response.json()) as WordPressPage };
+      }
+    }
+    return { parentPage: existingParent };
   }
 
   const created = await wordpressRequest(
@@ -529,7 +564,7 @@ async function ensureParentPage(
       body: JSON.stringify({
         title: config.parentTitle,
         slug: config.parentSlug,
-        status: "private",
+        status: config.pageStatus,
         content: "<p>Dedicated per-candidate assessment workspace managed by TRUSTGRID.</p>",
         comment_status: "closed",
         ping_status: "closed",
@@ -689,7 +724,7 @@ export async function ensureStudentWordPressPage(
           body: JSON.stringify({
             title: `Student ${candidateId} – ${user.name}`,
             slug,
-            status: "private",
+            status: effectiveConfig.pageStatus,
             parent: parentRes.parentPage.id,
             content: initialContent,
             comment_status: "closed",
@@ -707,6 +742,21 @@ export async function ensureStudentWordPressPage(
         };
       }
       studentPage = (await created.response.json()) as WordPressPage;
+    } else if (studentPage.status && studentPage.status !== effectiveConfig.pageStatus) {
+      const upgraded = await wordpressRequest(
+        effectiveConfig,
+        `${effectiveConfig.pagesApiUrl}/${studentPage.id}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ status: effectiveConfig.pageStatus }),
+        },
+        15_000,
+        sessionRef,
+      );
+      if (upgraded.response?.ok) {
+        studentPage = (await upgraded.response.json()) as WordPressPage;
+      }
     }
 
     if (!studentPage.id || !studentPage.link) {
@@ -849,7 +899,7 @@ export async function syncWordPressSubmission(
           body: JSON.stringify({
             title: `Student ${candidateId} – ${profile?.name || video.author.name}`,
             slug,
-            status: "private",
+            status: config.pageStatus,
             parent: parentRes.parentPage.id,
             content: nextContent,
             comment_status: "closed",
@@ -868,14 +918,17 @@ export async function syncWordPressSubmission(
       studentPage = (await createPage.response.json()) as WordPressPage;
       pageId = studentPage.id;
       pageUrl = studentPage.link;
-    } else if (nextContent !== existingRaw) {
+    } else if (nextContent !== existingRaw || (studentPage.status && studentPage.status !== config.pageStatus)) {
       const updatePage = await wordpressRequest(
         config,
         `${config.pagesApiUrl}/${studentPage.id}`,
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ content: nextContent }),
+          body: JSON.stringify({
+            content: nextContent,
+            status: config.pageStatus,
+          }),
         },
         15_000,
         sessionRef,

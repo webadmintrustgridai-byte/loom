@@ -1,7 +1,8 @@
 import crypto from "node:crypto";
+import { SCREENING_ASSIGNMENTS } from "../lib/assignments";
 import { fetchWithTimeout } from "./background";
 import { centralAuth, isCentralAuthEnabled } from "./central-auth";
-import type { VideoRecord } from "./types";
+import type { SubmissionRecord, VideoRecord } from "./types";
 
 export const SHEET_SCHEMA = {
   Users: [
@@ -32,6 +33,19 @@ export const SHEET_SCHEMA = {
     "registration_date",
     "application_status",
     "last_updated",
+    "video_1_status",
+    "video_2_status",
+    "video_3_status",
+    "video_4_status",
+    "video_5_status",
+    "assessment_taken",
+    "approved_videos",
+    "pending_videos",
+    "rejected_videos",
+    "resubmission_videos",
+    "completion_status",
+    "completed_topics",
+    "portal_student_page_url",
   ],
   Videos: [
     "video_id",
@@ -201,6 +215,26 @@ export type SheetUserPayload = {
   applicationStatus?: string | undefined;
   wordpressPageId?: string | undefined;
   wordpressPageUrl?: string | undefined;
+  portalStudentPageUrl?: string | undefined;
+  completedVideos?: number | undefined;
+  video1Link?: string | undefined;
+  video2Link?: string | undefined;
+  video3Link?: string | undefined;
+  video4Link?: string | undefined;
+  video5Link?: string | undefined;
+  allVideoLinks?: string | undefined;
+  video1Status?: string | undefined;
+  video2Status?: string | undefined;
+  video3Status?: string | undefined;
+  video4Status?: string | undefined;
+  video5Status?: string | undefined;
+  assessmentTaken?: string | undefined;
+  approvedVideos?: number | undefined;
+  pendingVideos?: number | undefined;
+  rejectedVideos?: number | undefined;
+  resubmissionVideos?: number | undefined;
+  completionStatus?: string | undefined;
+  completedTopics?: string | undefined;
   createdAt?: string | undefined;
   updatedAt?: string | undefined;
   lastUpdated?: string | undefined;
@@ -1056,6 +1090,30 @@ export async function syncUserToGoogleSheets(
     applicationStatus: user.applicationStatus || "Registered",
     wordpressPageId: user.wordpressPageId || "",
     wordpressPageUrl: user.wordpressPageUrl || "",
+    ...(user.portalStudentPageUrl !== undefined
+      ? { portalStudentPageUrl: user.portalStudentPageUrl }
+      : {}),
+    ...(user.completedVideos !== undefined ? { completedVideos: user.completedVideos } : {}),
+    ...(user.video1Link !== undefined ? { video1Link: user.video1Link } : {}),
+    ...(user.video2Link !== undefined ? { video2Link: user.video2Link } : {}),
+    ...(user.video3Link !== undefined ? { video3Link: user.video3Link } : {}),
+    ...(user.video4Link !== undefined ? { video4Link: user.video4Link } : {}),
+    ...(user.video5Link !== undefined ? { video5Link: user.video5Link } : {}),
+    ...(user.allVideoLinks !== undefined ? { allVideoLinks: user.allVideoLinks } : {}),
+    ...(user.video1Status !== undefined ? { video1Status: user.video1Status } : {}),
+    ...(user.video2Status !== undefined ? { video2Status: user.video2Status } : {}),
+    ...(user.video3Status !== undefined ? { video3Status: user.video3Status } : {}),
+    ...(user.video4Status !== undefined ? { video4Status: user.video4Status } : {}),
+    ...(user.video5Status !== undefined ? { video5Status: user.video5Status } : {}),
+    ...(user.assessmentTaken !== undefined ? { assessmentTaken: user.assessmentTaken } : {}),
+    ...(user.approvedVideos !== undefined ? { approvedVideos: user.approvedVideos } : {}),
+    ...(user.pendingVideos !== undefined ? { pendingVideos: user.pendingVideos } : {}),
+    ...(user.rejectedVideos !== undefined ? { rejectedVideos: user.rejectedVideos } : {}),
+    ...(user.resubmissionVideos !== undefined
+      ? { resubmissionVideos: user.resubmissionVideos }
+      : {}),
+    ...(user.completionStatus !== undefined ? { completionStatus: user.completionStatus } : {}),
+    ...(user.completedTopics !== undefined ? { completedTopics: user.completedTopics } : {}),
     createdAt: user.createdAt || nowIso,
     lastUpdated: user.lastUpdated || user.updatedAt || nowIso,
   };
@@ -1068,37 +1126,55 @@ export async function syncUserToGoogleSheets(
   }
 
   try {
+    const fullRow: Record<string, unknown> = {
+      user_id: user.id,
+      candidate_id: user.candidateId || "",
+      full_name: user.name,
+      email: user.email,
+      phone: user.phone || "",
+      date_of_birth: user.dateOfBirth || "",
+      registration_date: user.registrationDate || user.createdAt || nowIso,
+      year: user.year || "",
+      semester: user.semester || "",
+      application_number: user.applicationNumber || "",
+      organization: user.organization || "",
+      designation: user.designation || "",
+      role: user.role,
+      account_status: user.accountStatus || "active",
+      application_status: user.applicationStatus || "Registered",
+      created_at: user.createdAt || nowIso,
+      updated_at: user.updatedAt || nowIso,
+      last_updated: user.lastUpdated || user.updatedAt || nowIso,
+      wordpress_page_id: user.wordpressPageId || "",
+      wordpress_page_url: user.wordpressPageUrl || "",
+      portal_student_page_url: user.portalStudentPageUrl || "",
+      completed_videos: user.completedVideos ?? 0,
+      video_1_link: user.video1Link || "",
+      video_2_link: user.video2Link || "",
+      video_3_link: user.video3Link || "",
+      video_4_link: user.video4Link || "",
+      video_5_link: user.video5Link || "",
+      all_video_links: user.allVideoLinks || "",
+      video_1_status: user.video1Status || "",
+      video_2_status: user.video2Status || "",
+      video_3_status: user.video3Status || "",
+      video_4_status: user.video4Status || "",
+      video_5_status: user.video5Status || "",
+      assessment_taken: user.assessmentTaken || "",
+      approved_videos: user.approvedVideos ?? 0,
+      pending_videos: user.pendingVideos ?? 0,
+      rejected_videos: user.rejectedVideos ?? 0,
+      resubmission_videos: user.resubmissionVideos ?? 0,
+      completion_status: user.completionStatus || "",
+      completed_topics: user.completedTopics || "",
+    };
+
     if (action === "delete") {
       await deleteRecord("Users", "user_id", user.id);
     } else if (action === "register") {
-      await insertRecord(
-        "Users",
-        {
-          user_id: user.id,
-          candidate_id: user.candidateId || "",
-          full_name: user.name,
-          email: user.email,
-          phone: user.phone || "",
-          date_of_birth: user.dateOfBirth || "",
-          registration_date: user.registrationDate || user.createdAt || nowIso,
-          year: user.year || "",
-          semester: user.semester || "",
-          application_number: user.applicationNumber || "",
-          organization: user.organization || "",
-          designation: user.designation || "",
-          role: user.role,
-          account_status: user.accountStatus || "active",
-          application_status: user.applicationStatus || "Registered",
-          created_at: user.createdAt || nowIso,
-          updated_at: user.updatedAt || nowIso,
-          last_updated: user.lastUpdated || user.updatedAt || nowIso,
-          wordpress_page_id: user.wordpressPageId || "",
-          wordpress_page_url: user.wordpressPageUrl || "",
-        },
-        ["email"],
-      );
+      await insertRecord("Users", fullRow, ["email"]);
     } else {
-      await updateRecord("Users", "user_id", user.id, {
+      const updates: Record<string, unknown> = {
         ...(user.candidateId ? { candidate_id: user.candidateId } : {}),
         full_name: user.name,
         phone: user.phone || "",
@@ -1117,7 +1193,35 @@ export async function syncUserToGoogleSheets(
         ...(user.wordpressPageUrl !== undefined
           ? { wordpress_page_url: user.wordpressPageUrl }
           : {}),
-      });
+        ...(user.portalStudentPageUrl !== undefined
+          ? { portal_student_page_url: user.portalStudentPageUrl }
+          : {}),
+        ...(user.completedVideos !== undefined ? { completed_videos: user.completedVideos } : {}),
+        ...(user.video1Link !== undefined ? { video_1_link: user.video1Link } : {}),
+        ...(user.video2Link !== undefined ? { video_2_link: user.video2Link } : {}),
+        ...(user.video3Link !== undefined ? { video_3_link: user.video3Link } : {}),
+        ...(user.video4Link !== undefined ? { video_4_link: user.video4Link } : {}),
+        ...(user.video5Link !== undefined ? { video_5_link: user.video5Link } : {}),
+        ...(user.allVideoLinks !== undefined ? { all_video_links: user.allVideoLinks } : {}),
+        ...(user.video1Status !== undefined ? { video_1_status: user.video1Status } : {}),
+        ...(user.video2Status !== undefined ? { video_2_status: user.video2Status } : {}),
+        ...(user.video3Status !== undefined ? { video_3_status: user.video3Status } : {}),
+        ...(user.video4Status !== undefined ? { video_4_status: user.video4Status } : {}),
+        ...(user.video5Status !== undefined ? { video_5_status: user.video5Status } : {}),
+        ...(user.assessmentTaken !== undefined ? { assessment_taken: user.assessmentTaken } : {}),
+        ...(user.approvedVideos !== undefined ? { approved_videos: user.approvedVideos } : {}),
+        ...(user.pendingVideos !== undefined ? { pending_videos: user.pendingVideos } : {}),
+        ...(user.rejectedVideos !== undefined ? { rejected_videos: user.rejectedVideos } : {}),
+        ...(user.resubmissionVideos !== undefined
+          ? { resubmission_videos: user.resubmissionVideos }
+          : {}),
+        ...(user.completionStatus !== undefined ? { completion_status: user.completionStatus } : {}),
+        ...(user.completedTopics !== undefined ? { completed_topics: user.completedTopics } : {}),
+      };
+      const updated = await updateRecord("Users", "user_id", user.id, updates);
+      if (!updated) {
+        await insertRecord("Users", fullRow, ["email"]);
+      }
     }
 
     await insertRecord("ActivityLogs", {
@@ -1847,4 +1951,231 @@ export async function querySheetsViaAppsScript(
       error: err instanceof Error ? err.message : "Apps Script query failed.",
     };
   }
+}
+
+function slotStatusText(submission?: SubmissionRecord, video?: VideoRecord): string {
+  const reviewStatus = submission?.reviewStatus || video?.submissionStatus || "";
+  if (reviewStatus) return reviewStatus;
+  if (video?.cmsSyncStatus === "synced" || submission?.cmsSyncStatus === "synced") {
+    return "Submitted (CMS Synced)";
+  }
+  return "Submitted";
+}
+
+export function buildRichSheetUserPayload(
+  user: SheetUserPayload,
+  videos: VideoRecord[],
+  submissions: SubmissionRecord[],
+  appOrigin?: string,
+): SheetUserPayload {
+  const base = resolvePublicBaseUrl(appOrigin);
+  const portalStudentPageUrl = base
+    ? `${base}/students/${encodeURIComponent(user.id)}`
+    : `/students/${encodeURIComponent(user.id)}`;
+
+  const activeVideos = videos.filter((v) => !v.isSample && !v.supersededBy);
+  const slotLinks: string[] = [];
+  const slotStatuses: string[] = [];
+  const completedTopicNames: string[] = [];
+  const allLinks: string[] = [];
+  let completedVideos = 0;
+  let approvedVideos = 0;
+  let pendingVideos = 0;
+  let rejectedVideos = 0;
+  let resubmissionVideos = 0;
+
+  for (const assignment of SCREENING_ASSIGNMENTS) {
+    const matchedSub = submissions.find((s) => s.assignmentId === assignment.id);
+    const matchedVid =
+      (matchedSub ? activeVideos.find((v) => v.id === matchedSub.videoId) : undefined) ??
+      activeVideos.find((v) => v.assignmentId === assignment.id);
+
+    if (!matchedSub && !matchedVid) {
+      slotLinks.push("");
+      slotStatuses.push("Not Submitted");
+      continue;
+    }
+
+    completedVideos++;
+    completedTopicNames.push(`${assignment.number}. ${assignment.shortTitle}`);
+    const videoId = matchedVid?.id || matchedSub!.videoId;
+    const links = buildVideoLinks({
+      videoId,
+      cmsUrl: matchedVid?.cmsUrl || matchedSub?.cmsUrl,
+      cmsMediaUrl: matchedVid?.cmsMediaUrl || matchedSub?.cmsMediaUrl,
+      appOrigin,
+    });
+    const status = slotStatusText(matchedSub, matchedVid);
+    slotLinks.push(links.videoLink);
+    slotStatuses.push(status);
+    allLinks.push(`Video ${assignment.number} (${assignment.shortTitle}) [${status}]: ${links.videoLink}`);
+
+    if (status === "Approved") approvedVideos++;
+    else if (status === "Rejected") rejectedVideos++;
+    else if (status === "Reupload Required") resubmissionVideos++;
+    else pendingVideos++;
+  }
+
+  const completionStatus =
+    completedVideos >= SCREENING_ASSIGNMENTS.length
+      ? `Completed (${completedVideos}/${SCREENING_ASSIGNMENTS.length})`
+      : completedVideos > 0
+        ? `In Progress (${completedVideos}/${SCREENING_ASSIGNMENTS.length})`
+        : `Not Started (0/${SCREENING_ASSIGNMENTS.length})`;
+
+  return {
+    ...user,
+    portalStudentPageUrl,
+    completedVideos,
+    video1Link: slotLinks[0] || "",
+    video2Link: slotLinks[1] || "",
+    video3Link: slotLinks[2] || "",
+    video4Link: slotLinks[3] || "",
+    video5Link: slotLinks[4] || "",
+    video1Status: slotStatuses[0] || "Not Submitted",
+    video2Status: slotStatuses[1] || "Not Submitted",
+    video3Status: slotStatuses[2] || "Not Submitted",
+    video4Status: slotStatuses[3] || "Not Submitted",
+    video5Status: slotStatuses[4] || "Not Submitted",
+    allVideoLinks: allLinks.join("\n"),
+    assessmentTaken: completedVideos > 0 ? "Yes" : "No",
+    approvedVideos,
+    pendingVideos,
+    rejectedVideos,
+    resubmissionVideos,
+    completionStatus,
+    completedTopics: completedTopicNames.join(", "),
+  };
+}
+
+export async function syncBulkToGoogleSheets(
+  input: {
+    users: SheetUserPayload[];
+    videos: VideoRecord[];
+    submissions: SubmissionRecord[];
+  },
+  appOrigin?: string,
+): Promise<{
+  synced: boolean;
+  usersCount: number;
+  videosCount: number;
+  submissionsCount: number;
+  reviewsCount: number;
+  reason?: string;
+}> {
+  const activeVideos = input.videos.filter((v) => !v.isSample && !v.supersededBy);
+  const subByVideoId = new Map<string, SubmissionRecord>();
+  for (const sub of input.submissions) subByVideoId.set(sub.videoId, sub);
+
+  const richUsers = input.users.map((user) => {
+    const userVideos = activeVideos.filter((v) => v.ownerId === user.id);
+    const userSubs = input.submissions.filter((s) => s.studentId === user.id);
+    return buildRichSheetUserPayload(user, userVideos, userSubs, appOrigin);
+  });
+
+  const videoPayloads = activeVideos.map((v) =>
+    buildSheetVideoPayload(v, appOrigin, subByVideoId.get(v.id)?.submissionId),
+  );
+
+  const submissionRows = input.submissions.map((sub) => {
+    const links = buildVideoLinks({
+      videoId: sub.videoId,
+      cmsUrl: sub.cmsUrl,
+      cmsMediaUrl: sub.cmsMediaUrl,
+      appOrigin,
+    });
+    return {
+      submission_id: sub.submissionId,
+      candidate_id: sub.candidateId || "",
+      student_id: sub.studentId,
+      student_name: sub.studentName,
+      student_email: sub.studentEmail,
+      student_phone: sub.studentPhone,
+      year: sub.year || "",
+      semester: sub.semester || "",
+      application_number: sub.applicationNumber,
+      video_id: sub.videoId,
+      topic_id: sub.assignmentId || "",
+      title: sub.assignmentTitle || sub.title,
+      submission_method: sub.submissionMethod || "",
+      file_name: sub.fileName,
+      upload_timestamp: sub.uploadTimestamp,
+      duration_seconds: sub.durationSec,
+      file_size_bytes: sub.fileSizeBytes,
+      storage_path: sub.storagePath,
+      video_link: links.videoLink,
+      portal_video_url: links.portalVideoUrl,
+      cms_url: sub.cmsUrl || "",
+      cms_entry_id: sub.cmsEntryId || "",
+      cms_media_id: sub.cmsMediaId || "",
+      cms_media_url: sub.cmsMediaUrl || "",
+      cms_sync_status: sub.cmsSyncStatus,
+      review_status: sub.reviewStatus,
+      reviewer_id: sub.reviewerId || "",
+      review_date: sub.reviewDate || "",
+      comments: sub.comments || "",
+      rejection_reason: sub.rejectionReason || "",
+      resubmission_count: sub.resubmissionCount,
+    };
+  });
+
+  const reviewRows: Array<Record<string, unknown>> = [];
+  for (const sub of input.submissions) {
+    for (const entry of sub.reviewHistory ?? []) {
+      reviewRows.push({
+        review_id: entry.id,
+        submission_id: sub.submissionId,
+        video_id: sub.videoId,
+        reviewer_id: entry.reviewerId,
+        reviewer_name: entry.reviewerName,
+        status: entry.newStatus,
+        comments: entry.comments || "",
+        rejection_reason: entry.rejectionReason || "",
+        created_at: entry.createdAt,
+        updated_at: entry.createdAt,
+      });
+    }
+  }
+
+  let webhookOutcome: SheetSyncResult = {
+    synced: false,
+    reason: "Webhook not configured",
+  };
+  if (process.env["GOOGLE_SHEETS_WEBHOOK_URL"]?.trim()) {
+    webhookOutcome = await sendWebhook({
+      entity: "bulk",
+      action: "bulk_sync",
+      users: richUsers,
+      videos: videoPayloads,
+      submissions: submissionRows,
+      reviews: reviewRows,
+      generatedAt: new Date().toISOString(),
+    });
+  }
+
+  if (isSheetsConfigured()) {
+    for (const u of richUsers) {
+      await syncUserToGoogleSheets("update_profile", u).catch(() => {});
+    }
+    for (const vp of videoPayloads) {
+      await syncVideoToGoogleSheets("update", vp).catch(() => {});
+    }
+    return {
+      synced: webhookOutcome.synced || isSheetsConfigured(),
+      usersCount: richUsers.length,
+      videosCount: videoPayloads.length,
+      submissionsCount: submissionRows.length,
+      reviewsCount: reviewRows.length,
+      ...(webhookOutcome.reason && !webhookOutcome.synced ? { reason: webhookOutcome.reason } : {}),
+    };
+  }
+
+  return {
+    synced: webhookOutcome.synced,
+    usersCount: richUsers.length,
+    videosCount: videoPayloads.length,
+    submissionsCount: submissionRows.length,
+    reviewsCount: reviewRows.length,
+    ...(webhookOutcome.reason ? { reason: webhookOutcome.reason } : {}),
+  };
 }

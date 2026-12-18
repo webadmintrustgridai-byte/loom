@@ -1,55 +1,27 @@
-# Google Sheets Database & Apps Script Deployment Guide
+# DeepMind – Video Assessment Apps Script Deployment
 
-This application uses **Google Sheets + Google Apps Script** as its synchronized cloud metadata database and automated email/reporting engine.
+[`Code.gs`](./Code.gs) (v11) synchronizes candidate details, all 5 video links and statuses, completed topics, live analytics, review feedback, and public WordPress 5-video candidate pages in Google Sheets.
 
-## 1. Create or Open Your Google Spreadsheet
+## Setup Steps (Google Account: `webadmin.trustgrid.ai@gmail.com`)
 
-1. Open Google Sheets and copy the **Spreadsheet ID** from the URL:
-   `https://docs.google.com/spreadsheets/d/<SPREADSHEET_ID>/edit`
-2. Click **Extensions → Apps Script**.
-3. Replace the default editor contents with [`Code.gs`](./Code.gs).
+1. Open the DeepMind Google Sheet (`1nDA8i1eymSQcFS2ewXINIHNjB-8DM7KBUmGu2AXKbQk`) -> **Extensions -> Apps Script**.
+2. Paste the full contents of [`Code.gs`](./Code.gs) and **Save**.
+3. Open **Project Settings -> Script Properties** and verify:
 
-## 2. Configure Script Properties
+   | Property | Value |
+   | --- | --- |
+   | `API_SHARED_SECRET` | Exact value of `GOOGLE_SHEETS_WEBHOOK_SECRET` in DeepMind Vercel env / `.env` |
+   | `CMS_WORDPRESS_USERNAME` | Same value as DeepMind app |
+   | `CMS_WORDPRESS_APP_PASSWORD` | Same value as DeepMind app |
+   | `SPREADSHEET_ID` | Optional override if cloning to a new spreadsheet |
+   | `REVIEWER_EMAILS` | Optional comma-separated extra recipients for daily report |
 
-In Apps Script, open **Project Settings (gear icon) → Script Properties** and add:
+4. Select **`setupDeepMind`** (or `setupLoom`) at the top and click **Run** to create/upgrade columns, start the 5-minute sync trigger, publish any private WordPress pages, and refresh `Analytics`.
+5. Click **Deploy -> Manage deployments -> Edit (pencil) -> Version: New version -> Deploy** (Execute as: *Me*, Who has access: *Anyone*).
+6. After deploying the new version, click **Sync All Users & 5 Videos to Sheet** inside **DeepMind Admin -> CMS & Google Sheets** (or **SuperAdmin -> DeepMind**) to backfill every existing candidate and video row immediately.
 
-| Property               | Value                                                                                                                                                                                                                        |
-| ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `SPREADSHEET_ID`       | Your Google Spreadsheet ID                                                                                                                                                                                                   |
-| `API_SHARED_SECRET`    | A long random secret (e.g., 48+ chars) matching `GOOGLE_SHEETS_WEBHOOK_SECRET` in your server `.env`                                                                                                                         |
-| `REVIEWER_EMAILS`      | Optional extra comma-separated Reviewer/Admin email addresses. Automated daily status reports always include `poojasri.trustgrid@gmail.com` and `bv@trustflow.in` (merged & deduplicated with any valid addresses set here). |
-| `APPLICATION_BASE_URL` | Public HTTPS URL of your deployed web app (e.g., `https://portal.govenics.com`)                                                                                                                                              |
+## Tabs Populated Automatically
 
-## 3. Clean Existing / Registered Users & Initialize Tabs
-
-1. To remove all previously registered and existing Student/Reviewer rows from `Users` while keeping your Super Admin row (`poojasri@trustgrid.ai`), select **`removeRegisteredAndExistingUsers`** and click **Run** (or **`resetPortalForCleanTesting`** to also clear test `Videos`, `Submissions`, `Reviews`, `Notifications`, and `ActivityLogs` rows).
-2. In the Apps Script editor toolbar, select **`authorizeRequiredServices`** and click **Run**.
-3. Grant Spreadsheet and Mail permissions when prompted. This automatically creates/updates all **16 database tabs** (including `VideoLinks` for every student's playable/CMS/portal URLs and `AssessmentTopics` seeded with the 5 assessment topics), and backfills video links across `VideoLinks`, `Submissions`, `Videos`, and `Users`:
-   `Users`, `Videos`, `Submissions`, `VideoLinks`, `AssessmentTopics`, `Reviews`, `Notifications`, `Categories`, `Tags`, `VideoTags`, `Channels`, `Groups`, `Folders`, `VideoTranscripts`, `ActivityLogs`, `DailyReports`.
-4. To backfill or refresh links for already-submitted videos at any time, run **`syncExistingVideoLinks`** (or click **Bootstrap / Sync Schema Tabs** in `/admin/cms`).
-5. Select **`installDailyReportTrigger`** and click **Run** to schedule the automated daily status report email at 6:00 PM every day to `poojasri.trustgrid@gmail.com` and `bv@trustflow.in` (you can also run **`sendDailyStatusReport`** once directly to test immediate email delivery).
-
-## 4. Deploy as Web App
-
-1. Click **Deploy → New deployment**.
-2. Select type: **Web app**.
-3. Set **Execute as**: `Me`.
-4. Set **Who has access**: `Anyone` (protected by `API_SHARED_SECRET` verified in constant time on every POST request).
-5. Copy the resulting `/exec` Web App URL.
-
-## 5. Connect the Server Environment
-
-In your server `.env` (never commit `.env` to Git):
-
-```env
-GOOGLE_SHEETS_SPREADSHEET_ID=<your-spreadsheet-id>
-GOOGLE_SHEETS_WEBHOOK_URL=https://script.google.com/macros/s/<deployment-id>/exec
-GOOGLE_SHEETS_WEBHOOK_SECRET=<same-secret-as-API_SHARED_SECRET>
-```
-
-Optionally, for direct Service Account read/write via Google Sheets v4 API as well:
-
-```env
-GOOGLE_SERVICE_ACCOUNT_EMAIL=<service-account>@<project>.iam.gserviceaccount.com
-GOOGLE_PRIVATE_KEY="-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY-----\n"
-```
+- **Users**: Candidate name, email, phone, DOB, `assessment_taken`, `completion_status`, `completed_videos`, `completed_topics`, approved/pending/rejected counts, `video_1_link..video_5_link`, `video_1_status..video_5_status`, `wordpress_page_url`, and `portal_student_page_url`.
+- **VideoLinks**: Every video with clickable WordPress media link, DeepMind player link, review status, duration, and IP address.
+- **Submissions**, **Videos**, **Reviews**, **ActivityLogs**, **Analytics**: Real-time submission lifecycle, review feedback, audit trail, and summary counts.
