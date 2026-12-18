@@ -2,7 +2,6 @@ import { validateEmail, validatePassword } from "../lib/validation";
 import { writeAuditLog } from "./audit-logs";
 import {
   CentralAuthError,
-  changeCentralPassword,
   isCentralAuthEnabled,
   requestCentralPasswordRecovery,
   resetCentralPassword,
@@ -177,21 +176,7 @@ async function handleReset(request: Request): Promise<Response> {
 
 async function handleChange(request: Request, portal: "student" | "admin"): Promise<Response> {
   if (portal === "student" && getCentralCandidateIdentity(request)) {
-    const body = await readJsonObject(request);
-    const password = readNewPassword(body);
-    try {
-      const cookies = await changeCentralPassword(request, text(body["currentPassword"]), password);
-      const headers = new Headers();
-      for (const cookie of cookies) headers.append("Set-Cookie", cookie);
-      return json({ success: true, message: "Your password has been changed." }, 200, headers);
-    } catch (error) {
-      if (error instanceof CentralAuthError) {
-        return err(error.message, error.status, {
-          fieldErrors: error.status === 400 ? { currentPassword: error.message } : {},
-        });
-      }
-      throw error;
-    }
+    return err("Changing passwords is disabled for candidate accounts.", 403);
   }
   const profile =
     portal === "admin" ? getAdminSessionProfile(request) : getSessionUserProfile(request);

@@ -4,7 +4,6 @@ import { CheckCircle2, Save, UserCircle2 } from "lucide-react";
 import { toast } from "sonner";
 import { Notice } from "../components/feedback";
 import { TextField } from "../components/form-field";
-import { PasswordForm } from "../components/password-form";
 import { isDelivered, useStudentStore } from "../lib/student-store";
 import { validateFullName, validatePhone } from "../lib/validation";
 
@@ -158,20 +157,6 @@ function StudentProfilePage() {
           {saving ? "Saving…" : "Save profile"}
         </button>
       </form>
-
-      <section className="space-y-4 rounded-3xl border border-slate-200 bg-white p-6">
-        <div>
-          <h2 className="text-base font-bold text-slate-900">Change password</h2>
-          <p className="mt-1 text-xs text-slate-600">This signs you out on every other device.</p>
-        </div>
-        <div className="max-w-sm">
-          <PasswordForm
-            endpoint="/api/student/auth/password"
-            askCurrent
-            onSuccess={() => toast.success("Your password has been changed.")}
-          />
-        </div>
-      </section>
     </div>
   );
 }

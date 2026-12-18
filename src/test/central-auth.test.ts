@@ -200,4 +200,29 @@ describe("central candidate authentication", () => {
       error: "Central sign-in is temporarily unavailable. Please try again later.",
     });
   });
+
+  it("blocks central-auth candidates from changing passwords via /api/student/auth/password", async () => {
+    configureCentralAuth();
+    mockSupabaseFetch();
+    const login = await signIn({});
+    const response = await handleApiRequest(
+      new Request("http://localhost/api/student/auth/password", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Cookie: cookiesOf(login),
+        },
+        body: JSON.stringify({
+          currentPassword: "chosen-secret",
+          password: "NewPassword123",
+          confirmPassword: "NewPassword123",
+        }),
+      }),
+    );
+
+    expect(response.status).toBe(403);
+    expect(await response.json()).toMatchObject({
+      error: "Changing passwords is disabled for candidate accounts.",
+    });
+  });
 });
