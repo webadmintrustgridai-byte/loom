@@ -25,7 +25,7 @@
  */
 
 const SPREADSHEET_ID = "1nDA8i1eymSQcFS2ewXINIHNjB-8DM7KBUmGu2AXKbQk";
-const DEEPMIND_APP_URL = "https://loom-flame-alpha.vercel.app";
+const DEEPMIND_APP_URL = "https://deepmind-trustgrid-ai.vercel.app";
 const WORDPRESS_URL = "https://intercms.govenics.com";
 const DAILY_REPORT_EMAILS = ["poojasri.trustgrid@gmail.com", "bv@trustflow.in"];
 

@@ -1,6 +1,6 @@
 # DeepMind – Video Assessment Apps Script Setup (v12)
 
-[`Code.gs`](./Code.gs) resets legacy tabs/sheets, captures all live candidate & video data directly from DeepMind (`https://loom-flame-alpha.vercel.app`), and maintains real-time updates via webhook.
+[`Code.gs`](./Code.gs) resets legacy tabs/sheets, captures all live candidate & video data directly from DeepMind (`https://deepmind-trustgrid-ai.vercel.app`), and maintains real-time updates via webhook.
 
 ## Quick Setup (Clear Old Tabs + Capture Everything from DeepMind)
 
