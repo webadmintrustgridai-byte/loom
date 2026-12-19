@@ -4,6 +4,7 @@ import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
+import { asUser, buildWebm } from "./helpers";
 
 describe("Enterprise Multi-User Hierarchy, Direct Users & Organization Isolation", () => {
   let tempDir: string;
@@ -52,7 +53,7 @@ describe("Enterprise Multi-User Hierarchy, Direct Users & Organization Isolation
     const unauthorizedOrgCreate = await handleApiRequest(
       new Request("http://localhost/api/enterprise/organizations", {
         method: "POST",
-        headers: { "Content-Type": "application/json", "x-user-id": directRegData.user.id },
+        headers: { "Content-Type": "application/json", ...asUser(directRegData.user.id) },
         body: JSON.stringify({ name: "Unauthorized Org", type: "company" }),
       }),
     );
@@ -62,7 +63,7 @@ describe("Enterprise Multi-User Hierarchy, Direct Users & Organization Isolation
     const companyRes = await handleApiRequest(
       new Request("http://localhost/api/enterprise/organizations", {
         method: "POST",
-        headers: { "Content-Type": "application/json", "x-user-id": "u-1" },
+        headers: { "Content-Type": "application/json", ...asUser("u-1") },
         body: JSON.stringify({
           name: "Acme Robotics Inc",
           type: "company",
@@ -95,7 +96,7 @@ describe("Enterprise Multi-User Hierarchy, Direct Users & Organization Isolation
       const res = await handleApiRequest(
         new Request("http://localhost/api/enterprise/organizations", {
           method: "POST",
-          headers: { "Content-Type": "application/json", "x-user-id": "u-1" },
+          headers: { "Content-Type": "application/json", ...asUser("u-1") },
           body: JSON.stringify({ name, type }),
         }),
       );
@@ -106,7 +107,7 @@ describe("Enterprise Multi-User Hierarchy, Direct Users & Organization Isolation
     const orgBRes = await handleApiRequest(
       new Request("http://localhost/api/enterprise/organizations", {
         method: "POST",
-        headers: { "Content-Type": "application/json", "x-user-id": "u-1" },
+        headers: { "Content-Type": "application/json", ...asUser("u-1") },
         body: JSON.stringify({
           name: "BetaBio Corp",
           type: "company",
@@ -128,7 +129,7 @@ describe("Enterprise Multi-User Hierarchy, Direct Users & Organization Isolation
     const enrollRes = await handleApiRequest(
       new Request(`http://localhost/api/enterprise/organizations/${orgA}/enroll`, {
         method: "POST",
-        headers: { "Content-Type": "application/json", "x-user-id": adminA },
+        headers: { "Content-Type": "application/json", ...asUser(adminA) },
         body: JSON.stringify({
           name: "Acme Employee One",
           email: "emp1@acmerobotics.com",
@@ -149,7 +150,7 @@ describe("Enterprise Multi-User Hierarchy, Direct Users & Organization Isolation
     const seatFullRes = await handleApiRequest(
       new Request(`http://localhost/api/enterprise/organizations/${orgA}/enroll`, {
         method: "POST",
-        headers: { "Content-Type": "application/json", "x-user-id": adminA },
+        headers: { "Content-Type": "application/json", ...asUser(adminA) },
         body: JSON.stringify({
           name: "Overflow User",
           email: "overflow@acmerobotics.com",
@@ -161,7 +162,7 @@ describe("Enterprise Multi-User Hierarchy, Direct Users & Organization Isolation
 
     // 4. Org Admin A uploads a private company video
     const formA = new FormData();
-    formA.append("file", new Blob([Buffer.from("acme-video")], { type: "video/webm" }), "q4.webm");
+    formA.append("file", new Blob([buildWebm(9)], { type: "video/webm" }), "q4.webm");
     formA.append("title", "Acme Confidential Prototype");
     formA.append("visibility", "private");
     formA.append("autoTranscribe", "false");
@@ -169,7 +170,7 @@ describe("Enterprise Multi-User Hierarchy, Direct Users & Organization Isolation
     const uploadARes = await handleApiRequest(
       new Request("http://localhost/api/videos/upload", {
         method: "POST",
-        headers: { "x-user-id": empA },
+        headers: { ...asUser(empA) },
         body: formA,
       }),
     );
@@ -182,7 +183,7 @@ describe("Enterprise Multi-User Hierarchy, Direct Users & Organization Isolation
     // 5. STRICT ISOLATION CHECKS: Org B Admin & Direct User CANNOT access Org A's video, members, or stats
     const crossOrgVideoGet = await handleApiRequest(
       new Request(`http://localhost/api/videos/${videoA.id}`, {
-        headers: { "x-user-id": adminB },
+        headers: { ...asUser(adminB) },
       }),
     );
     expect(crossOrgVideoGet.status).toBe(403);
@@ -190,28 +191,28 @@ describe("Enterprise Multi-User Hierarchy, Direct Users & Organization Isolation
     const crossOrgVideoDel = await handleApiRequest(
       new Request(`http://localhost/api/videos/${videoA.id}`, {
         method: "DELETE",
-        headers: { "x-user-id": adminB },
+        headers: { ...asUser(adminB) },
       }),
     );
     expect(crossOrgVideoDel.status).toBe(403);
 
     const directUserVideoGet = await handleApiRequest(
       new Request(`http://localhost/api/videos/${videoA.id}`, {
-        headers: { "x-user-id": directRegData.user.id },
+        headers: { ...asUser(directRegData.user.id) },
       }),
     );
     expect(directUserVideoGet.status).toBe(403);
 
     const crossOrgMembers = await handleApiRequest(
       new Request(`http://localhost/api/enterprise/organizations/${orgA}/members`, {
-        headers: { "x-user-id": adminB },
+        headers: { ...asUser(adminB) },
       }),
     );
     expect(crossOrgMembers.status).toBe(403);
 
     const crossOrgVideosQuery = await handleApiRequest(
       new Request(`http://localhost/api/videos?organizationId=${orgA}`, {
-        headers: { "x-user-id": adminB },
+        headers: { ...asUser(adminB) },
       }),
     );
     expect(crossOrgVideosQuery.status).toBe(403);
@@ -219,7 +220,7 @@ describe("Enterprise Multi-User Hierarchy, Direct Users & Organization Isolation
     // Org B's video listing must NOT include Org A's private video
     const orgBListRes = await handleApiRequest(
       new Request("http://localhost/api/videos", {
-        headers: { "x-user-id": adminB },
+        headers: { ...asUser(adminB) },
       }),
     );
     const orgBListData = (await orgBListRes.json()) as { videos: Array<{ id: string }> };
@@ -228,7 +229,7 @@ describe("Enterprise Multi-User Hierarchy, Direct Users & Organization Isolation
     // Same-organization Admin (adminA) CAN view & manage Org A's video
     const sameOrgAdminGet = await handleApiRequest(
       new Request(`http://localhost/api/videos/${videoA.id}`, {
-        headers: { "x-user-id": adminA },
+        headers: { ...asUser(adminA) },
       }),
     );
     expect(sameOrgAdminGet.status).toBe(200);
@@ -237,7 +238,7 @@ describe("Enterprise Multi-User Hierarchy, Direct Users & Organization Isolation
     const superAnalytics = (await (
       await handleApiRequest(
         new Request("http://localhost/api/enterprise/analytics", {
-          headers: { "x-user-id": "u-1" },
+          headers: { ...asUser("u-1") },
         }),
       )
     ).json()) as { scope: string; totalOrganizations: number };
@@ -247,7 +248,7 @@ describe("Enterprise Multi-User Hierarchy, Direct Users & Organization Isolation
     const orgBAnalytics = (await (
       await handleApiRequest(
         new Request("http://localhost/api/enterprise/analytics", {
-          headers: { "x-user-id": adminB },
+          headers: { ...asUser(adminB) },
         }),
       )
     ).json()) as {
@@ -262,7 +263,7 @@ describe("Enterprise Multi-User Hierarchy, Direct Users & Organization Isolation
     const directAnalytics = (await (
       await handleApiRequest(
         new Request("http://localhost/api/enterprise/analytics", {
-          headers: { "x-user-id": directRegData.user.id },
+          headers: { ...asUser(directRegData.user.id) },
         }),
       )
     ).json()) as { scope: string; totalOrganizations: number };

@@ -1,10 +1,13 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { AlertCircle, CheckCircle2, Clock, FileVideo2, Loader2, Send } from "lucide-react";
 import { toast } from "sonner";
-import { apiFetch, apiUpload } from "../lib/csrf-fetch";
-import { useStudentStore } from "../lib/student-store";
+import { isWithinAssignmentDuration } from "../lib/assignments";
+import { requestJson, submitVideo } from "../lib/csrf-fetch";
+import { isDelivered, useStudentStore, type StudentSubmission } from "../lib/student-store";
 import { MAX_VIDEO_FILE_SIZE_BYTES, MIN_VIDEO_FILE_SIZE_BYTES } from "../lib/validation";
+import { formatDuration } from "../lib/videos";
+import { Notice } from "./feedback";
 
 export type SubmittableVideoAsset = {
   file: Blob;
@@ -23,11 +26,12 @@ type Props = {
   lockTopicSelection?: boolean | undefined;
   onAssignmentChange?: ((assignmentId: string) => void) | undefined;
   onSuccess?: ((submissionId: string) => void) | undefined;
+  /** Told when an upload starts and ends, so the page can lock its controls meanwhile. */
+  onUploadingChange?: ((uploading: boolean) => void) | undefined;
 };
 
 type SubmitResult = {
   submissionId: string;
-  cmsUrl?: string;
   cmsSynced: boolean;
 };
 
@@ -38,8 +42,12 @@ export function StudentSubmissionForm({
   lockTopicSelection = false,
   onAssignmentChange,
   onSuccess,
+  onUploadingChange,
 }: Props) {
-  const { user, assignments, submissions, refreshSubmissions } = useStudentStore();
+  const { user, assignments, submissions, refreshSubmissions, upsertSubmission, uploadLimitBytes } =
+    useStudentStore();
+  // State updates arrive a render late; this blocks a second click in the meantime.
+  const submittingRef = useRef(false);
   const navigate = useNavigate();
   const existingSubmission = resubmitSubmissionId
     ? submissions.find((submission) => submission.submissionId === resubmitSubmissionId)
@@ -71,9 +79,25 @@ export function StudentSubmissionForm({
   const [result, setResult] = useState<SubmitResult | null>(null);
 
   const selectedAssignment = assignments.find((assignment) => assignment.id === assignmentId);
+  const submittedForTopic = submissions.find((s) => s.assignmentId === assignmentId);
+  // Choosing a topic whose upload failed replaces that video rather than adding a second one.
+  const replacing =
+    existingSubmission ?? (submittedForTopic?.canReplaceVideo ? submittedForTopic : undefined);
+
+  useEffect(() => {
+    onUploadingChange?.(uploading);
+  }, [uploading, onUploadingChange]);
+
+  useEffect(() => {
+    if (!uploading) return;
+    const warn = (event: BeforeUnloadEvent) => event.preventDefault();
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [uploading]);
 
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
+    if (uploading || submittingRef.current || result) return;
     setFormError(null);
     const errors: Record<string, string> = {};
 
@@ -81,26 +105,27 @@ export function StudentSubmissionForm({
       errors["video"] = "Select or record a video before submitting.";
     } else {
       if (asset.sizeBytes < MIN_VIDEO_FILE_SIZE_BYTES) {
-        errors["video"] = "The video file is smaller than the minimum supported size.";
-      } else if (asset.sizeBytes > MAX_VIDEO_FILE_SIZE_BYTES) {
-        errors["video"] = "The video exceeds the 500 MB size limit.";
+        errors["video"] = "This file is too small to be a video.";
+      } else if (asset.sizeBytes > Math.min(MAX_VIDEO_FILE_SIZE_BYTES, uploadLimitBytes)) {
+        errors["video"] =
+          `This video is ${(asset.sizeBytes / 1048576).toFixed(1)} MB; the largest that can be stored is ${Math.floor(Math.min(MAX_VIDEO_FILE_SIZE_BYTES, uploadLimitBytes) / 1048576)} MB.`;
       }
       if (
         selectedAssignment &&
-        (!Number.isFinite(asset.durationSec) ||
-          asset.durationSec < selectedAssignment.minDurationSec ||
-          asset.durationSec > selectedAssignment.maxDurationSec)
+        !isWithinAssignmentDuration(asset.durationSec, selectedAssignment)
       ) {
         errors["video"] =
-          `Video duration must be between ${selectedAssignment.minDurationSec} and ${selectedAssignment.maxDurationSec} seconds.`;
+          `This video is ${formatDuration(asset.durationSec)} long. It must be between 2:00 and 3:00.`;
       }
     }
 
     if (!selectedAssignment) {
       errors["assessment"] = "Choose one of the five assessment topics.";
+    } else if (submittedForTopic && !replacing) {
+      errors["assessment"] = "You have already submitted a video for this topic.";
     }
     if (!storageConsent) {
-      errors["consent"] = "Consent to assessment video storage before submitting.";
+      errors["consent"] = "Please tick the consent box before submitting.";
     }
     if (!user?.id) {
       errors["auth"] = "Sign in again before submitting your assessment.";
@@ -108,135 +133,103 @@ export function StudentSubmissionForm({
 
     if (Object.keys(errors).length > 0) {
       setFieldErrors(errors);
-      setFormError("Resolve the highlighted requirements before submitting.");
+      setFormError("Please complete the highlighted items before submitting.");
       return;
     }
 
     setFieldErrors({});
+    submittingRef.current = true;
     setUploading(true);
     setUploadProgress(0);
 
-    try {
-      const formData = new FormData();
-      const file =
-        asset!.file instanceof File
-          ? asset!.file
-          : new File([asset!.file], asset!.fileName, {
-              type: asset!.mimeType || "video/webm",
-            });
-      formData.append("file", file);
-      formData.append("title", selectedAssignment!.title);
-      formData.append("durationSec", String(asset!.durationSec));
-      formData.append("submissionMethod", asset!.submissionMethod || "uploaded");
-      if (asset!.thumbnailUrl) {
-        formData.append("thumbnailUrl", asset!.thumbnailUrl);
-      }
-      formData.append("consent", "true");
-      formData.append("assignmentId", selectedAssignment!.id);
-      formData.append("assignmentTitle", selectedAssignment!.title);
+    const file =
+      asset!.file instanceof File
+        ? asset!.file
+        : new File([asset!.file], asset!.fileName, { type: asset!.mimeType || "video/webm" });
+    const uploadOutcome = await submitVideo<{ submission: StudentSubmission; cmsSynced: boolean }>(
+      replacing
+        ? `/api/student/submissions/${encodeURIComponent(replacing.submissionId)}/reupload`
+        : "/api/student/submissions",
+      file,
+      {
+        title: selectedAssignment!.title,
+        assignmentId: selectedAssignment!.id,
+        submissionMethod: asset!.submissionMethod || "uploaded",
+        consent: "true",
+        ...(asset!.thumbnailUrl ? { thumbnailUrl: asset!.thumbnailUrl } : {}),
+      },
+      setUploadProgress,
+    );
 
-      const endpoint = resubmitSubmissionId
-        ? `/api/student/submissions/${encodeURIComponent(resubmitSubmissionId)}/reupload`
-        : "/api/student/submissions";
-      const response = await apiUpload(endpoint, formData, setUploadProgress);
-      const payload = (await response.json().catch(() => ({}))) as {
-        success?: boolean;
-        error?: string;
-        fieldErrors?: Record<string, string>;
-        submission?: {
-          submissionId: string;
-          cmsUrl?: string;
-          cmsSyncStatus?: string;
-        };
-        cmsSynced?: boolean;
-        cmsUrl?: string;
-      };
-
-      if (!response.ok || !payload.success || !payload.submission) {
-        setFieldErrors(payload.fieldErrors || {});
-        setFormError(payload.error || "Video submission failed.");
+    if (!uploadOutcome.ok) {
+      // A repeated request or interrupted response after a save may already exist in the DB;
+      // verify against the server before telling the student it failed.
+      const shouldVerifyServerState =
+        !replacing &&
+        (uploadOutcome.status === 409 || uploadOutcome.status === 0 || uploadOutcome.status >= 500);
+      const latest = shouldVerifyServerState ? await refreshSubmissions() : null;
+      const saved = latest?.find((s) => s.assignmentId === selectedAssignment!.id);
+      submittingRef.current = false;
+      setUploading(false);
+      if (saved) {
+        upsertSubmission(saved);
+        setResult({ submissionId: saved.submissionId, cmsSynced: isDelivered(saved) });
+        onSuccess?.(saved.submissionId);
         return;
       }
-
-      const cmsSynced = Boolean(payload.cmsSynced || payload.submission.cmsSyncStatus === "synced");
-      const submitted: SubmitResult = {
-        submissionId: payload.submission.submissionId,
-        cmsSynced,
-      };
-      setResult(submitted);
-      await refreshSubmissions();
-      onSuccess?.(submitted.submissionId);
-      if (cmsSynced) {
-        toast.success("Video uploaded successfully.");
-      } else {
-        toast.error("Upload verification pending.", {
-          description: "Use Retry Upload below or from your assessment dashboard.",
-        });
-      }
-    } catch (error) {
-      setFormError(error instanceof Error ? error.message : "Network error during upload.");
-    } finally {
-      setUploading(false);
+      setFieldErrors(uploadOutcome.fieldErrors);
+      setFormError(uploadOutcome.error);
+      return;
     }
+    const { submission, cmsSynced } = uploadOutcome.data;
+    submittingRef.current = false;
+    setUploading(false);
+    upsertSubmission(submission);
+    setResult({ submissionId: submission.submissionId, cmsSynced });
+    onSuccess?.(submission.submissionId);
+    void refreshSubmissions();
+    if (cmsSynced) toast.success("Video submitted.");
   };
 
   const handleRetryCms = async () => {
     if (!result) return;
     setRetrying(true);
-    try {
-      const response = await apiFetch(
-        `/api/student/submissions/${encodeURIComponent(result.submissionId)}/cms-sync`,
-        { method: "POST" },
-      );
-      const payload = (await response.json().catch(() => ({}))) as {
-        success?: boolean;
-        error?: string;
-        submission?: { cmsUrl?: string };
-      };
-      if (!response.ok || !payload.success) {
-        toast.error(payload.error || "Upload retry failed.");
-        return;
-      }
-      setResult((prev) =>
-        prev
-          ? {
-              ...prev,
-              cmsSynced: true,
-            }
-          : prev,
-      );
-      await refreshSubmissions();
-      toast.success("Video uploaded successfully.");
-    } catch {
-      toast.error("Network error while retrying upload.");
-    } finally {
-      setRetrying(false);
+    const retried = await requestJson(
+      `/api/student/submissions/${encodeURIComponent(result.submissionId)}/cms-sync`,
+      { method: "POST" },
+    );
+    setRetrying(false);
+    if (!retried.ok) {
+      toast.error(retried.error);
+      return;
     }
+    setResult({ ...result, cmsSynced: true });
+    void refreshSubmissions();
+    toast.success("Video submitted.");
   };
 
   if (result) {
     return (
       <section
+        role="status"
         className={`space-y-4 rounded-3xl border p-6 ${
           result.cmsSynced ? "border-emerald-200 bg-emerald-50/70" : "border-rose-200 bg-rose-50/70"
         }`}
       >
         <div className="flex items-start gap-3">
           {result.cmsSynced ? (
-            <CheckCircle2 className="h-7 w-7 shrink-0 text-emerald-600" />
+            <CheckCircle2 className="h-7 w-7 shrink-0 text-emerald-700" />
           ) : (
-            <AlertCircle className="h-7 w-7 shrink-0 text-rose-600" />
+            <AlertCircle className="h-7 w-7 shrink-0 text-rose-700" />
           )}
           <div>
             <h2 className="text-lg font-bold text-slate-900">
-              {result.cmsSynced
-                ? "Video Uploaded Successfully"
-                : "Video Saved · Verification Pending"}
+              {result.cmsSynced ? "Video submitted" : "Video saved, one step left"}
             </h2>
             <p className="mt-1 text-sm text-slate-700">
               {result.cmsSynced
-                ? "Your video has been received and is being processed. Please wait while we verify and analyze the submission."
-                : "Your video was saved locally, but final upload verification did not complete. Please retry below or from your dashboard."}
+                ? "Your video has been received and is waiting for review."
+                : "Your video is saved on our server, but final verification did not finish. Try again now or later from your dashboard."}
             </p>
           </div>
         </div>
@@ -248,7 +241,7 @@ export function StudentSubmissionForm({
               onClick={() => void handleRetryCms()}
               className="rounded-xl bg-rose-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-rose-700 disabled:opacity-60"
             >
-              {retrying ? "Retrying Upload..." : "Retry Upload"}
+              {retrying ? "Retrying…" : "Retry"}
             </button>
           )}
           <button
@@ -261,14 +254,14 @@ export function StudentSubmissionForm({
             }
             className="rounded-xl bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-indigo-700"
           >
-            Preview Video
+            View submission
           </button>
           <button
             type="button"
             onClick={() => navigate({ to: "/student/dashboard" })}
             className="rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50"
           >
-            Back to Dashboard
+            Back to dashboard
           </button>
         </div>
       </section>
@@ -288,11 +281,9 @@ export function StudentSubmissionForm({
           </div>
           <div>
             <h2 className="text-lg font-bold tracking-tight text-slate-900">
-              {resubmitSubmissionId ? "Submit Replacement Video" : "Submit Assessment Video"}
+              {replacing ? "Submit replacement video" : "Submit assessment video"}
             </h2>
-            <p className="mt-0.5 text-xs text-slate-500">
-              {user?.name || "Student"} · {user?.phone || "Phone unavailable"}
-            </p>
+            <p className="mt-0.5 text-xs text-slate-600">{user?.name}</p>
           </div>
         </div>
         {selectedAssignment && (
@@ -302,62 +293,50 @@ export function StudentSubmissionForm({
         )}
       </div>
 
-      {formError && (
-        <div className="flex items-start gap-2.5 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">
-          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-          <span>{formError}</span>
-        </div>
-      )}
-      {fieldErrors["video"] && (
-        <p className="rounded-xl bg-amber-50 p-3 text-xs font-medium text-amber-800">
-          {fieldErrors["video"]}
-        </p>
-      )}
-      {fieldErrors["auth"] && (
-        <p className="rounded-xl bg-rose-50 p-3 text-xs font-medium text-rose-800">
-          {fieldErrors["auth"]}
-        </p>
-      )}
+      {formError && <Notice>{formError}</Notice>}
+      {fieldErrors["video"] && <Notice tone="warning">{fieldErrors["video"]}</Notice>}
+      {fieldErrors["auth"] && <Notice>{fieldErrors["auth"]}</Notice>}
 
-      <div className="space-y-2.5">
-        <div className="flex items-center justify-between gap-2">
-          <label className="text-xs font-bold uppercase tracking-wider text-slate-700">
-            Assessment Topic *
-          </label>
-          <span className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500">
-            <Clock className="h-3 w-3" />
+      <fieldset className="space-y-2.5">
+        <legend className="flex w-full items-center justify-between gap-2 text-xs font-bold text-slate-700">
+          Assessment topic
+          <span className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-600">
+            <Clock className="h-3 w-3" aria-hidden="true" />
             2–3 min each
           </span>
-        </div>
+        </legend>
 
-        <div role="radiogroup" aria-label="Assessment Topic" className="grid grid-cols-1 gap-2">
+        <div className="grid grid-cols-1 gap-2">
           {assignments.map((assignment) => {
             const isSelected = assignmentId === assignment.id;
-            const isLockedOther = Boolean(
-              (resubmitSubmissionId || lockTopicSelection) && !isSelected,
-            );
             const matchedSubmission = submissions.find((s) => s.assignmentId === assignment.id);
-            const isUploaded = Boolean(
-              matchedSubmission?.cmsSyncStatus === "synced" && matchedSubmission?.cmsMediaId,
-            );
-            const needsReupload = matchedSubmission?.reviewStatus === "Reupload Required";
+            const canReplace = Boolean(matchedSubmission?.canReplaceVideo);
+            const isUploaded = isDelivered(matchedSubmission) && !canReplace;
+            const isLockedOther =
+              !isSelected &&
+              (Boolean(resubmitSubmissionId || lockTopicSelection) ||
+                Boolean(matchedSubmission && !canReplace));
 
             return (
-              <button
+              <label
                 key={assignment.id}
-                type="button"
-                role="radio"
-                aria-checked={isSelected}
-                disabled={isLockedOther}
-                onClick={() => handleSelectAssignment(assignment.id)}
-                className={`group flex w-full items-center gap-3 rounded-2xl border p-3 text-left transition-all focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 ${
+                className={`group flex w-full items-center gap-3 rounded-2xl border p-3 text-left has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-indigo-700 ${
                   isSelected
-                    ? "border-indigo-600 bg-indigo-50/75 shadow-xs ring-2 ring-indigo-600/15"
+                    ? "border-indigo-600 bg-indigo-50"
                     : isLockedOther
-                      ? "cursor-not-allowed border-slate-100 bg-slate-50/60 opacity-45"
-                      : "border-slate-200 bg-white hover:border-indigo-300 hover:bg-indigo-50/30 hover:shadow-xs"
+                      ? "cursor-not-allowed border-slate-200 bg-slate-50"
+                      : "cursor-pointer border-slate-200 bg-white hover:border-indigo-300 hover:bg-indigo-50/30"
                 }`}
               >
+                <input
+                  type="radio"
+                  name="assessment-topic"
+                  value={assignment.id}
+                  checked={isSelected}
+                  disabled={isLockedOther}
+                  onChange={() => handleSelectAssignment(assignment.id)}
+                  className="sr-only"
+                />
                 <span
                   className={`grid h-8 w-8 shrink-0 place-items-center rounded-xl text-xs font-bold transition-colors ${
                     isSelected
@@ -378,47 +357,43 @@ export function StudentSubmissionForm({
                   >
                     Video {assignment.number}: {assignment.title}
                   </p>
-                  <p className="mt-0.5 truncate text-[11px] text-slate-500">{assignment.focus}</p>
+                  <p className="mt-0.5 truncate text-[11px] text-slate-600">{assignment.focus}</p>
                 </div>
 
                 <div className="shrink-0">
                   {isSelected ? (
-                    <span className="inline-flex items-center gap-1 rounded-full bg-indigo-600 px-2.5 py-1 text-[10px] font-semibold text-white">
+                    <span className="inline-flex items-center gap-1 rounded-full bg-indigo-600 px-2.5 py-1 text-[11px] font-semibold text-white">
                       <CheckCircle2 className="h-3 w-3" />
                       Selected
                     </span>
                   ) : isUploaded ? (
-                    <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-700 ring-1 ring-emerald-200">
+                    <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 ring-1 ring-emerald-200">
                       <CheckCircle2 className="h-3 w-3" />
                       Submitted
                     </span>
-                  ) : needsReupload ? (
-                    <span className="inline-flex items-center rounded-full bg-rose-50 px-2 py-0.5 text-[10px] font-semibold text-rose-700 ring-1 ring-rose-200">
-                      Re-upload
+                  ) : canReplace ? (
+                    <span className="inline-flex items-center rounded-full bg-rose-50 px-2 py-0.5 text-[11px] font-semibold text-rose-800 ring-1 ring-rose-200">
+                      Replace
                     </span>
-                  ) : (
-                    <span className="inline-flex items-center rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-600 group-hover:bg-indigo-100 group-hover:text-indigo-700">
-                      Select
-                    </span>
-                  )}
+                  ) : null}
                 </div>
-              </button>
+              </label>
             );
           })}
         </div>
 
         {fieldErrors["assessment"] && (
-          <p className="text-xs font-medium text-rose-600">{fieldErrors["assessment"]}</p>
+          <p role="alert" className="text-xs font-medium text-rose-700">
+            {fieldErrors["assessment"]}
+          </p>
         )}
-      </div>
+      </fieldset>
 
       {asset && (
         <div className="rounded-xl bg-slate-50 p-3 text-xs text-slate-700">
           <p className="truncate font-semibold">{asset.fileName}</p>
           <p className="mt-1">
-            {Math.floor(asset.durationSec / 60)}:
-            {String(Math.floor(asset.durationSec % 60)).padStart(2, "0")} ·{" "}
-            {(asset.sizeBytes / (1024 * 1024)).toFixed(2)} MB
+            {formatDuration(asset.durationSec)} · {(asset.sizeBytes / (1024 * 1024)).toFixed(1)} MB
           </p>
         </div>
       )}
@@ -435,12 +410,18 @@ export function StudentSubmissionForm({
           reviewers. The video is private and will not be shared publicly.
         </span>
       </label>
-      {fieldErrors["consent"] && <p className="text-xs text-rose-600">{fieldErrors["consent"]}</p>}
+      {fieldErrors["consent"] && (
+        <p role="alert" className="text-xs font-medium text-rose-700">
+          {fieldErrors["consent"]}
+        </p>
+      )}
 
       {uploading && (
         <div className="space-y-1.5" aria-live="polite">
           <div className="flex items-center justify-between text-xs font-medium text-slate-600">
-            <span>Uploading video securely</span>
+            <span>
+              {uploadProgress < 100 ? "Uploading your video" : "Checking your video, almost done"}
+            </span>
             <span>{uploadProgress}%</span>
           </div>
           <div
@@ -467,12 +448,12 @@ export function StudentSubmissionForm({
         {uploading ? (
           <>
             <Loader2 className="h-4 w-4 animate-spin" />
-            Uploading video...
+            Uploading…
           </>
         ) : (
           <>
             <Send className="h-4 w-4" />
-            {resubmitSubmissionId ? "Submit Replacement Video" : "Submit Video"}
+            {replacing ? "Submit replacement" : "Submit video"}
           </>
         )}
       </button>

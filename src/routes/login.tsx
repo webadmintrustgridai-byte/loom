@@ -3,10 +3,10 @@ import { Navigate, createFileRoute } from "@tanstack/react-router";
 export const Route = createFileRoute("/login")({
   head: () => ({
     meta: [
-      { title: "Student Login — TRUSTGRID" },
-      { name: "description", content: "Sign in to your TRUSTGRID Student Portal." },
-      { property: "og:title", content: "Student Login — TRUSTGRID" },
-      { property: "og:description", content: "Sign in to your TRUSTGRID Student Portal." },
+      { title: "Sign In — DeepMind – Video Assessment | TRUSTGRID.AI" },
+      { name: "description", content: "Sign in to DeepMind – Video Assessment." },
+      { property: "og:title", content: "Sign In — DeepMind – Video Assessment | TRUSTGRID.AI" },
+      { property: "og:description", content: "Sign in to DeepMind – Video Assessment." },
     ],
   }),
   component: () => <Navigate to="/student/login" />,

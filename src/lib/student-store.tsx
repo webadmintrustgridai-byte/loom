@@ -4,16 +4,18 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
-import { toast } from "sonner";
-import { apiFetch } from "./csrf-fetch";
-import type { ScreeningAssignment } from "./assignments";
-import { SCREENING_ASSIGNMENTS } from "./assignments";
+import { SCREENING_ASSIGNMENTS, type ScreeningAssignment } from "./assignments";
+import { requestJson } from "./csrf-fetch";
+import { useNotifications } from "./use-notifications";
+import { useSession } from "./use-session";
 
 export type StudentUser = {
   id: string;
+  candidateId?: string;
   name: string;
   email: string;
   phone: string;
@@ -22,8 +24,6 @@ export type StudentUser = {
   applicationNumber?: string;
   organization: string;
   designation: string;
-  bio: string;
-  avatarUrl: string;
   portalRole: "student";
 };
 
@@ -37,20 +37,21 @@ export type StudentSubmissionStatus =
   | "On Hold"
   | "Escalated";
 
-export type StudentReviewHistoryEntry = {
+export type ReviewHistoryItem = {
   id: string;
   action: string;
-  fromStatus: string;
-  toStatus: string;
-  actorName: string;
+  previousStatus: string;
+  newStatus: string;
+  reviewerName: string;
   comments?: string;
+  rejectionReason?: string;
   createdAt: string;
 };
 
 export type StudentSubmission = {
   submissionId: string;
   videoId: string;
-  studentId: string;
+  candidateId?: string;
   studentName: string;
   studentEmail: string;
   studentPhone: string;
@@ -67,397 +68,233 @@ export type StudentSubmission = {
   durationSec: number;
   fileSizeBytes: number;
   playbackUrl: string;
-  cmsUrl?: string;
-  cmsEntryId?: string;
+  videoUrl?: string;
   cmsMediaId?: string;
-  cmsMediaUrl?: string;
   cmsSyncStatus: "pending" | "synced" | "failed" | "not_configured";
-  cmsSyncError?: string;
+  /** The student may send a new file for this topic. */
+  canReplaceVideo: boolean;
   reviewStatus: StudentSubmissionStatus;
   reviewerName?: string;
   reviewDate?: string;
   comments?: string;
   rejectionReason?: string;
   resubmissionCount: number;
-  reviewHistory: StudentReviewHistoryEntry[];
-  transcript?: Array<{ text: string; startSec?: number; endSec?: number }>;
-  speechAnalytics?: {
-    clarityScore?: number;
-    speakingPaceWpm?: number;
-    confidenceScore?: number;
-  };
+  reviewHistory: ReviewHistoryItem[];
+  transcript?: Array<{ time: number; text: string }>;
 };
 
-export type StudentNotification = {
-  id: string;
-  eventType: string;
-  title: string;
-  message: string;
-  submissionId?: string;
-  cmsUrl?: string;
-  linkUrl?: string;
-  read: boolean;
-  createdAt: string;
-};
+/** A topic counts as done once its video has been delivered and confirmed. */
+export function isDelivered(submission: StudentSubmission | undefined): boolean {
+  return submission?.cmsSyncStatus === "synced" && Boolean(submission.cmsMediaId);
+}
 
 type RegisterInput = {
   name: string;
   email: string;
   phone: string;
-  applicationNumber?: string | undefined;
-  password?: string | undefined;
-  confirmPassword?: string | undefined;
-  organization?: string | undefined;
-  designation?: string | undefined;
+  dateOfBirth: string;
 };
 
-type LoginInput = {
-  email?: string | undefined;
-  phone?: string | undefined;
-  identifier?: string | undefined;
-  password?: string | undefined;
-};
+type ProfileChanges = { name?: string; phone?: string };
 
-type StudentActionResult = {
-  ok: boolean;
-  error?: string | undefined;
-  fieldErrors?: Record<string, string> | undefined;
-};
-
-type StudentStoreContextValue = {
-  user: StudentUser | null;
-  authReady: boolean;
-  loadingData: boolean;
-  submissions: StudentSubmission[];
-  reuploadRequests: StudentSubmission[];
-  assignments: ScreeningAssignment[];
-  notifications: StudentNotification[];
-  unreadCount: number;
-  login: (
-    identifierOrInput: string | LoginInput,
-    password?: string,
-  ) => Promise<{ ok: boolean; error?: string | undefined }>;
-  demoLogin: () => Promise<{ ok: boolean; error?: string | undefined }>;
-  register: (input: RegisterInput) => Promise<StudentActionResult>;
-  logout: () => Promise<void>;
-  updateProfile: (patch: {
-    name?: string | undefined;
-    phone?: string | undefined;
-    year?: string | undefined;
-    semester?: string | undefined;
-    applicationNumber?: string | undefined;
-    organization?: string | undefined;
-    designation?: string | undefined;
-    bio?: string | undefined;
-  }) => Promise<StudentActionResult>;
-  refreshSubmissions: () => Promise<void>;
-  refreshNotifications: () => Promise<void>;
-  markNotificationRead: (id: string) => Promise<void>;
-  markAllNotificationsRead: () => Promise<void>;
-};
-
-const StudentStoreContext = createContext<StudentStoreContextValue | null>(null);
-
-export function StudentStoreProvider({ children }: { children: ReactNode }) {
-  const [user, setUser] = useState<StudentUser | null>(null);
-  const [authReady, setAuthReady] = useState(false);
-  const [loadingData, setLoadingData] = useState(false);
+function useStudentStoreValue() {
+  const { user, setUser, ready, loadError, reload, signIn, signOut } =
+    useSession<StudentUser>("/api/student/auth");
+  const userId = user?.id;
   const [submissions, setSubmissions] = useState<StudentSubmission[]>([]);
   const [assignments, setAssignments] = useState<ScreeningAssignment[]>(SCREENING_ASSIGNMENTS);
-  const [notifications, setNotifications] = useState<StudentNotification[]>([]);
+  const [loadingData, setLoadingData] = useState(false);
+  const [dataError, setDataError] = useState<string | null>(null);
+  // Largest video the server can store; recordings are sized to fit it (500 MB until overridden by API).
+  const [uploadLimitBytes, setUploadLimitBytes] = useState(500 * 1024 * 1024);
+  const recentUpsertsRef = useRef(
+    new Map<string, { submission: StudentSubmission; expiresAt: number }>(),
+  );
 
-  const refreshSubmissions = useCallback(async () => {
-    try {
-      const res = await fetch("/api/student/submissions", { credentials: "include" });
-      if (!res.ok) return;
-      const data = (await res.json()) as {
-        submissions?: StudentSubmission[];
-        assignments?: ScreeningAssignment[];
-      };
-      if (Array.isArray(data.submissions)) setSubmissions(data.submissions);
-      if (Array.isArray(data.assignments) && data.assignments.length > 0) {
-        setAssignments(data.assignments);
-      }
-    } catch {
-      // keep previous list on transient error
-    }
-  }, []);
-
-  const refreshNotifications = useCallback(async () => {
-    try {
-      const res = await fetch("/api/student/notifications", { credentials: "include" });
-      if (!res.ok) return;
-      const data = (await res.json()) as { notifications?: StudentNotification[] };
-      if (Array.isArray(data.notifications)) {
-        setNotifications(data.notifications);
-      }
-    } catch {
-      // ignore transient error
-    }
-  }, []);
-
-  useEffect(() => {
-    let active = true;
-    (async () => {
-      try {
-        const res = await fetch("/api/student/auth/me", { credentials: "include" });
-        if (!active) return;
-        if (res.ok) {
-          const data = (await res.json()) as {
-            authenticated?: boolean;
-            user?: StudentUser | null;
-          };
-          if (data.authenticated && data.user) {
-            setUser(data.user);
-          } else {
-            setUser(null);
-          }
+  /** Reloads the list from the server; resolves with it, or null when it could not be loaded. */
+  const refreshSubmissions = useCallback(async (): Promise<StudentSubmission[] | null> => {
+    let latest: StudentSubmission[] | null = null;
+    const result = await requestJson<{
+      submissions: StudentSubmission[];
+      assignments: ScreeningAssignment[];
+      uploadLimitBytes?: number;
+    }>("/api/student/submissions");
+    if (result.ok) {
+      const now = Date.now();
+      const serverList = result.data.submissions;
+      const serverIds = new Set(serverList.map((s) => s.submissionId));
+      const extras: StudentSubmission[] = [];
+      for (const [id, entry] of recentUpsertsRef.current) {
+        if (serverIds.has(id) || entry.expiresAt <= now) {
+          recentUpsertsRef.current.delete(id);
+        } else {
+          extras.push(entry.submission);
         }
-      } catch {
-        if (active) setUser(null);
-      } finally {
-        if (active) setAuthReady(true);
       }
-    })();
-    return () => {
-      active = false;
-    };
+      const merged = [
+        ...extras,
+        ...serverList.filter(
+          (item) =>
+            !extras.some(
+              (extra) =>
+                extra.submissionId === item.submissionId ||
+                (extra.assignmentId && extra.assignmentId === item.assignmentId),
+            ),
+        ),
+      ];
+      setSubmissions(merged);
+      latest = merged;
+      if (result.data.assignments.length > 0) setAssignments(result.data.assignments);
+      if (typeof result.data.uploadLimitBytes === "number" && result.data.uploadLimitBytes > 0) {
+        setUploadLimitBytes(result.data.uploadLimitBytes);
+      }
+    }
+    setDataError(result.ok ? null : result.error);
+    return latest;
   }, []);
 
-  useEffect(() => {
-    if (!user) {
-      setSubmissions([]);
-      setNotifications([]);
-      return;
-    }
-
-    setLoadingData(true);
-    Promise.all([refreshSubmissions(), refreshNotifications()]).finally(() => {
-      setLoadingData(false);
+  /** Shows a submission the server just saved at once, before the next list refresh. */
+  const upsertSubmission = useCallback((saved: StudentSubmission) => {
+    recentUpsertsRef.current.set(saved.submissionId, {
+      submission: saved,
+      expiresAt: Date.now() + 20_000,
     });
+    setSubmissions((current) => [
+      saved,
+      ...current.filter(
+        (s) =>
+          s.submissionId !== saved.submissionId &&
+          !(saved.assignmentId && s.assignmentId === saved.assignmentId),
+      ),
+    ]);
+  }, []);
 
-    if (typeof EventSource === "undefined") return;
-    const source = new EventSource("/api/notifications/stream", { withCredentials: true });
-    const handleNotificationEvent = (event: MessageEvent) => {
-      try {
-        const payload = JSON.parse(event.data) as StudentNotification;
-        setNotifications((prev) => {
-          if (prev.some((n) => n.id === payload.id)) return prev;
-          return [payload, ...prev];
-        });
-        toast.info(payload.title, {
-          description: payload.message,
-        });
-        if (
-          payload.eventType === "review_approved" ||
-          payload.eventType === "review_rejected" ||
-          payload.eventType === "reupload_required" ||
-          payload.eventType === "review_on_hold" ||
-          payload.eventType === "review_escalated" ||
-          payload.eventType === "cms_link_generated"
-        ) {
-          void refreshSubmissions();
-        }
-      } catch {
-        // ignore malformed event
-      }
-    };
-    source.addEventListener("notification", handleNotificationEvent as EventListener);
-    return () => {
-      source.removeEventListener("notification", handleNotificationEvent as EventListener);
-      source.close();
-    };
-  }, [user, refreshSubmissions, refreshNotifications]);
+  const { notifications, unreadCount, markRead, markAllRead } = useNotifications(
+    "/api/student",
+    userId,
+    () => void refreshSubmissions(),
+  );
 
-  const login = useCallback(async (identifierOrInput: string | LoginInput, password?: string) => {
-    try {
-      const payload: LoginInput =
-        typeof identifierOrInput === "string"
-          ? { email: identifierOrInput, password: password || "" }
-          : identifierOrInput;
-      const res = await apiFetch("/api/student/auth/login", {
+  useEffect(() => {
+    recentUpsertsRef.current.clear();
+    setSubmissions([]);
+    setDataError(null);
+    if (!userId) return;
+    setLoadingData(true);
+    void refreshSubmissions().finally(() => setLoadingData(false));
+  }, [refreshSubmissions, userId]);
+
+  const login = useCallback(
+    (email: string, password: string, code?: string) =>
+      signIn("login", { email, password, ...(code ? { code } : {}) }),
+    [signIn],
+  );
+  const register = useCallback((input: RegisterInput) => signIn("register", input), [signIn]);
+  const verifySignup = useCallback(
+    (code: string) =>
+      requestJson<{
+        verified: boolean;
+        candidateId: string;
+        email: string;
+        generatedPassword: string;
+        message: string;
+      }>("/api/student/auth/verify-signup", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-      });
-      const data = (await res.json().catch(() => ({}))) as {
-        success?: boolean;
-        user?: StudentUser;
-        error?: string;
-      };
-      if (!res.ok || !data.success || !data.user) {
-        return { ok: false, error: data.error || "Sign in failed." };
-      }
-      setUser(data.user);
-      return { ok: true };
-    } catch {
-      return { ok: false, error: "Network error while signing in." };
-    }
-  }, []);
-
-  const demoLogin = useCallback(async () => {
-    try {
-      const res = await apiFetch("/api/student/auth/demo", { method: "POST" });
-      const data = (await res.json().catch(() => ({}))) as {
-        success?: boolean;
-        user?: StudentUser;
-        error?: string;
-      };
-      if (!res.ok || !data.success || !data.user) {
-        return { ok: false, error: data.error || "Demo sign-in unavailable." };
-      }
-      setUser(data.user);
-      return { ok: true };
-    } catch {
-      return { ok: false, error: "Network error during demo sign-in." };
-    }
-  }, []);
-
-  const register = useCallback(async (input: RegisterInput) => {
-    try {
-      const res = await apiFetch("/api/student/auth/register", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(input),
-      });
-      const data = (await res.json().catch(() => ({}))) as {
-        success?: boolean;
-        user?: StudentUser;
-        error?: string;
-        fieldErrors?: Record<string, string>;
-      };
-      if (!res.ok || !data.success || !data.user) {
-        return {
-          ok: false,
-          error: data.error || "Registration failed.",
-          ...(data.fieldErrors ? { fieldErrors: data.fieldErrors } : {}),
-        };
-      }
-      setUser(data.user);
-      return { ok: true };
-    } catch {
-      return { ok: false, error: "Network error while registering account." };
-    }
-  }, []);
-
-  const logout = useCallback(async () => {
-    try {
-      await apiFetch("/api/student/auth/logout", { method: "POST" });
-    } finally {
-      setUser(null);
-      setSubmissions([]);
-      setNotifications([]);
-    }
-  }, []);
-
-  const updateProfile = useCallback(
-    async (patch: {
-      name?: string | undefined;
-      phone?: string | undefined;
-      year?: string | undefined;
-      semester?: string | undefined;
-      applicationNumber?: string | undefined;
-      organization?: string | undefined;
-      designation?: string | undefined;
-      bio?: string | undefined;
-    }) => {
-      try {
-        const res = await apiFetch("/api/student/profile", {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(patch),
-        });
-        const data = (await res.json().catch(() => ({}))) as {
-          success?: boolean;
-          user?: StudentUser;
-          error?: string;
-          fieldErrors?: Record<string, string>;
-        };
-        if (!res.ok || !data.success || !data.user) {
-          return {
-            ok: false,
-            error: data.error || "Could not update profile.",
-            ...(data.fieldErrors ? { fieldErrors: data.fieldErrors } : {}),
-          };
-        }
-        setUser(data.user);
-        return { ok: true };
-      } catch {
-        return { ok: false, error: "Network error while updating profile." };
-      }
-    },
+        body: { code },
+        isSignIn: true,
+      }),
+    [],
+  );
+  const resendSignupCode = useCallback(
+    () =>
+      requestJson<{ step: string; email: string; message: string }>(
+        "/api/student/auth/resend-signup",
+        {
+          method: "POST",
+          isSignIn: true,
+        },
+      ),
     [],
   );
 
-  const markNotificationRead = useCallback(async (id: string) => {
-    setNotifications((prev) => prev.map((n) => (n.id === id ? { ...n, read: true } : n)));
-    await apiFetch(`/api/student/notifications/${encodeURIComponent(id)}/read`, {
-      method: "POST",
-    }).catch(() => {});
-  }, []);
-
-  const markAllNotificationsRead = useCallback(async () => {
-    setNotifications((prev) => prev.map((n) => ({ ...n, read: true })));
-    await apiFetch("/api/student/notifications/read-all", {
-      method: "POST",
-    }).catch(() => {});
-  }, []);
+  const updateProfile = useCallback(
+    async (changes: ProfileChanges) => {
+      const result = await requestJson<{ user: StudentUser }>("/api/student/profile", {
+        method: "PATCH",
+        body: changes,
+      });
+      if (result.ok) setUser(result.data.user);
+      return result;
+    },
+    [setUser],
+  );
 
   const reuploadRequests = useMemo(
     () => submissions.filter((s) => s.reviewStatus === "Reupload Required"),
     [submissions],
   );
 
-  const unreadCount = useMemo(() => notifications.filter((n) => !n.read).length, [notifications]);
-
-  const value = useMemo<StudentStoreContextValue>(
+  return useMemo(
     () => ({
       user,
-      authReady,
+      authReady: ready,
+      authError: loadError,
+      retryAuth: reload,
       loadingData,
+      dataError,
       submissions,
       reuploadRequests,
       assignments,
       notifications,
       unreadCount,
       login,
-      demoLogin,
       register,
-      logout,
+      verifySignup,
+      resendSignupCode,
+      logout: signOut,
       updateProfile,
       refreshSubmissions,
-      refreshNotifications,
-      markNotificationRead,
-      markAllNotificationsRead,
+      upsertSubmission,
+      uploadLimitBytes,
+      markNotificationRead: markRead,
+      markAllNotificationsRead: markAllRead,
     }),
     [
       user,
-      authReady,
+      ready,
+      loadError,
+      reload,
       loadingData,
+      dataError,
       submissions,
       reuploadRequests,
       assignments,
       notifications,
       unreadCount,
       login,
-      demoLogin,
       register,
-      logout,
+      verifySignup,
+      resendSignupCode,
+      signOut,
       updateProfile,
       refreshSubmissions,
-      refreshNotifications,
-      markNotificationRead,
-      markAllNotificationsRead,
+      upsertSubmission,
+      uploadLimitBytes,
+      markRead,
+      markAllRead,
     ],
   );
-
-  return <StudentStoreContext.Provider value={value}>{children}</StudentStoreContext.Provider>;
 }
 
+const StudentStoreContext = createContext<ReturnType<typeof useStudentStoreValue> | null>(null);
+
+export function StudentStoreProvider({ children }: { children: ReactNode }) {
+  return <StudentStoreContext value={useStudentStoreValue()}>{children}</StudentStoreContext>;
+}
+
+// eslint-disable-next-line react-refresh/only-export-components
 export function useStudentStore() {
   const ctx = useContext(StudentStoreContext);
-  if (!ctx) {
-    throw new Error("useStudentStore must be used inside StudentStoreProvider.");
-  }
+  if (!ctx) throw new Error("useStudentStore must be used inside StudentStoreProvider.");
   return ctx;
 }

@@ -1,7 +1,9 @@
 import { useMemo, useState } from "react";
 import { Link, createFileRoute } from "@tanstack/react-router";
 import { FileVideo2, RefreshCw, Search, Upload, Video } from "lucide-react";
+import { LoadingPanel, Notice } from "../components/feedback";
 import { useStudentStore, type StudentSubmissionStatus } from "../lib/student-store";
+import { statusLabel } from "../lib/utils";
 import { formatDuration } from "../lib/videos";
 
 export const Route = createFileRoute("/student/submissions/")({
@@ -19,6 +21,8 @@ const STATUS_TABS: Array<"All" | StudentSubmissionStatus> = [
   "Reupload Required",
   "Approved",
   "Rejected",
+  "On Hold",
+  "Escalated",
 ];
 
 function badgeStyle(status: StudentSubmissionStatus) {
@@ -37,9 +41,21 @@ function badgeStyle(status: StudentSubmissionStatus) {
 }
 
 function StudentSubmissionsPage() {
-  const { submissions, loadingData } = useStudentStore();
+  const { assignments, submissions, loadingData, dataError, refreshSubmissions } = useStudentStore();
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState<"All" | StudentSubmissionStatus>("All");
+  const [refreshing, setRefreshing] = useState(false);
+
+  const assignmentNumberById = useMemo(
+    () => new Map<string, number>(assignments.map((a) => [a.id as string, a.number])),
+    [assignments],
+  );
+
+  const handleRefresh = async () => {
+    setRefreshing(true);
+    await refreshSubmissions();
+    setRefreshing(false);
+  };
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -67,7 +83,16 @@ function StudentSubmissionsPage() {
             videos.
           </p>
         </div>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            disabled={refreshing || loadingData}
+            onClick={() => void handleRefresh()}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-60"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`} />
+            Refresh
+          </button>
           <Link
             to="/student/dashboard"
             className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-indigo-700"
@@ -88,12 +113,13 @@ function StudentSubmissionsPage() {
       {/* Filters & Search */}
       <div className="rounded-2xl border border-slate-200 bg-white p-4 space-y-3 shadow-xs">
         <div className="relative">
-          <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+          <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-600" />
           <input
-            type="text"
+            type="search"
+            aria-label="Search your submissions"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search by submission title, ID, application number, or feedback..."
+            placeholder="Search by submission title, ID, application number, or feedback…"
             className="w-full rounded-xl border border-slate-200 bg-slate-50/50 py-2.5 pl-10 pr-4 text-sm outline-none focus:border-indigo-500 focus:bg-white"
           />
         </div>
@@ -102,6 +128,7 @@ function StudentSubmissionsPage() {
             <button
               key={tab}
               type="button"
+              aria-pressed={statusFilter === tab}
               onClick={() => setStatusFilter(tab)}
               className={`rounded-full px-3 py-1 text-xs font-semibold transition-colors ${
                 statusFilter === tab
@@ -109,71 +136,98 @@ function StudentSubmissionsPage() {
                   : "bg-slate-100 text-slate-600 hover:bg-slate-200"
               }`}
             >
-              {tab}
+              {statusLabel(tab)}
             </button>
           ))}
         </div>
       </div>
 
-      {loadingData ? (
-        <div className="rounded-3xl border border-slate-200 bg-white p-12 text-center text-sm text-slate-500">
-          Loading submissions...
-        </div>
+      {dataError && <Notice onRetry={() => void refreshSubmissions()}>{dataError}</Notice>}
+      {loadingData && submissions.length === 0 ? (
+        <LoadingPanel label="Loading submissions…" />
       ) : filtered.length === 0 ? (
         <div className="rounded-3xl border border-dashed border-slate-200 bg-white p-12 text-center">
-          <FileVideo2 className="mx-auto h-9 w-9 text-slate-400" />
-          <p className="mt-3 text-sm font-bold text-slate-900">No matching submissions</p>
-          <p className="mt-1 text-xs text-slate-500">
-            Adjust your filter or start a new recording.
+          <FileVideo2 className="mx-auto h-9 w-9 text-slate-600" />
+          <p className="mt-3 text-sm font-bold text-slate-900">
+            {submissions.length === 0 ? "You have not submitted a video yet" : "Nothing matches"}
+          </p>
+          <p className="mt-1 text-xs text-slate-600">
+            {submissions.length === 0
+              ? "Choose a topic on your dashboard to record or upload your first video."
+              : "Try a different search or status."}
           </p>
         </div>
       ) : (
         <div className="space-y-3">
-          {filtered.map((item) => (
-            <div
-              key={item.submissionId}
-              className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs space-y-3"
-            >
-              <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-                <div>
+          {filtered.map((item) => {
+            const topicNumber = item.assignmentId
+              ? assignmentNumberById.get(item.assignmentId)
+              : undefined;
+            return (
+              <div
+                key={item.submissionId}
+                className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs space-y-3"
+              >
+                <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {topicNumber && (
+                        <span className="rounded-md bg-indigo-50 px-2 py-0.5 font-mono text-[11px] font-bold text-indigo-700">
+                          Video {topicNumber}/5
+                        </span>
+                      )}
+                      <Link
+                        to="/student/submissions/$submissionId"
+                        params={{ submissionId: item.submissionId }}
+                        className="text-base font-bold text-slate-900 hover:text-indigo-600"
+                      >
+                        {item.title}
+                      </Link>
+                      <span
+                        className={`rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${badgeStyle(
+                          item.reviewStatus,
+                        )}`}
+                      >
+                        {statusLabel(item.reviewStatus)}
+                      </span>
+                      {item.resubmissionCount > 0 && (
+                        <span className="rounded-full bg-indigo-50 px-2.5 py-0.5 text-[11px] font-semibold text-indigo-700">
+                          Resubmissions: {item.resubmissionCount}
+                        </span>
+                      )}
+                    </div>
+                    <p className="mt-1 text-xs text-slate-600">
+                      ID: <code>{item.submissionId}</code> · Submitted{" "}
+                      {new Date(item.uploadTimestamp).toLocaleString()} ·{" "}
+                      {item.submissionMethod === "recorded" ? "Recorded" : "Uploaded"} ·{" "}
+                      {formatDuration(item.durationSec)} ·{" "}
+                      {(item.fileSizeBytes / (1024 * 1024)).toFixed(2)} MB
+                    </p>
+                  </div>
+
                   <div className="flex flex-wrap items-center gap-2">
                     <Link
                       to="/student/submissions/$submissionId"
                       params={{ submissionId: item.submissionId }}
-                      className="text-base font-bold text-slate-900 hover:text-indigo-600"
+                      className="rounded-xl bg-slate-900 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-slate-800"
                     >
-                      {item.title}
+                      View submission
                     </Link>
-                    <span
-                      className={`rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${badgeStyle(
-                        item.reviewStatus,
-                      )}`}
-                    >
-                      {item.reviewStatus}
-                    </span>
-                    {item.resubmissionCount > 0 && (
-                      <span className="rounded-full bg-indigo-50 px-2.5 py-0.5 text-[11px] font-semibold text-indigo-700">
-                        Resubmissions: {item.resubmissionCount}
-                      </span>
-                    )}
                   </div>
-                  <p className="mt-1 text-xs text-slate-500">
-                    ID: <code>{item.submissionId}</code> · App #{item.applicationNumber} ·{" "}
-                    {formatDuration(item.durationSec)} ·{" "}
-                    {(item.fileSizeBytes / (1024 * 1024)).toFixed(2)} MB
-                  </p>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-2">
-                  <Link
-                    to="/student/submissions/$submissionId"
-                    params={{ submissionId: item.submissionId }}
-                    className="rounded-xl bg-slate-900 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-slate-800"
-                  >
-                    Preview Video
-                  </Link>
-                </div>
-              </div>
+                {item.playbackUrl && (
+                  <div className="overflow-hidden rounded-xl border border-slate-200 bg-slate-100">
+                    <video
+                      src={item.playbackUrl}
+                      controls
+                      playsInline
+                      preload="metadata"
+                      aria-label={item.title}
+                      className="aspect-video max-h-64 w-full object-contain bg-slate-900/5"
+                    />
+                  </div>
+                )}
 
               {(item.comments || item.rejectionReason) && (
                 <div className="rounded-xl border border-slate-100 bg-slate-50 px-4 py-2.5 text-xs text-slate-700">
@@ -203,7 +257,7 @@ function StudentSubmissionsPage() {
                         resubmit: item.submissionId,
                         ...(item.assignmentId ? { assignmentId: item.assignmentId } : {}),
                       }}
-                      className="rounded-lg bg-amber-600 px-3 py-1 text-xs font-semibold text-white hover:bg-amber-700"
+                      className="rounded-lg bg-amber-700 px-3 py-1 text-xs font-semibold text-white hover:bg-amber-800"
                     >
                       Re-record
                     </Link>
@@ -221,7 +275,8 @@ function StudentSubmissionsPage() {
                 </div>
               )}
             </div>
-          ))}
+            );
+          })}
         </div>
       )}
     </div>

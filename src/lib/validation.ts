@@ -127,13 +127,21 @@ export function validateEmail(raw: string): EmailValidationResult {
     localPart.endsWith(".") ||
     localPart.includes("..")
   ) {
-    return { valid: false, normalized, error: "Email address has an invalid local username." };
+    return {
+      valid: false,
+      normalized,
+      error: "The part of the email address before the @ is not valid.",
+    };
   }
 
   const labels = domain.split(".");
   const tld = labels[labels.length - 1] || "";
   if (labels.some((l) => !l || l.startsWith("-") || l.endsWith("-")) || tld.length < 2) {
-    return { valid: false, normalized, error: "Email address domain is invalid." };
+    return {
+      valid: false,
+      normalized,
+      error: "The part of the email address after the @ is not valid.",
+    };
   }
 
   if (DISPOSABLE_DOMAINS.has(domain)) {
@@ -175,16 +183,47 @@ export function normalizePhoneDigits(raw: string): string {
   return trimmed.startsWith("+") ? `+${digits}` : digits;
 }
 
+/** Compares phone numbers by digits; "+91 98765 43210" and "9876543210" are the same number. */
+export function isSamePhoneNumber(a: string, b: string): boolean {
+  const left = (a || "").replace(/\D/g, "");
+  const right = (b || "").replace(/\D/g, "");
+  if (!left || !right) return false;
+  if (left === right) return true;
+  const [shorter, longer] = left.length < right.length ? [left, right] : [right, left];
+  return shorter.length >= 10 && longer.length - shorter.length <= 3 && longer.endsWith(shorter);
+}
+
+export const MIN_PASSWORD_LENGTH = 8;
+const MAX_PASSWORD_LENGTH = 128;
+
+export function validatePassword(password: string): { valid: boolean; error?: string } {
+  if (password.length < MIN_PASSWORD_LENGTH) {
+    return {
+      valid: false,
+      error: `Password must be at least ${MIN_PASSWORD_LENGTH} characters long.`,
+    };
+  }
+  if (password.length > MAX_PASSWORD_LENGTH) {
+    return { valid: false, error: `Password cannot exceed ${MAX_PASSWORD_LENGTH} characters.` };
+  }
+  if (!password.trim()) return { valid: false, error: "Password cannot be only spaces." };
+  return { valid: true };
+}
+
 export function validatePhone(raw: string): { valid: boolean; normalized: string; error?: string } {
-  const normalized = (raw || "").trim();
+  const normalized = (raw || "").trim().replace(/\s+/g, " ");
   if (!normalized) {
     return { valid: false, normalized, error: "Phone number is required." };
   }
-  if (!/^[+\d\s().-]{7,24}$/.test(normalized)) {
-    return { valid: false, normalized, error: "Phone number contains invalid characters." };
+  if (!/^\+?[\d\s().-]*$/.test(normalized)) {
+    return {
+      valid: false,
+      normalized,
+      error: "Use only digits, spaces, brackets, hyphens and a leading +.",
+    };
   }
   const digits = normalized.replace(/\D/g, "");
-  if (digits.length < 7 || digits.length > 15) {
+  if (digits.length < 7 || digits.length > 15 || normalized.length > 24) {
     return {
       valid: false,
       normalized,
@@ -192,6 +231,15 @@ export function validatePhone(raw: string): { valid: boolean; normalized: string
     };
   }
   return { valid: true, normalized };
+}
+
+/** How every student password is made, as shown to the person it belongs to. */
+export const PASSWORD_RULE =
+  "the first 4 letters of the name in capitals, the last 4 digits of the phone number and the 2-digit birth day. Example: BALA861131.";
+
+export function validateBirthDate(raw: string): { valid: boolean; error?: string } {
+  const isPast = /^\d{4}-\d{2}-\d{2}$/.test(raw) && new Date(raw).getTime() < Date.now();
+  return isPast ? { valid: true } : { valid: false, error: "Enter the date of birth." };
 }
 
 export function validateApplicationNumber(raw: string): {
@@ -219,18 +267,25 @@ export function validateFullName(raw: string): {
   normalized: string;
   error?: string;
 } {
-  const normalized = (raw || "").trim().replace(/\s+/g, " ");
+  const normalized = (raw || "").normalize("NFC").trim().replace(/\s+/g, " ");
   if (!normalized) {
     return { valid: false, normalized, error: "Full name is required." };
   }
   if (normalized.length < 2 || normalized.length > 100) {
     return { valid: false, normalized, error: "Full name must be between 2 and 100 characters." };
   }
-  if (/<[^>]*>/.test(normalized)) {
-    return { valid: false, normalized, error: "Full name cannot contain HTML markup." };
+  // Letters of any script with their accents, plus the punctuation real names use.
+  if (!/^[\p{L}\p{M}\d .,'’()/-]+$/u.test(normalized) || !/\p{L}/u.test(normalized)) {
+    return {
+      valid: false,
+      normalized,
+      error: "Full name can only contain letters, numbers, spaces and . , ' ( ) / -",
+    };
   }
   return { valid: true, normalized };
 }
+
+const PLAIN_LABEL = /^[\p{L}\p{M}\d .,()/-]+$/u;
 
 export function validateAcademicYear(raw: string): {
   valid: boolean;
@@ -243,6 +298,9 @@ export function validateAcademicYear(raw: string): {
   }
   if (normalized.length > 40) {
     return { valid: false, normalized, error: "Academic year cannot exceed 40 characters." };
+  }
+  if (!PLAIN_LABEL.test(normalized)) {
+    return { valid: false, normalized, error: "Academic year contains invalid characters." };
   }
   return { valid: true, normalized };
 }
@@ -258,6 +316,9 @@ export function validateSemester(raw: string): {
   }
   if (normalized.length > 40) {
     return { valid: false, normalized, error: "Semester cannot exceed 40 characters." };
+  }
+  if (!PLAIN_LABEL.test(normalized)) {
+    return { valid: false, normalized, error: "Semester contains invalid characters." };
   }
   return { valid: true, normalized };
 }
@@ -339,7 +400,7 @@ export function detectVideoMagicBytes(
   if (!bytes || bytes.length < 12) {
     return {
       valid: false,
-      error: "File is too small or corrupted to be a valid video recording.",
+      error: "This file is too small or too damaged to be a video.",
     };
   }
 
@@ -348,13 +409,13 @@ export function detectVideoMagicBytes(
 
   // Reject plain text / HTML / executable / JSON files disguised as video
   if (bytes[0] === 0x3c && (bytes[1] === 0x21 || bytes[1] === 0x68 || bytes[1] === 0x73)) {
-    return { valid: false, error: "File appears to be HTML/XML markup rather than a video file." };
+    return { valid: false, error: "This file is a web page, not a video." };
   }
   if (bytes[0] === 0x7b && bytes[1] === 0x22) {
-    return { valid: false, error: "File appears to be JSON text rather than a video file." };
+    return { valid: false, error: "This file contains text, not a video." };
   }
   if (bytes[0] === 0x4d && bytes[1] === 0x5a) {
-    return { valid: false, error: "Executable files cannot be uploaded as video submissions." };
+    return { valid: false, error: "This file is a program, not a video." };
   }
 
   // WebM / Matroska EBML header: 0x1A 0x45 0xDF 0xA3
@@ -390,14 +451,13 @@ export function detectVideoMagicBytes(
   if (expectsKnownContainer) {
     return {
       valid: false,
-      error:
-        "Corrupted or invalid video file detected: container header does not match MP4, MOV, AVI, or WEBM format.",
+      error: "This file is damaged or is not really an MP4, MOV, AVI or WebM video.",
     };
   }
 
   return {
     valid: false,
-    error: "Unsupported video file format. Allowed formats: MP4, MOV, AVI, and WEBM.",
+    error: "Unsupported video format. Use MP4, MOV, AVI or WebM.",
   };
 }
 
@@ -430,7 +490,7 @@ export function validateVideoSubmissionFile(input: VideoValidationInput): {
 
   if (!isSupportedVideoFormat(input.filename, input.mimeType)) {
     errors["fileType"] =
-      `Unsupported file format '${input.mimeType || getExtensionFromFilename(input.filename)}'. Supported formats are MP4, MOV, AVI, and WEBM.`;
+      `Unsupported file format '${input.mimeType || getExtensionFromFilename(input.filename)}'. Supported formats are MP4, MOV, AVI and WebM.`;
   }
 
   if (input.fileSize < minBytes) {

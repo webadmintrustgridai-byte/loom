@@ -15,7 +15,7 @@ export function Logo({ showInternship = false, asLink = true }: LogoProps) {
       />
       {showInternship && (
         <div className="flex flex-col leading-none">
-          <span className="mt-0.5 text-[10px] font-semibold tracking-wide text-muted-foreground">
+          <span className="mt-0.5 text-[11px] font-semibold tracking-wide text-muted-foreground">
             AI SDE/FDE Internship 2028 G3
           </span>
         </div>

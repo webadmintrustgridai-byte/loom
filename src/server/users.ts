@@ -1,11 +1,16 @@
-import fs from "node:fs";
-import path from "node:path";
 import crypto from "node:crypto";
+import { isSamePhoneNumber } from "../lib/validation";
 import type { EnterpriseRole, PortalRole, UserCategory } from "./types";
-import { getDefaultDataFilePath, getFileMtimeMs, writeJsonFileSync } from "./json-persistence";
+import {
+  getDefaultDataFilePath,
+  getFileMtimeMs,
+  readJsonFileSync,
+  writeJsonFileSync,
+} from "./json-persistence";
 
 export type RegisteredUserRecord = {
   id: string;
+  candidateId?: string | undefined;
   name: string;
   email: string;
   phone: string;
@@ -27,11 +32,18 @@ export type RegisteredUserRecord = {
   timezone?: string | undefined;
   bio?: string | undefined;
   passwordHash: string;
+  passwordChangedAt?: string | undefined;
+  /** SHA-256 of the one-time reset token; the token itself is only ever emailed. */
+  passwordResetHash?: string | undefined;
+  passwordResetExpiresAt?: string | undefined;
   createdAt: string;
   updatedAt: string;
 };
 
-export type SafeUserProfile = Omit<RegisteredUserRecord, "passwordHash">;
+type PrivateUserField =
+  "passwordHash" | "passwordChangedAt" | "passwordResetHash" | "passwordResetExpiresAt";
+
+export type SafeUserProfile = Omit<RegisteredUserRecord, PrivateUserField>;
 
 function getUsersDbPath(): string {
   return process.env["USERS_DATABASE_FILE"] || getDefaultDataFilePath("users-db.json");
@@ -41,13 +53,6 @@ let memoryUsers: RegisteredUserRecord[] = [];
 let usersLoaded = false;
 let loadedPath: string | null = null;
 let loadedMtimeMs: number | null = null;
-
-function ensureUsersDir(): void {
-  const dir = path.dirname(getUsersDbPath());
-  if (!fs.existsSync(dir)) {
-    fs.mkdirSync(dir, { recursive: true });
-  }
-}
 
 export function getEffectivePortalRole(user: {
   role?: string | undefined;
@@ -81,6 +86,7 @@ function normalizeUserRecord(raw: Partial<RegisteredUserRecord>): RegisteredUser
 
   return {
     id: raw.id || `usr-${Date.now()}`,
+    ...(raw.candidateId ? { candidateId: raw.candidateId } : {}),
     name: raw.name || "User",
     email: (raw.email || "").toLowerCase(),
     phone: raw.phone || "",
@@ -102,6 +108,9 @@ function normalizeUserRecord(raw: Partial<RegisteredUserRecord>): RegisteredUser
     ...(raw.timezone ? { timezone: raw.timezone } : {}),
     ...(raw.bio ? { bio: raw.bio } : {}),
     passwordHash: raw.passwordHash || "",
+    ...(raw.passwordChangedAt ? { passwordChangedAt: raw.passwordChangedAt } : {}),
+    ...(raw.passwordResetHash ? { passwordResetHash: raw.passwordResetHash } : {}),
+    ...(raw.passwordResetExpiresAt ? { passwordResetExpiresAt: raw.passwordResetExpiresAt } : {}),
     createdAt: raw.createdAt || new Date().toISOString(),
     updatedAt: raw.updatedAt || new Date().toISOString(),
   };
@@ -111,20 +120,10 @@ function loadUsersDb(): void {
   const dbPath = getUsersDbPath();
   const currentMtime = getFileMtimeMs(dbPath);
   if (usersLoaded && loadedPath === dbPath && loadedMtimeMs === currentMtime) return;
-  ensureUsersDir();
-  try {
-    if (fs.existsSync(dbPath)) {
-      const raw = fs.readFileSync(dbPath, "utf-8");
-      const parsed = JSON.parse(raw);
-      memoryUsers = Array.isArray(parsed)
-        ? (parsed as Partial<RegisteredUserRecord>[]).map(normalizeUserRecord)
-        : [];
-    } else {
-      memoryUsers = [];
-    }
-  } catch {
-    memoryUsers = [];
-  }
+  const parsed = readJsonFileSync(dbPath, "users database");
+  memoryUsers = Array.isArray(parsed)
+    ? (parsed as Partial<RegisteredUserRecord>[]).map(normalizeUserRecord)
+    : [];
   usersLoaded = true;
   loadedPath = dbPath;
   loadedMtimeMs = currentMtime;
@@ -157,6 +156,7 @@ function upsertSeededEnvAccount(cfg: {
         userCategory: cfg.role,
         accountStatus: "active",
         passwordHash: hashPassword(cfg.password),
+        passwordChangedAt: now,
         ...(cfg.phone ? { phone: cfg.phone } : {}),
         ...(cfg.year ? { year: cfg.year } : {}),
         ...(cfg.semester ? { semester: cfg.semester } : {}),
@@ -187,6 +187,12 @@ function upsertSeededEnvAccount(cfg: {
     updatedAt: now,
   });
   return true;
+}
+
+/** The administrator defined by SUPER_ADMIN_* variables; the environment always wins for it. */
+export function isEnvironmentManagedUser(user: Pick<RegisteredUserRecord, "email">): boolean {
+  const configured = process.env["SUPER_ADMIN_EMAIL"]?.trim().toLowerCase();
+  return Boolean(configured) && user.email.toLowerCase() === configured;
 }
 
 function seedEnvConfiguredAdminUsers(): void {
@@ -241,7 +247,13 @@ function saveUsersDb(): void {
 }
 
 export function toSafeUser(record: RegisteredUserRecord): SafeUserProfile {
-  const { passwordHash: _omitted, ...safe } = record;
+  const {
+    passwordHash: _hash,
+    passwordChangedAt: _changedAt,
+    passwordResetHash: _resetHash,
+    passwordResetExpiresAt: _resetExpiry,
+    ...safe
+  } = record;
   return safe;
 }
 
@@ -250,6 +262,17 @@ export function hashPassword(password: string): string {
   const salt = crypto.randomBytes(16).toString("hex");
   const derived = crypto.scryptSync(password, salt, 64).toString("hex");
   return `${salt}:${derived}`;
+}
+
+const ABSENT_USER_HASH = `${"0".repeat(32)}:${"0".repeat(128)}`;
+
+/**
+ * Checks a password for an account that may not exist. Always does the same amount of work, so
+ * response times do not reveal which email addresses are registered.
+ */
+export function verifyUserPassword(password: string, user: RegisteredUserRecord | null): boolean {
+  const matches = verifyPassword(password, user?.passwordHash || ABSENT_USER_HASH);
+  return Boolean(user?.passwordHash) && matches;
 }
 
 /** Constant-time password verification */
@@ -274,6 +297,41 @@ export function findUserByEmail(email: string): RegisteredUserRecord | null {
   loadUsersDb();
   const normalized = email.trim().toLowerCase();
   return memoryUsers.find((u) => u.email.toLowerCase() === normalized) || null;
+}
+
+/** Student who uses this phone number, ignoring formatting and an optional country code. */
+export function findStudentByPhone(
+  phone: string,
+  excludeUserId?: string,
+): RegisteredUserRecord | null {
+  loadUsersDb();
+  return (
+    memoryUsers.find(
+      (u) =>
+        u.id !== excludeUserId &&
+        getEffectivePortalRole(u) === "student" &&
+        isSamePhoneNumber(u.phone, phone),
+    ) ?? null
+  );
+}
+
+/** Application numbers name the student's CMS page, so two students must never share one. */
+export function findStudentByApplicationNumber(
+  applicationNumber: string,
+  excludeUserId?: string,
+): RegisteredUserRecord | null {
+  loadUsersDb();
+  const target = applicationNumber.trim().toUpperCase();
+  if (!target) return null;
+  return (
+    memoryUsers.find(
+      (u) => u.id !== excludeUserId && (u.applicationNumber ?? "").toUpperCase() === target,
+    ) ?? null
+  );
+}
+
+export function generateApplicationNumber(): string {
+  return `STU-${crypto.randomBytes(6).toString("hex").toUpperCase()}`;
 }
 
 export function findUserById(id: string): RegisteredUserRecord | null {
@@ -363,6 +421,80 @@ export function createRegisteredUser(input: {
   return toSafeUser(record);
 }
 
+export function upsertCentralStudentUserRecord(input: {
+  id: string;
+  candidateId?: string | undefined;
+  name: string;
+  email: string;
+  phone?: string | undefined;
+  accountStatus?: "pending" | "active" | "suspended" | "revoked" | undefined;
+  createdAt?: string | undefined;
+}): SafeUserProfile | null {
+  loadUsersDb();
+  const normalizedEmail = input.email.trim().toLowerCase();
+  if (!normalizedEmail) return null;
+  const targetStatus: "active" | "suspended" =
+    input.accountStatus === "suspended" || input.accountStatus === "revoked"
+      ? "suspended"
+      : "active";
+
+  const existingIdx = memoryUsers.findIndex(
+    (u) =>
+      u.id === input.id ||
+      (input.candidateId && u.candidateId === input.candidateId) ||
+      u.email.toLowerCase() === normalizedEmail,
+  );
+  const existing = existingIdx !== -1 ? memoryUsers[existingIdx] : undefined;
+  if (existing) {
+    if (getEffectivePortalRole(existing) !== "student") return null;
+    const nextName = input.name.trim() || existing.name;
+    const nextPhone = input.phone?.trim() || existing.phone;
+    const nextCandidateId = input.candidateId || existing.candidateId;
+    const dirty =
+      existing.name !== nextName ||
+      existing.email.toLowerCase() !== normalizedEmail ||
+      existing.phone !== nextPhone ||
+      existing.candidateId !== nextCandidateId ||
+      existing.accountStatus !== targetStatus;
+    if (!dirty) return toSafeUser(existing);
+
+    const updated: RegisteredUserRecord = {
+      ...existing,
+      ...(nextCandidateId ? { candidateId: nextCandidateId } : {}),
+      name: nextName,
+      email: normalizedEmail,
+      phone: nextPhone,
+      accountStatus: targetStatus,
+      updatedAt: new Date().toISOString(),
+    };
+    memoryUsers[existingIdx] = updated;
+    saveUsersDb();
+    return toSafeUser(updated);
+  }
+
+  const now = new Date().toISOString();
+  const record: RegisteredUserRecord = {
+    id: input.id,
+    ...(input.candidateId ? { candidateId: input.candidateId } : {}),
+    name: input.name.trim() || normalizedEmail.split("@")[0] || "Candidate",
+    email: normalizedEmail,
+    phone: input.phone?.trim() || "",
+    organization: "Candidate Portal",
+    designation: "Candidate",
+    title: "Candidate",
+    role: "student",
+    userCategory: "student",
+    accountStatus: targetStatus,
+    authMode: "password",
+    passwordHash: "",
+    createdAt: input.createdAt || now,
+    updatedAt: now,
+  };
+  memoryUsers.unshift(record);
+  saveUsersDb();
+  return toSafeUser(record);
+}
+
 export function updateRegisteredUser(
   id: string,
   updates: {
@@ -417,13 +549,59 @@ export function updateRegisteredUser(
     ...(updates.role !== undefined ? { role: updates.role } : {}),
     ...(updates.accountStatus !== undefined ? { accountStatus: updates.accountStatus } : {}),
     ...(updates.userCategory !== undefined ? { userCategory: updates.userCategory } : {}),
-    ...(updates.password !== undefined ? { passwordHash: hashPassword(updates.password) } : {}),
+    ...(updates.password !== undefined
+      ? {
+          passwordHash: hashPassword(updates.password),
+          passwordChangedAt: new Date().toISOString(),
+          authMode: "password" as const,
+          passwordResetHash: undefined,
+          passwordResetExpiresAt: undefined,
+        }
+      : {}),
     updatedAt: new Date().toISOString(),
   };
 
   memoryUsers[idx] = updated;
   saveUsersDb();
   return toSafeUser(updated);
+}
+
+const PASSWORD_RESET_TTL_MS = 60 * 60 * 1000;
+
+function hashResetToken(token: string): string {
+  return crypto.createHash("sha256").update(token).digest("hex");
+}
+
+/** Issues a one-hour, single-use password reset token, replacing any earlier one. */
+export function createPasswordResetToken(userId: string): string | null {
+  loadUsersDb();
+  const user = memoryUsers.find((u) => u.id === userId);
+  if (!user) return null;
+  const token = crypto.randomBytes(32).toString("base64url");
+  user.passwordResetHash = hashResetToken(token);
+  user.passwordResetExpiresAt = new Date(Date.now() + PASSWORD_RESET_TTL_MS).toISOString();
+  saveUsersDb();
+  return token;
+}
+
+export function findUserByResetToken(token: string): RegisteredUserRecord | null {
+  if (!token) return null;
+  loadUsersDb();
+  const hash = hashResetToken(token);
+  const user = memoryUsers.find((u) => u.passwordResetHash === hash);
+  if (!user?.passwordResetExpiresAt) return null;
+  return new Date(user.passwordResetExpiresAt).getTime() > Date.now() ? user : null;
+}
+
+/** Number of administrators who can still sign in, optionally ignoring one account. */
+export function countActiveSuperAdmins(excludeUserId?: string): number {
+  loadUsersDb();
+  return memoryUsers.filter(
+    (u) =>
+      u.id !== excludeUserId &&
+      u.accountStatus === "active" &&
+      getEffectivePortalRole(u) === "super_admin",
+  ).length;
 }
 
 /** Remove a single registered user record by ID. Returns the deleted safe profile or null. */

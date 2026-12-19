@@ -1,4 +1,9 @@
 {
-  "buildCommand": "NITRO_PRESET=vercel vite build"
+  "buildCommand": "NITRO_PRESET=vercel vite build",
+  "crons": [
+    {
+      "path": "/api/cron/daily-report",
+      "schedule": "0 18 * * *"
+    }
+  ]
 }
-

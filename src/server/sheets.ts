@@ -1,5 +1,8 @@
 import crypto from "node:crypto";
-import type { VideoRecord } from "./types";
+import { SCREENING_ASSIGNMENTS } from "../lib/assignments";
+import { fetchWithTimeout } from "./background";
+import { centralAuth, isCentralAuthEnabled } from "./central-auth";
+import type { SubmissionRecord, VideoRecord } from "./types";
 
 export const SHEET_SCHEMA = {
   Users: [
@@ -25,6 +28,24 @@ export const SHEET_SCHEMA = {
     "updated_at",
     "wordpress_page_id",
     "wordpress_page_url",
+    "candidate_id",
+    "date_of_birth",
+    "registration_date",
+    "application_status",
+    "last_updated",
+    "video_1_status",
+    "video_2_status",
+    "video_3_status",
+    "video_4_status",
+    "video_5_status",
+    "assessment_taken",
+    "approved_videos",
+    "pending_videos",
+    "rejected_videos",
+    "resubmission_videos",
+    "completion_status",
+    "completed_topics",
+    "portal_student_page_url",
   ],
   Videos: [
     "video_id",
@@ -61,6 +82,7 @@ export const SHEET_SCHEMA = {
     "rejection_reason",
     "resubmission_count",
     "updated_at",
+    "candidate_id",
   ],
   Submissions: [
     "submission_id",
@@ -93,6 +115,7 @@ export const SHEET_SCHEMA = {
     "comments",
     "rejection_reason",
     "resubmission_count",
+    "candidate_id",
   ],
   VideoLinks: [
     "video_id",
@@ -117,6 +140,7 @@ export const SHEET_SCHEMA = {
     "review_status",
     "submitted_at",
     "updated_at",
+    "candidate_id",
   ],
   Reviews: [
     "review_id",
@@ -175,9 +199,12 @@ export type SheetTabName = keyof typeof SHEET_SCHEMA;
 
 export type SheetUserPayload = {
   id: string;
+  candidateId?: string | undefined;
   name: string;
   email: string;
   phone?: string | undefined;
+  dateOfBirth?: string | undefined;
+  registrationDate?: string | undefined;
   year?: string | undefined;
   semester?: string | undefined;
   applicationNumber?: string | undefined;
@@ -185,14 +212,38 @@ export type SheetUserPayload = {
   designation?: string | undefined;
   role: string;
   accountStatus?: string | undefined;
+  applicationStatus?: string | undefined;
   wordpressPageId?: string | undefined;
   wordpressPageUrl?: string | undefined;
+  portalStudentPageUrl?: string | undefined;
+  completedVideos?: number | undefined;
+  video1Link?: string | undefined;
+  video2Link?: string | undefined;
+  video3Link?: string | undefined;
+  video4Link?: string | undefined;
+  video5Link?: string | undefined;
+  allVideoLinks?: string | undefined;
+  video1Status?: string | undefined;
+  video2Status?: string | undefined;
+  video3Status?: string | undefined;
+  video4Status?: string | undefined;
+  video5Status?: string | undefined;
+  assessmentTaken?: string | undefined;
+  approvedVideos?: number | undefined;
+  pendingVideos?: number | undefined;
+  rejectedVideos?: number | undefined;
+  resubmissionVideos?: number | undefined;
+  completionStatus?: string | undefined;
+  completedTopics?: string | undefined;
   createdAt?: string | undefined;
   updatedAt?: string | undefined;
+  lastUpdated?: string | undefined;
 };
 
 export type SheetVideoPayload = {
   id: string;
+  candidateId?: string | undefined;
+  submissionId?: string | undefined;
   title: string;
   description?: string | undefined;
   ownerId: string;
@@ -292,7 +343,11 @@ export function buildVideoLinks(input: {
   };
 }
 
-export function buildSheetVideoPayload(v: VideoRecord, appOrigin?: string): SheetVideoPayload {
+export function buildSheetVideoPayload(
+  v: VideoRecord,
+  appOrigin?: string,
+  submissionId?: string,
+): SheetVideoPayload {
   const links = buildVideoLinks({
     videoId: v.id,
     cmsUrl: v.cmsUrl,
@@ -302,9 +357,13 @@ export function buildSheetVideoPayload(v: VideoRecord, appOrigin?: string): Shee
 
   return {
     id: v.id,
+    ...(submissionId ? { submissionId } : {}),
     title: v.title,
     description: v.description,
     ownerId: v.ownerId,
+    ...(v.candidateId || v.author.candidateId
+      ? { candidateId: v.candidateId || v.author.candidateId }
+      : {}),
     authorName: v.author.name,
     authorEmail: v.author.email,
     authorPhone: v.studentPhone || v.author.phone,
@@ -410,7 +469,48 @@ function base64UrlEncode(input: string | Buffer): string {
     .replace(/\//g, "_");
 }
 
-async function postWebhook(payload: Record<string, unknown>): Promise<SheetSyncResult> {
+type WebhookPayload = Record<string, unknown> & {
+  record?: Record<string, unknown>;
+  user?: Record<string, unknown>;
+  video?: Record<string, unknown>;
+};
+
+/** Saves the record in Supabase first, so a failed Google Sheets write is retried, not lost. */
+async function postWebhook(payload: WebhookPayload): Promise<SheetSyncResult> {
+  if (!isCentralAuthEnabled() || !process.env["GOOGLE_SHEETS_WEBHOOK_URL"]?.trim()) {
+    return sendWebhook(payload);
+  }
+  const entity = String(payload["entity"]);
+  const record = payload.user ?? payload.video ?? payload.record ?? {};
+  const idColumn = SHEET_SCHEMA[entity as SheetTabName]?.[0];
+  const recordId = record["id"] ?? (idColumn ? record[idColumn] : undefined);
+  const candidateId = record["candidateId"] || record["candidate_id"];
+  try {
+    const outcome = await centralAuth.syncRecord(
+      {
+        recordType: entity,
+        // Each payload is a full copy of the record, so only the latest one needs to be kept.
+        recordKey: String(recordId ?? `${String(payload["action"])}:${crypto.randomUUID()}`),
+        candidateId: typeof candidateId === "string" ? candidateId : null,
+        payload,
+      },
+      sendWebhook,
+    );
+    return outcome.state === "synced"
+      ? { synced: true, provider: "webhook" }
+      : { synced: false, provider: "webhook", reason: outcome.error };
+  } catch (error) {
+    console.warn("[sheets] Supabase did not store the sync record; sending directly.", error);
+    return sendWebhook(payload);
+  }
+}
+
+/** Sends again what Google Sheets has not confirmed yet. Run by the daily cron. */
+export function retryPendingSheetSyncs() {
+  return centralAuth.retryPending(sendWebhook, 40);
+}
+
+async function sendWebhook(payload: Record<string, unknown>): Promise<SheetSyncResult> {
   const webhookUrl = process.env["GOOGLE_SHEETS_WEBHOOK_URL"]?.trim();
   if (!webhookUrl) return { synced: false, reason: "Webhook not configured" };
   const secret = process.env["GOOGLE_SHEETS_WEBHOOK_SECRET"]?.trim();
@@ -423,7 +523,7 @@ async function postWebhook(payload: Record<string, unknown>): Promise<SheetSyncR
   }
 
   try {
-    const res = await fetch(webhookUrl, {
+    const res = await fetchWithTimeout(webhookUrl, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ ...payload, apiSecret: secret }),
@@ -474,7 +574,7 @@ async function getGoogleAccessToken(clientEmail: string, privateKeyRaw: string):
   const signature = base64UrlEncode(signer.sign(privateKey));
   const assertion = `${signInput}.${signature}`;
 
-  const tokenRes = await fetch("https://oauth2.googleapis.com/token", {
+  const tokenRes = await fetchWithTimeout("https://oauth2.googleapis.com/token", {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({
@@ -512,7 +612,7 @@ async function sheetsFetch(url: string, init: RequestInit = {}): Promise<Respons
 
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     const accessToken = await getGoogleAccessToken(cfg.clientEmail, cfg.privateKey);
-    const res = await fetch(url, {
+    const res = await fetchWithTimeout(url, {
       ...init,
       headers: {
         Authorization: `Bearer ${accessToken}`,
@@ -801,7 +901,7 @@ export async function insertRecord<T extends Record<string, unknown>>(
     await sheetsFetch(
       `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
         cfg.spreadsheetId,
-      )}/values/${encodeURIComponent(range)}:append?valueInputOption=USER_ENTERED`,
+      )}/values/${encodeURIComponent(range)}:append?valueInputOption=RAW`,
       {
         method: "POST",
         body: JSON.stringify({ values: [rowValues] }),
@@ -840,7 +940,7 @@ export async function updateRecord(
     await sheetsFetch(
       `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
         cfg.spreadsheetId,
-      )}/values/${encodeURIComponent(range)}?valueInputOption=USER_ENTERED`,
+      )}/values/${encodeURIComponent(range)}?valueInputOption=RAW`,
       {
         method: "PUT",
         body: JSON.stringify({ values: [rowValues] }),
@@ -907,7 +1007,7 @@ export async function testSheetsConnection(): Promise<SheetsConnectionStatus> {
 
   if (webhookUrl) {
     try {
-      const res = await fetch(webhookUrl, { method: "GET" });
+      const res = await fetchWithTimeout(webhookUrl, { method: "GET" }, 8_000);
       webhookReachable = res.ok;
     } catch {
       webhookReachable = false;
@@ -971,11 +1071,15 @@ export async function syncUserToGoogleSheets(
   user: SheetUserPayload,
 ): Promise<SheetSyncResult> {
   const webhookUrl = process.env["GOOGLE_SHEETS_WEBHOOK_URL"];
+  const nowIso = new Date().toISOString();
   const webhookUser = {
     id: user.id,
+    candidateId: user.candidateId || "",
     name: user.name,
     email: user.email,
     phone: user.phone,
+    dateOfBirth: user.dateOfBirth || "",
+    registrationDate: user.registrationDate || user.createdAt || nowIso,
     year: user.year,
     semester: user.semester,
     applicationNumber: user.applicationNumber,
@@ -983,9 +1087,35 @@ export async function syncUserToGoogleSheets(
     designation: user.designation,
     role: user.role,
     accountStatus: user.accountStatus || "active",
+    applicationStatus: user.applicationStatus || "Registered",
     wordpressPageId: user.wordpressPageId || "",
     wordpressPageUrl: user.wordpressPageUrl || "",
-    createdAt: user.createdAt,
+    ...(user.portalStudentPageUrl !== undefined
+      ? { portalStudentPageUrl: user.portalStudentPageUrl }
+      : {}),
+    ...(user.completedVideos !== undefined ? { completedVideos: user.completedVideos } : {}),
+    ...(user.video1Link !== undefined ? { video1Link: user.video1Link } : {}),
+    ...(user.video2Link !== undefined ? { video2Link: user.video2Link } : {}),
+    ...(user.video3Link !== undefined ? { video3Link: user.video3Link } : {}),
+    ...(user.video4Link !== undefined ? { video4Link: user.video4Link } : {}),
+    ...(user.video5Link !== undefined ? { video5Link: user.video5Link } : {}),
+    ...(user.allVideoLinks !== undefined ? { allVideoLinks: user.allVideoLinks } : {}),
+    ...(user.video1Status !== undefined ? { video1Status: user.video1Status } : {}),
+    ...(user.video2Status !== undefined ? { video2Status: user.video2Status } : {}),
+    ...(user.video3Status !== undefined ? { video3Status: user.video3Status } : {}),
+    ...(user.video4Status !== undefined ? { video4Status: user.video4Status } : {}),
+    ...(user.video5Status !== undefined ? { video5Status: user.video5Status } : {}),
+    ...(user.assessmentTaken !== undefined ? { assessmentTaken: user.assessmentTaken } : {}),
+    ...(user.approvedVideos !== undefined ? { approvedVideos: user.approvedVideos } : {}),
+    ...(user.pendingVideos !== undefined ? { pendingVideos: user.pendingVideos } : {}),
+    ...(user.rejectedVideos !== undefined ? { rejectedVideos: user.rejectedVideos } : {}),
+    ...(user.resubmissionVideos !== undefined
+      ? { resubmissionVideos: user.resubmissionVideos }
+      : {}),
+    ...(user.completionStatus !== undefined ? { completionStatus: user.completionStatus } : {}),
+    ...(user.completedTopics !== undefined ? { completedTopics: user.completedTopics } : {}),
+    createdAt: user.createdAt || nowIso,
+    lastUpdated: user.lastUpdated || user.updatedAt || nowIso,
   };
   if (webhookUrl && !isSheetsConfigured()) {
     return postWebhook({ entity: "user", action, user: webhookUser });
@@ -996,34 +1126,59 @@ export async function syncUserToGoogleSheets(
   }
 
   try {
+    const fullRow: Record<string, unknown> = {
+      user_id: user.id,
+      candidate_id: user.candidateId || "",
+      full_name: user.name,
+      email: user.email,
+      phone: user.phone || "",
+      date_of_birth: user.dateOfBirth || "",
+      registration_date: user.registrationDate || user.createdAt || nowIso,
+      year: user.year || "",
+      semester: user.semester || "",
+      application_number: user.applicationNumber || "",
+      organization: user.organization || "",
+      designation: user.designation || "",
+      role: user.role,
+      account_status: user.accountStatus || "active",
+      application_status: user.applicationStatus || "Registered",
+      created_at: user.createdAt || nowIso,
+      updated_at: user.updatedAt || nowIso,
+      last_updated: user.lastUpdated || user.updatedAt || nowIso,
+      wordpress_page_id: user.wordpressPageId || "",
+      wordpress_page_url: user.wordpressPageUrl || "",
+      portal_student_page_url: user.portalStudentPageUrl || "",
+      completed_videos: user.completedVideos ?? 0,
+      video_1_link: user.video1Link || "",
+      video_2_link: user.video2Link || "",
+      video_3_link: user.video3Link || "",
+      video_4_link: user.video4Link || "",
+      video_5_link: user.video5Link || "",
+      all_video_links: user.allVideoLinks || "",
+      video_1_status: user.video1Status || "",
+      video_2_status: user.video2Status || "",
+      video_3_status: user.video3Status || "",
+      video_4_status: user.video4Status || "",
+      video_5_status: user.video5Status || "",
+      assessment_taken: user.assessmentTaken || "",
+      approved_videos: user.approvedVideos ?? 0,
+      pending_videos: user.pendingVideos ?? 0,
+      rejected_videos: user.rejectedVideos ?? 0,
+      resubmission_videos: user.resubmissionVideos ?? 0,
+      completion_status: user.completionStatus || "",
+      completed_topics: user.completedTopics || "",
+    };
+
     if (action === "delete") {
       await deleteRecord("Users", "user_id", user.id);
     } else if (action === "register") {
-      await insertRecord(
-        "Users",
-        {
-          user_id: user.id,
-          full_name: user.name,
-          email: user.email,
-          phone: user.phone || "",
-          year: user.year || "",
-          semester: user.semester || "",
-          application_number: user.applicationNumber || "",
-          organization: user.organization || "",
-          designation: user.designation || "",
-          role: user.role,
-          account_status: user.accountStatus || "active",
-          created_at: user.createdAt || new Date().toISOString(),
-          updated_at: user.updatedAt || new Date().toISOString(),
-          wordpress_page_id: user.wordpressPageId || "",
-          wordpress_page_url: user.wordpressPageUrl || "",
-        },
-        ["email"],
-      );
+      await insertRecord("Users", fullRow, ["email"]);
     } else {
-      await updateRecord("Users", "user_id", user.id, {
+      const updates: Record<string, unknown> = {
+        ...(user.candidateId ? { candidate_id: user.candidateId } : {}),
         full_name: user.name,
         phone: user.phone || "",
+        ...(user.dateOfBirth ? { date_of_birth: user.dateOfBirth } : {}),
         year: user.year || "",
         semester: user.semester || "",
         application_number: user.applicationNumber || "",
@@ -1031,12 +1186,42 @@ export async function syncUserToGoogleSheets(
         designation: user.designation || "",
         role: user.role,
         account_status: user.accountStatus || "active",
-        updated_at: user.updatedAt || new Date().toISOString(),
+        ...(user.applicationStatus ? { application_status: user.applicationStatus } : {}),
+        updated_at: user.updatedAt || nowIso,
+        last_updated: user.lastUpdated || user.updatedAt || nowIso,
         ...(user.wordpressPageId !== undefined ? { wordpress_page_id: user.wordpressPageId } : {}),
         ...(user.wordpressPageUrl !== undefined
           ? { wordpress_page_url: user.wordpressPageUrl }
           : {}),
-      });
+        ...(user.portalStudentPageUrl !== undefined
+          ? { portal_student_page_url: user.portalStudentPageUrl }
+          : {}),
+        ...(user.completedVideos !== undefined ? { completed_videos: user.completedVideos } : {}),
+        ...(user.video1Link !== undefined ? { video_1_link: user.video1Link } : {}),
+        ...(user.video2Link !== undefined ? { video_2_link: user.video2Link } : {}),
+        ...(user.video3Link !== undefined ? { video_3_link: user.video3Link } : {}),
+        ...(user.video4Link !== undefined ? { video_4_link: user.video4Link } : {}),
+        ...(user.video5Link !== undefined ? { video_5_link: user.video5Link } : {}),
+        ...(user.allVideoLinks !== undefined ? { all_video_links: user.allVideoLinks } : {}),
+        ...(user.video1Status !== undefined ? { video_1_status: user.video1Status } : {}),
+        ...(user.video2Status !== undefined ? { video_2_status: user.video2Status } : {}),
+        ...(user.video3Status !== undefined ? { video_3_status: user.video3Status } : {}),
+        ...(user.video4Status !== undefined ? { video_4_status: user.video4Status } : {}),
+        ...(user.video5Status !== undefined ? { video_5_status: user.video5Status } : {}),
+        ...(user.assessmentTaken !== undefined ? { assessment_taken: user.assessmentTaken } : {}),
+        ...(user.approvedVideos !== undefined ? { approved_videos: user.approvedVideos } : {}),
+        ...(user.pendingVideos !== undefined ? { pending_videos: user.pendingVideos } : {}),
+        ...(user.rejectedVideos !== undefined ? { rejected_videos: user.rejectedVideos } : {}),
+        ...(user.resubmissionVideos !== undefined
+          ? { resubmission_videos: user.resubmissionVideos }
+          : {}),
+        ...(user.completionStatus !== undefined ? { completion_status: user.completionStatus } : {}),
+        ...(user.completedTopics !== undefined ? { completed_topics: user.completedTopics } : {}),
+      };
+      const updated = await updateRecord("Users", "user_id", user.id, updates);
+      if (!updated) {
+        await insertRecord("Users", fullRow, ["email"]);
+      }
     }
 
     await insertRecord("ActivityLogs", {
@@ -1119,9 +1304,13 @@ export async function syncVideoToGoogleSheets(
   const videoLink = video.videoLink || links.videoLink;
   const webhookVideo = {
     id: video.id,
+    submissionId: video.submissionId,
+    // The app emails reviewers itself; without this the script would send a second message.
+    suppressEmails: true,
     title: video.title,
     description: video.description,
     ownerId: video.ownerId,
+    candidateId: video.candidateId,
     authorName: video.authorName,
     authorEmail: video.authorEmail,
     authorPhone: video.authorPhone,
@@ -1165,9 +1354,11 @@ export async function syncVideoToGoogleSheets(
   }
 
   try {
+    const submissionId = video.submissionId || video.id;
     const videoLinksRow = {
       video_id: video.id,
-      submission_id: video.id,
+      candidate_id: video.candidateId || "",
+      submission_id: submissionId,
       student_id: video.ownerId,
       student_name: video.authorName,
       student_email: video.authorEmail,
@@ -1195,6 +1386,7 @@ export async function syncVideoToGoogleSheets(
         "Videos",
         {
           video_id: video.id,
+          candidate_id: video.candidateId || "",
           title: video.title,
           description: video.description || "",
           owner_id: video.ownerId,
@@ -1234,7 +1426,8 @@ export async function syncVideoToGoogleSheets(
       await insertRecord(
         "Submissions",
         {
-          submission_id: video.id,
+          submission_id: submissionId,
+          candidate_id: video.candidateId || "",
           student_id: video.ownerId,
           student_name: video.authorName,
           student_email: video.authorEmail,
@@ -1270,6 +1463,7 @@ export async function syncVideoToGoogleSheets(
       await insertRecord("VideoLinks", videoLinksRow, ["video_id"]);
     } else if (action === "update") {
       await updateRecord("Videos", "video_id", video.id, {
+        candidate_id: video.candidateId || "",
         title: video.title,
         description: video.description || "",
         category_id: video.category,
@@ -1294,7 +1488,7 @@ export async function syncVideoToGoogleSheets(
         resubmission_count: video.resubmissionCount || 0,
         updated_at: video.updatedAt,
       });
-      await updateRecord("Submissions", "submission_id", video.id, {
+      await updateRecord("Submissions", "submission_id", submissionId, {
         topic_id: video.assignmentId || "",
         title: video.title,
         submission_method: video.submissionMethod || "",
@@ -1318,7 +1512,7 @@ export async function syncVideoToGoogleSheets(
       }
     } else if (action === "delete") {
       await deleteRecord("Videos", "video_id", video.id);
-      await deleteRecord("Submissions", "submission_id", video.id);
+      await deleteRecord("Submissions", "submission_id", submissionId);
       await deleteRecord("VideoLinks", "video_id", video.id);
     }
 
@@ -1448,6 +1642,7 @@ export async function syncSubmissionToGoogleSheets(
   sub: {
     submissionId: string;
     studentId: string;
+    candidateId?: string | undefined;
     studentName: string;
     studentEmail: string;
     studentPhone: string;
@@ -1488,6 +1683,7 @@ export async function syncSubmissionToGoogleSheets(
   const videoLink = sub.videoLink || links.videoLink;
   const row = {
     submission_id: sub.submissionId,
+    candidate_id: sub.candidateId || "",
     student_id: sub.studentId,
     student_name: sub.studentName,
     student_email: sub.studentEmail,
@@ -1525,6 +1721,7 @@ export async function syncSubmissionToGoogleSheets(
     try {
       const videoLinksRow = {
         video_id: sub.videoId,
+        candidate_id: sub.candidateId || "",
         submission_id: sub.submissionId,
         student_id: sub.studentId,
         student_name: sub.studentName,
@@ -1724,7 +1921,7 @@ export async function querySheetsViaAppsScript(
     };
   }
   try {
-    const res = await fetch(webhookUrl, {
+    const res = await fetchWithTimeout(webhookUrl, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -1754,4 +1951,300 @@ export async function querySheetsViaAppsScript(
       error: err instanceof Error ? err.message : "Apps Script query failed.",
     };
   }
+}
+
+function slotStatusText(submission?: SubmissionRecord, video?: VideoRecord): string {
+  const reviewStatus = submission?.reviewStatus || video?.submissionStatus || "";
+  if (reviewStatus) return reviewStatus;
+  if (video?.cmsSyncStatus === "synced" || submission?.cmsSyncStatus === "synced") {
+    return "Submitted (CMS Synced)";
+  }
+  return "Submitted";
+}
+
+export function buildRichSheetUserPayload(
+  user: SheetUserPayload,
+  videos: VideoRecord[],
+  submissions: SubmissionRecord[],
+  appOrigin?: string,
+): SheetUserPayload {
+  const base = resolvePublicBaseUrl(appOrigin);
+  const portalStudentPageUrl = base
+    ? `${base}/students/${encodeURIComponent(user.id)}`
+    : `/students/${encodeURIComponent(user.id)}`;
+
+  const activeVideos = videos.filter((v) => !v.isSample && !v.supersededBy);
+  const slotLinks: string[] = [];
+  const slotStatuses: string[] = [];
+  const completedTopicNames: string[] = [];
+  const allLinks: string[] = [];
+  let completedVideos = 0;
+  let approvedVideos = 0;
+  let pendingVideos = 0;
+  let rejectedVideos = 0;
+  let resubmissionVideos = 0;
+
+  for (const assignment of SCREENING_ASSIGNMENTS) {
+    const matchedSub =
+      submissions.find((s) => s.assignmentId === assignment.id) ??
+      submissions.find(
+        (s) =>
+          !s.assignmentId &&
+          extractTopicNumber(s.assignmentId, s.assignmentTitle || s.title) ===
+            String(assignment.number),
+      );
+    const matchedVid =
+      (matchedSub ? activeVideos.find((v) => v.id === matchedSub.videoId) : undefined) ??
+      activeVideos.find((v) => v.assignmentId === assignment.id) ??
+      activeVideos.find(
+        (v) =>
+          !v.assignmentId &&
+          extractTopicNumber(v.assignmentId, v.assignmentTitle || v.title) ===
+            String(assignment.number),
+      );
+
+    if (!matchedSub && !matchedVid) {
+      slotLinks.push("");
+      slotStatuses.push("Not Submitted");
+      continue;
+    }
+
+    completedVideos++;
+    completedTopicNames.push(`${assignment.number}. ${assignment.shortTitle}`);
+    const videoId = matchedVid?.id || matchedSub!.videoId;
+    const links = buildVideoLinks({
+      videoId,
+      cmsUrl: matchedVid?.cmsUrl || matchedSub?.cmsUrl,
+      cmsMediaUrl: matchedVid?.cmsMediaUrl || matchedSub?.cmsMediaUrl,
+      appOrigin,
+    });
+    const status = slotStatusText(matchedSub, matchedVid);
+    slotLinks.push(links.videoLink);
+    slotStatuses.push(status);
+    allLinks.push(`Video ${assignment.number} (${assignment.shortTitle}) [${status}]: ${links.videoLink}`);
+
+    if (status === "Approved") approvedVideos++;
+    else if (status === "Rejected") rejectedVideos++;
+    else if (status === "Reupload Required") resubmissionVideos++;
+    else pendingVideos++;
+  }
+
+  const completionStatus =
+    completedVideos >= SCREENING_ASSIGNMENTS.length
+      ? `Completed (${completedVideos}/${SCREENING_ASSIGNMENTS.length})`
+      : completedVideos > 0
+        ? `In Progress (${completedVideos}/${SCREENING_ASSIGNMENTS.length})`
+        : `Not Started (0/${SCREENING_ASSIGNMENTS.length})`;
+
+  return {
+    ...user,
+    portalStudentPageUrl,
+    completedVideos,
+    video1Link: slotLinks[0] || "",
+    video2Link: slotLinks[1] || "",
+    video3Link: slotLinks[2] || "",
+    video4Link: slotLinks[3] || "",
+    video5Link: slotLinks[4] || "",
+    video1Status: slotStatuses[0] || "Not Submitted",
+    video2Status: slotStatuses[1] || "Not Submitted",
+    video3Status: slotStatuses[2] || "Not Submitted",
+    video4Status: slotStatuses[3] || "Not Submitted",
+    video5Status: slotStatuses[4] || "Not Submitted",
+    allVideoLinks: allLinks.join("\n"),
+    assessmentTaken: completedVideos > 0 ? "Yes" : "No",
+    approvedVideos,
+    pendingVideos,
+    rejectedVideos,
+    resubmissionVideos,
+    completionStatus,
+    completedTopics: completedTopicNames.join(", "),
+  };
+}
+
+export function buildSheetExportPayload(
+  input: {
+    users: SheetUserPayload[];
+    videos: VideoRecord[];
+    submissions: SubmissionRecord[];
+    activityLogs?: Array<{
+      id: string;
+      userId: string;
+      userName: string;
+      userEmail: string;
+      action: string;
+      result: string;
+      ipAddress: string;
+      entityType: string;
+      entityId: string;
+      details: string;
+      timestamp: string;
+    }> | undefined;
+  },
+  appOrigin?: string,
+) {
+  const activeVideos = input.videos.filter((v) => !v.isSample && !v.supersededBy);
+  const subByVideoId = new Map<string, SubmissionRecord>();
+  for (const sub of input.submissions) subByVideoId.set(sub.videoId, sub);
+
+  const richUsers = input.users.map((user) => {
+    const email = (user.email || "").trim().toLowerCase();
+    const userVideos = activeVideos.filter(
+      (v) => v.ownerId === user.id || (email && (v.author.email || "").trim().toLowerCase() === email),
+    );
+    const userSubs = input.submissions.filter(
+      (s) => s.studentId === user.id || (email && (s.studentEmail || "").trim().toLowerCase() === email),
+    );
+    return buildRichSheetUserPayload(user, userVideos, userSubs, appOrigin);
+  });
+
+  const videoPayloads = activeVideos.map((v) =>
+    buildSheetVideoPayload(v, appOrigin, subByVideoId.get(v.id)?.submissionId),
+  );
+
+  const submissionRows = input.submissions.map((sub) => {
+    const links = buildVideoLinks({
+      videoId: sub.videoId,
+      cmsUrl: sub.cmsUrl,
+      cmsMediaUrl: sub.cmsMediaUrl,
+      appOrigin,
+    });
+    return {
+      submission_id: sub.submissionId,
+      candidate_id: sub.candidateId || "",
+      student_id: sub.studentId,
+      student_name: sub.studentName,
+      student_email: sub.studentEmail,
+      student_phone: sub.studentPhone,
+      year: sub.year || "",
+      semester: sub.semester || "",
+      application_number: sub.applicationNumber,
+      video_id: sub.videoId,
+      topic_id: sub.assignmentId || "",
+      title: sub.assignmentTitle || sub.title,
+      submission_method: sub.submissionMethod || "",
+      file_name: sub.fileName,
+      upload_timestamp: sub.uploadTimestamp,
+      duration_seconds: sub.durationSec,
+      file_size_bytes: sub.fileSizeBytes,
+      storage_path: sub.storagePath,
+      video_link: links.videoLink,
+      portal_video_url: links.portalVideoUrl,
+      cms_url: sub.cmsUrl || "",
+      cms_entry_id: sub.cmsEntryId || "",
+      cms_media_id: sub.cmsMediaId || "",
+      cms_media_url: sub.cmsMediaUrl || "",
+      cms_sync_status: sub.cmsSyncStatus,
+      review_status: sub.reviewStatus,
+      reviewer_id: sub.reviewerId || "",
+      review_date: sub.reviewDate || "",
+      comments: sub.comments || "",
+      rejection_reason: sub.rejectionReason || "",
+      resubmission_count: sub.resubmissionCount,
+    };
+  });
+
+  const reviewRows: Array<Record<string, unknown>> = [];
+  for (const sub of input.submissions) {
+    for (const entry of sub.reviewHistory ?? []) {
+      reviewRows.push({
+        review_id: entry.id,
+        submission_id: sub.submissionId,
+        video_id: sub.videoId,
+        reviewer_id: entry.reviewerId,
+        reviewer_name: entry.reviewerName,
+        status: entry.newStatus,
+        comments: entry.comments || "",
+        rejection_reason: entry.rejectionReason || "",
+        created_at: entry.createdAt,
+        updated_at: entry.createdAt,
+      });
+    }
+  }
+
+  const activityRows = (input.activityLogs ?? []).map((log) => ({
+    log_id: log.id,
+    user_id: log.userId,
+    actor_name: log.userName,
+    actor_email: log.userEmail,
+    action: log.action,
+    result: log.result,
+    ip_address: log.ipAddress,
+    entity_type: log.entityType,
+    entity_id: log.entityId,
+    details: log.details,
+    timestamp: log.timestamp,
+  }));
+
+  return {
+    users: richUsers,
+    videos: videoPayloads,
+    submissions: submissionRows,
+    reviews: reviewRows,
+    activityLogs: activityRows,
+    generatedAt: new Date().toISOString(),
+  };
+}
+
+export async function syncBulkToGoogleSheets(
+  input: {
+    users: SheetUserPayload[];
+    videos: VideoRecord[];
+    submissions: SubmissionRecord[];
+    activityLogs?: Parameters<typeof buildSheetExportPayload>[0]["activityLogs"];
+  },
+  appOrigin?: string,
+  options?: { clearFirst?: boolean },
+): Promise<{
+  synced: boolean;
+  usersCount: number;
+  videosCount: number;
+  submissionsCount: number;
+  reviewsCount: number;
+  reason?: string;
+}> {
+  const exported = buildSheetExportPayload(input, appOrigin);
+
+  let webhookOutcome: SheetSyncResult = {
+    synced: false,
+    reason: "Webhook not configured",
+  };
+  if (process.env["GOOGLE_SHEETS_WEBHOOK_URL"]?.trim()) {
+    webhookOutcome = await sendWebhook({
+      entity: "bulk",
+      action: options?.clearFirst ? "reset_and_sync" : "bulk_sync",
+      clearFirst: Boolean(options?.clearFirst),
+      users: exported.users,
+      videos: exported.videos,
+      submissions: exported.submissions,
+      reviews: exported.reviews,
+      activityLogs: exported.activityLogs,
+      generatedAt: exported.generatedAt,
+    });
+  }
+
+  if (isSheetsConfigured()) {
+    for (const u of exported.users) {
+      await syncUserToGoogleSheets("update_profile", u).catch(() => {});
+    }
+    for (const vp of exported.videos) {
+      await syncVideoToGoogleSheets("update", vp).catch(() => {});
+    }
+    return {
+      synced: webhookOutcome.synced || isSheetsConfigured(),
+      usersCount: exported.users.length,
+      videosCount: exported.videos.length,
+      submissionsCount: exported.submissions.length,
+      reviewsCount: exported.reviews.length,
+      ...(webhookOutcome.reason && !webhookOutcome.synced ? { reason: webhookOutcome.reason } : {}),
+    };
+  }
+
+  return {
+    synced: webhookOutcome.synced,
+    usersCount: exported.users.length,
+    videosCount: exported.videos.length,
+    submissionsCount: exported.submissions.length,
+    reviewsCount: exported.reviews.length,
+    ...(webhookOutcome.reason ? { reason: webhookOutcome.reason } : {}),
+  };
 }

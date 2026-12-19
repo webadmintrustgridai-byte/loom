@@ -1,6 +1,16 @@
 import { createStart, createCsrfMiddleware, createMiddleware } from "@tanstack/react-start";
 
+import { CSP_NONCE_HEADER } from "./lib/csp";
 import { renderErrorPage } from "./lib/error-page";
+
+// The router puts this nonce on the page's own inline scripts. server.ts moves it from the
+// response header into the Content-Security-Policy, so no other inline script can run.
+const nonceMiddleware = createMiddleware().server(async ({ next }) => {
+  const cspNonce = crypto.randomUUID().replaceAll("-", "");
+  const result = await next({ context: { cspNonce } });
+  result.response.headers.set(CSP_NONCE_HEADER, cspNonce);
+  return result;
+});
 
 const errorMiddleware = createMiddleware().server(async ({ next }) => {
   try {
@@ -25,5 +35,5 @@ const csrfMiddleware = createCsrfMiddleware({
 });
 
 export const startInstance = createStart(() => ({
-  requestMiddleware: [errorMiddleware, csrfMiddleware],
+  requestMiddleware: [nonceMiddleware, errorMiddleware, csrfMiddleware],
 }));

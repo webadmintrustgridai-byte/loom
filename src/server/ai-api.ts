@@ -1,5 +1,7 @@
 import { getAuthenticatedUser } from "./auth";
 import { recordActivityLog } from "./enterprise";
+import { err, json, readJsonObject, tooManyRequests } from "./http";
+import { checkSharedRateLimit } from "./security";
 import {
   createAuthorizedAvatar,
   generateAiScript,
@@ -9,17 +11,6 @@ import {
   synthesizeAiVoice,
   type AvatarProfileRecord,
 } from "./ai-providers";
-
-function json(data: unknown, status = 200): Response {
-  return new Response(JSON.stringify(data), {
-    status,
-    headers: { "Content-Type": "application/json" },
-  });
-}
-
-function err(message: string, status = 400): Response {
-  return json({ error: message }, status);
-}
 
 const FILLER_PATTERN = /\b(um+|uh+|like|you know|basically|actually|literally|sort of|kind of)\b/gi;
 
@@ -67,6 +58,14 @@ export async function handleAiApiRequest(
   if (!pathname.startsWith("/api/ai/")) return null;
 
   const user = getAuthenticatedUser(request);
+  if (method === "POST") {
+    // Each of these calls is billed by an outside provider.
+    if (user.role === "student") return err("Forbidden: AI tools are not available.", 403);
+    const limit = await checkSharedRateLimit(request, "ai_tools", 20, 60 * 60_000, user.id);
+    if (!limit.allowed) {
+      return tooManyRequests("AI usage limit reached. Please try later.", limit.retryAfterSec);
+    }
+  }
 
   if (pathname === "/api/ai/providers/status" && method === "GET") {
     return json(getAiProvidersStatus());
@@ -80,8 +79,7 @@ export async function handleAiApiRequest(
     if (user.role === "viewer") {
       return err("Forbidden: Viewers cannot create AI avatars.", 403);
     }
-    const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
-    if (!body) return err("Invalid JSON payload.", 400);
+    const body = await readJsonObject(request);
 
     const name = typeof body["name"] === "string" ? body["name"].trim() : "";
     const category =
@@ -136,8 +134,8 @@ export async function handleAiApiRequest(
   }
 
   if (pathname === "/api/ai/script" && method === "POST") {
-    const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
-    if (!body || typeof body["productName"] !== "string" || !body["productName"].trim()) {
+    const body = await readJsonObject(request);
+    if (typeof body["productName"] !== "string" || !body["productName"].trim()) {
       return err("productName is required.", 400);
     }
     const res = await generateAiScript({
@@ -154,8 +152,8 @@ export async function handleAiApiRequest(
   }
 
   if (pathname === "/api/ai/voice" && method === "POST") {
-    const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
-    if (!body || typeof body["text"] !== "string" || !body["text"].trim()) {
+    const body = await readJsonObject(request);
+    if (typeof body["text"] !== "string" || !body["text"].trim()) {
       return err("Script text is required for speech synthesis.", 400);
     }
     const res = await synthesizeAiVoice({
@@ -168,8 +166,8 @@ export async function handleAiApiRequest(
   }
 
   if (pathname === "/api/ai/avatar-video" && method === "POST") {
-    const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
-    if (!body || typeof body["script"] !== "string" || !body["script"].trim()) {
+    const body = await readJsonObject(request);
+    if (typeof body["script"] !== "string" || !body["script"].trim()) {
       return err("script is required.", 400);
     }
     const res = await generateExternalAvatarVideo({
@@ -182,9 +180,9 @@ export async function handleAiApiRequest(
   }
 
   if (pathname === "/api/ai/speech-analyze" && method === "POST") {
-    const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
-    const text = typeof body?.["text"] === "string" ? body["text"] : "";
-    const durationSec = typeof body?.["durationSec"] === "number" ? body["durationSec"] : 30;
+    const body = await readJsonObject(request);
+    const text = typeof body["text"] === "string" ? body["text"] : "";
+    const durationSec = typeof body["durationSec"] === "number" ? body["durationSec"] : 30;
     return json(analyzeSpeechTranscript(text, durationSec));
   }
 

@@ -2,8 +2,10 @@ import { useEffect, useRef, useState } from "react";
 import { Link, createFileRoute } from "@tanstack/react-router";
 import { ArrowLeft, CheckCircle2, Clock, Maximize2, RefreshCw, Upload, Video } from "lucide-react";
 import { toast } from "sonner";
-import { apiFetch } from "../lib/csrf-fetch";
+import { LoadingPanel } from "../components/feedback";
+import { requestJson } from "../lib/csrf-fetch";
 import { useStudentStore, type StudentSubmission } from "../lib/student-store";
+import { statusLabel } from "../lib/utils";
 import { formatDuration } from "../lib/videos";
 
 export const Route = createFileRoute("/student/submissions/$submissionId")({
@@ -23,32 +25,23 @@ function StudentSubmissionDetailPage() {
   const videoRef = useRef<HTMLVideoElement | null>(null);
 
   useEffect(() => {
-    let active = true;
-    (async () => {
-      setLoading(true);
-      try {
-        const res = await fetch(`/api/student/submissions/${encodeURIComponent(submissionId)}`, {
-          credentials: "include",
-        });
-        const data = (await res.json().catch(() => ({}))) as {
-          submission?: StudentSubmission;
-          error?: string;
-        };
-        if (!active) return;
-        if (!res.ok || !data.submission) {
-          setError(data.error || "Submission could not be loaded.");
-        } else {
-          setSubmission(data.submission);
-        }
-      } catch {
-        if (active) setError("Network error while loading submission.");
-      } finally {
-        if (active) setLoading(false);
-      }
-    })();
-    return () => {
-      active = false;
-    };
+    const controller = new AbortController();
+    setLoading(true);
+    setError(null);
+    setSubmission(null);
+    requestJson<{ submission: StudentSubmission }>(
+      `/api/student/submissions/${encodeURIComponent(submissionId)}`,
+      { signal: controller.signal },
+    )
+      .then((result) => {
+        if (result.ok) setSubmission(result.data.submission);
+        else setError(result.error);
+        setLoading(false);
+      })
+      .catch(() => {
+        // The page moved on to another submission before this one arrived.
+      });
+    return () => controller.abort();
   }, [submissionId]);
 
   const handleFullscreen = async () => {
@@ -62,38 +55,22 @@ function StudentSubmissionDetailPage() {
   const handleRetryCmsUpload = async () => {
     if (!submission) return;
     setRetrying(true);
-    try {
-      const res = await apiFetch(
-        `/api/student/submissions/${encodeURIComponent(submission.submissionId)}/cms-sync`,
-        { method: "POST" },
-      );
-      const payload = (await res.json().catch(() => ({}))) as {
-        success?: boolean;
-        error?: string;
-        submission?: StudentSubmission;
-      };
-      if (!res.ok || !payload.success) {
-        toast.error(payload.error || "Upload retry failed.");
-        return;
-      }
-      if (payload.submission) {
-        setSubmission({ ...submission, ...payload.submission });
-      }
-      await refreshSubmissions();
-      toast.success("Video uploaded successfully.");
-    } catch {
-      toast.error("Network error while retrying upload.");
-    } finally {
-      setRetrying(false);
+    const result = await requestJson<{ submission: StudentSubmission }>(
+      `/api/student/submissions/${encodeURIComponent(submission.submissionId)}/cms-sync`,
+      { method: "POST" },
+    );
+    setRetrying(false);
+    if (!result.ok) {
+      toast.error(result.error);
+      return;
     }
+    setSubmission(result.data.submission);
+    void refreshSubmissions();
+    toast.success("Video submitted.");
   };
 
   if (loading) {
-    return (
-      <div className="rounded-3xl border border-slate-200 bg-white p-12 text-center text-sm text-slate-500">
-        Loading submission...
-      </div>
-    );
+    return <LoadingPanel label="Loading submission…" />;
   }
 
   if (error || !submission) {
@@ -122,7 +99,7 @@ function StudentSubmissionDetailPage() {
           All Submissions
         </Link>
         <span className="rounded-full border border-indigo-200 bg-indigo-50 px-3 py-1 text-xs font-bold text-indigo-700">
-          {submission.reviewStatus}
+          {statusLabel(submission.reviewStatus)}
         </span>
       </div>
 
@@ -140,7 +117,7 @@ function StudentSubmissionDetailPage() {
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-4">
             <div>
               <h1 className="text-lg font-bold text-slate-900">{submission.title}</h1>
-              <p className="text-xs text-slate-500">
+              <p className="text-xs text-slate-600">
                 File: {submission.fileName} · {formatDuration(submission.durationSec)} ·{" "}
                 {(submission.fileSizeBytes / (1024 * 1024)).toFixed(2)} MB
               </p>
@@ -168,31 +145,31 @@ function StudentSubmissionDetailPage() {
         <div className="lg:col-span-5 space-y-4">
           {/* Workflow Status & CMS Card */}
           <div className="rounded-3xl border border-slate-200 bg-white p-5 shadow-xs space-y-4">
-            <h2 className="text-sm font-bold uppercase tracking-wide text-slate-500">
+            <h2 className="text-sm font-bold uppercase tracking-wide text-slate-600">
               Submission & Review Tracking
             </h2>
 
             <dl className="grid grid-cols-2 gap-3 text-xs">
               <div>
-                <dt className="text-slate-500">Submission ID</dt>
+                <dt className="text-slate-600">Submission ID</dt>
                 <dd className="mt-0.5 font-mono font-semibold text-slate-900">
                   {submission.submissionId}
                 </dd>
               </div>
               <div>
-                <dt className="text-slate-500">Application #</dt>
+                <dt className="text-slate-600">Application number</dt>
                 <dd className="mt-0.5 font-semibold text-slate-900">
                   {submission.applicationNumber}
                 </dd>
               </div>
               <div>
-                <dt className="text-slate-500">Uploaded At</dt>
+                <dt className="text-slate-600">Uploaded At</dt>
                 <dd className="mt-0.5 text-slate-900">
                   {new Date(submission.uploadTimestamp).toLocaleString()}
                 </dd>
               </div>
               <div>
-                <dt className="text-slate-500">Resubmissions</dt>
+                <dt className="text-slate-600">Resubmissions</dt>
                 <dd className="mt-0.5 font-semibold text-slate-900">
                   {submission.resubmissionCount}
                 </dd>
@@ -215,13 +192,15 @@ function StudentSubmissionDetailPage() {
                     ? "Verified"
                     : submission.cmsSyncStatus === "failed"
                       ? "Retry Required"
-                      : "Processing"}
+                      : submission.cmsSyncStatus === "not_configured"
+                        ? "Retry Required"
+                        : "Processing"}
                 </span>
               </div>
-              <p className="text-slate-500">
+              <p className="text-slate-600">
                 {submission.cmsSyncStatus === "synced"
-                  ? "Your video has been received and is under review."
-                  : "Upload verification did not complete yet. Please click Retry Upload below."}
+                  ? "Your video has been received and checked."
+                  : "Upload verification did not complete yet. Please select Retry Upload below."}
               </p>
               {submission.cmsSyncStatus !== "synced" && (
                 <button
@@ -231,7 +210,7 @@ function StudentSubmissionDetailPage() {
                   className="mt-2 inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-700 disabled:opacity-60"
                 >
                   <RefreshCw className="h-3.5 w-3.5" />
-                  {retrying ? "Retrying Upload..." : "Retry Upload"}
+                  {retrying ? "Retrying Upload…" : "Retry Upload"}
                 </button>
               )}
             </div>
@@ -253,11 +232,13 @@ function StudentSubmissionDetailPage() {
               </div>
             )}
 
-            {submission.reviewStatus === "Reupload Required" && (
+            {submission.canReplaceVideo && (
               <div className="rounded-2xl border border-amber-200 bg-amber-50 p-4 space-y-2.5">
                 <div className="flex items-center gap-1.5 text-xs font-bold text-amber-900">
                   <RefreshCw className="h-4 w-4" />
-                  Replacement Video Required
+                  {submission.reviewStatus === "Reupload Required"
+                    ? "A new video is required"
+                    : "You can also send a new video"}
                 </div>
                 <div className="flex flex-wrap gap-2">
                   <Link
@@ -266,7 +247,7 @@ function StudentSubmissionDetailPage() {
                       resubmit: submission.submissionId,
                       ...(submission.assignmentId ? { assignmentId: submission.assignmentId } : {}),
                     }}
-                    className="inline-flex items-center gap-1.5 rounded-xl bg-amber-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-amber-700"
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-amber-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-amber-800"
                   >
                     <Video className="h-3.5 w-3.5" />
                     Record Replacement
@@ -289,24 +270,27 @@ function StudentSubmissionDetailPage() {
 
           {/* Status Timeline */}
           <div className="rounded-3xl border border-slate-200 bg-white p-5 shadow-xs space-y-3">
-            <h2 className="text-sm font-bold uppercase tracking-wide text-slate-500">
+            <h2 className="text-sm font-bold uppercase tracking-wide text-slate-600">
               Workflow Timeline
             </h2>
             <div className="space-y-3">
               {submission.reviewHistory.map((h) => (
                 <div key={h.id} className="flex items-start gap-2.5 text-xs">
-                  {h.toStatus === "Approved" ? (
-                    <CheckCircle2 className="mt-0.5 h-4 w-4 text-emerald-600 shrink-0" />
+                  {h.newStatus === "Approved" ? (
+                    <CheckCircle2 className="mt-0.5 h-4 w-4 text-emerald-700 shrink-0" />
                   ) : (
                     <Clock className="mt-0.5 h-4 w-4 text-indigo-500 shrink-0" />
                   )}
                   <div>
                     <p className="font-semibold text-slate-900">
-                      {h.toStatus} ·{" "}
-                      <span className="text-slate-500 font-normal">{h.actorName}</span>
+                      {statusLabel(h.newStatus)} ·{" "}
+                      <span className="text-slate-600 font-normal">{h.reviewerName}</span>
                     </p>
+                    {h.rejectionReason && (
+                      <p className="mt-0.5 text-slate-600">Reason: {h.rejectionReason}</p>
+                    )}
                     {h.comments && <p className="mt-0.5 text-slate-600">{h.comments}</p>}
-                    <p className="mt-0.5 text-[11px] text-slate-400">
+                    <p className="mt-0.5 text-[11px] text-slate-600">
                       {new Date(h.createdAt).toLocaleString()}
                     </p>
                   </div>

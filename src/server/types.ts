@@ -56,6 +56,7 @@ export type OrganizationType = "company" | "college" | "university" | "firm";
 
 export type VideoAuthor = {
   id: string;
+  candidateId?: string | undefined;
   name: string;
   email: string;
   phone?: string | undefined;
@@ -71,6 +72,7 @@ export type VideoAuthor = {
 
 export type VideoRecord = {
   id: string;
+  candidateId?: string | undefined;
   title: string;
   description: string;
   ownerId: string;
@@ -101,6 +103,7 @@ export type VideoRecord = {
   studentPhone?: string | undefined;
   year?: string | undefined;
   semester?: string | undefined;
+  videoUrl?: string | undefined;
   cmsUrl?: string | undefined;
   cmsEntryId?: string | undefined;
   cmsMediaId?: string | undefined;
@@ -116,6 +119,8 @@ export type VideoRecord = {
   rejectionReason?: string | undefined;
   internalNotes?: string | undefined;
   resubmissionCount?: number | undefined;
+  /** Set when the student replaced this video; it is kept for reference only. */
+  supersededBy?: string | undefined;
   speechAnalytics?: SpeechAnalyticsMetrics | undefined;
   tags: string[];
   folderId?: string | undefined;
@@ -169,6 +174,7 @@ export type SubmissionRecord = {
   submissionId: string;
   videoId: string;
   studentId: string;
+  candidateId?: string | undefined;
   studentName: string;
   studentEmail: string;
   studentPhone: string;
@@ -187,6 +193,7 @@ export type SubmissionRecord = {
   storagePath: string;
   uploadTimestamp: string;
   updatedAt: string;
+  videoUrl?: string | undefined;
   cmsUrl: string;
   cmsEntryId?: string | undefined;
   cmsMediaId?: string | undefined;

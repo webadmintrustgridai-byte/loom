@@ -2,6 +2,10 @@ import "./lib/error-capture";
 
 import { consumeLastCapturedError } from "./lib/error-capture";
 import { renderErrorPage } from "./lib/error-page";
+import { handleApiRequest } from "./server/api";
+import { ensureServerEnvLoaded } from "./server/env";
+import { startDailyReportScheduler } from "./server/reports";
+import { applySecurityHeaders } from "./server/security";
 
 type ServerEntry = {
   fetch: (request: Request, env: unknown, ctx: unknown) => Promise<Response> | Response;
@@ -44,11 +48,6 @@ function isH3SwallowedErrorBody(body: string): boolean {
   }
 }
 
-import { handleApiRequest } from "./server/api";
-import { ensureServerEnvLoaded } from "./server/env";
-import { applySecurityHeaders } from "./server/security";
-import { startDailyReportScheduler } from "./server/reports";
-
 export default {
   async fetch(request: Request, env: unknown, ctx: unknown) {
     ensureServerEnvLoaded();
@@ -63,7 +62,7 @@ export default {
       const handler = await getServerEntry();
       const response = await handler.fetch(request, env, ctx);
       const normalized = await normalizeCatastrophicSsrResponse(response);
-      return applySecurityHeaders(normalized);
+      return applySecurityHeaders(normalized, { isPage: true });
     } catch (error) {
       console.error(error);
       return applySecurityHeaders(
@@ -71,6 +70,7 @@ export default {
           status: 500,
           headers: { "content-type": "text/html; charset=utf-8" },
         }),
+        { isPage: true },
       );
     }
   },

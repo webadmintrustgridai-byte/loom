@@ -1,55 +1,27 @@
-# Google Sheets Database & Apps Script Deployment Guide
+# DeepMind – Video Assessment Apps Script Setup (v12)
 
-This application uses **Google Sheets + Google Apps Script** as its synchronized cloud metadata database and automated email/reporting engine.
+[`Code.gs`](./Code.gs) resets legacy tabs/sheets, captures all live candidate & video data directly from DeepMind (`https://deepmind-trustgrid-ai.vercel.app`), and maintains real-time updates via webhook.
 
-## 1. Create or Open Your Google Spreadsheet
+## Quick Setup (Clear Old Tabs + Capture Everything from DeepMind)
 
-1. Open Google Sheets and copy the **Spreadsheet ID** from the URL:
-   `https://docs.google.com/spreadsheets/d/<SPREADSHEET_ID>/edit`
-2. Click **Extensions → Apps Script**.
-3. Replace the default editor contents with [`Code.gs`](./Code.gs).
+1. Open the DeepMind Google Sheet (`1nDA8i1eymSQcFS2ewXINIHNjB-8DM7KBUmGu2AXKbQk`) -> **Extensions -> Apps Script**.
+2. Select all code in `Code.gs`, replace it with the full contents of [`Code.gs`](./Code.gs), and click **Save**.
+3. Open **Project Settings (gear icon) -> Script Properties** and verify:
 
-## 2. Configure Script Properties
+   | Property | Value |
+   | --- | --- |
+   | `API_SHARED_SECRET` | Exact value of `GOOGLE_SHEETS_WEBHOOK_SECRET` in DeepMind Vercel env / `.env` |
+   | `CMS_WORDPRESS_USERNAME` | (Optional) Same value as DeepMind app |
+   | `CMS_WORDPRESS_APP_PASSWORD` | (Optional) Same value as DeepMind app |
 
-In Apps Script, open **Project Settings (gear icon) → Script Properties** and add:
+4. In the top toolbar dropdown, select **`clearAndSyncFromDeepMind`** and click **Run** (approve permissions when prompted).
+   - Automatically deletes ALL old/stale tabs (`Sheet1`, old `Categories`, `Notifications`, `AssessmentTopics`, etc.)
+   - Recreates clean formatted tabs (`Users`, `VideoLinks`, `Submissions`, `Videos`, `Reviews`, `ActivityLogs`, `Analytics`)
+   - Pulls every registered student, all 5 video links & per-video statuses, assessment completion metrics, submissions, reviews, and activity logs directly from DeepMind!
+5. Click **Deploy -> Manage deployments -> Edit (pencil) -> Version: New version -> Deploy** (Execute as: *Me*, Who has access: *Anyone*) so live webhooks from DeepMind write in real time.
 
-| Property               | Value                                                                                                                                                                                                                        |
-| ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `SPREADSHEET_ID`       | Your Google Spreadsheet ID                                                                                                                                                                                                   |
-| `API_SHARED_SECRET`    | A long random secret (e.g., 48+ chars) matching `GOOGLE_SHEETS_WEBHOOK_SECRET` in your server `.env`                                                                                                                         |
-| `REVIEWER_EMAILS`      | Optional extra comma-separated Reviewer/Admin email addresses. Automated daily status reports always include `poojasri.trustgrid@gmail.com` and `bv@trustflow.in` (merged & deduplicated with any valid addresses set here). |
-| `APPLICATION_BASE_URL` | Public HTTPS URL of your deployed web app (e.g., `https://portal.govenics.com`)                                                                                                                                              |
+## Other Functions
 
-## 3. Clean Existing / Registered Users & Initialize Tabs
-
-1. To remove all previously registered and existing Student/Reviewer rows from `Users` while keeping your Super Admin row (`poojasri@trustgrid.ai`), select **`removeRegisteredAndExistingUsers`** and click **Run** (or **`resetPortalForCleanTesting`** to also clear test `Videos`, `Submissions`, `Reviews`, `Notifications`, and `ActivityLogs` rows).
-2. In the Apps Script editor toolbar, select **`authorizeRequiredServices`** and click **Run**.
-3. Grant Spreadsheet and Mail permissions when prompted. This automatically creates/updates all **16 database tabs** (including `VideoLinks` for every student's playable/CMS/portal URLs and `AssessmentTopics` seeded with the 5 assessment topics), and backfills video links across `VideoLinks`, `Submissions`, `Videos`, and `Users`:
-   `Users`, `Videos`, `Submissions`, `VideoLinks`, `AssessmentTopics`, `Reviews`, `Notifications`, `Categories`, `Tags`, `VideoTags`, `Channels`, `Groups`, `Folders`, `VideoTranscripts`, `ActivityLogs`, `DailyReports`.
-4. To backfill or refresh links for already-submitted videos at any time, run **`syncExistingVideoLinks`** (or click **Bootstrap / Sync Schema Tabs** in `/admin/cms`).
-5. Select **`installDailyReportTrigger`** and click **Run** to schedule the automated daily status report email at 6:00 PM every day to `poojasri.trustgrid@gmail.com` and `bv@trustflow.in` (you can also run **`sendDailyStatusReport`** once directly to test immediate email delivery).
-
-## 4. Deploy as Web App
-
-1. Click **Deploy → New deployment**.
-2. Select type: **Web app**.
-3. Set **Execute as**: `Me`.
-4. Set **Who has access**: `Anyone` (protected by `API_SHARED_SECRET` verified in constant time on every POST request).
-5. Copy the resulting `/exec` Web App URL.
-
-## 5. Connect the Server Environment
-
-In your server `.env` (never commit `.env` to Git):
-
-```env
-GOOGLE_SHEETS_SPREADSHEET_ID=<your-spreadsheet-id>
-GOOGLE_SHEETS_WEBHOOK_URL=https://script.google.com/macros/s/<deployment-id>/exec
-GOOGLE_SHEETS_WEBHOOK_SECRET=<same-secret-as-API_SHARED_SECRET>
-```
-
-Optionally, for direct Service Account read/write via Google Sheets v4 API as well:
-
-```env
-GOOGLE_SERVICE_ACCOUNT_EMAIL=<service-account>@<project>.iam.gserviceaccount.com
-GOOGLE_PRIVATE_KEY="-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY-----\n"
-```
+- **`captureFromDeepMindOnly`**: Pulls latest data from DeepMind without clearing tabs first.
+- **`clearAllTabsAndReset`**: Deletes every tab/sheet and creates fresh empty formatted DeepMind tabs in one run.
+- Inside DeepMind Web Admin (`/admin/cms`), you can also trigger **Sync All Users & 5 Videos to Sheet** or **Reset Sheet Tabs & Re-Capture All**.

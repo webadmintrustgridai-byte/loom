@@ -21,9 +21,12 @@ import {
   type SubscriptionPlan,
   type SubscriptionStatus,
 } from "./enterprise";
+import { err, json, readJsonObject } from "./http";
+import { sanitizePlainText } from "./security";
 import { syncUserToGoogleSheets } from "./sheets";
 import type { EnterpriseRole, OrganizationType } from "./types";
 import {
+  countActiveSuperAdmins,
   createRegisteredUser,
   findUserByEmail,
   findUserById,
@@ -33,18 +36,17 @@ import {
 
 const EMAIL_REGEX = /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/;
 const VALID_ORG_TYPES = new Set<OrganizationType>(["company", "college", "university", "firm"]);
+const PLATFORM_ROLES = new Set<EnterpriseRole>([
+  "super_admin",
+  "reviewer",
+  "student",
+  "org_admin",
+  "admin",
+  "creator",
+  "moderator",
+  "viewer",
+]);
 const VALID_MEMBER_ROLES = new Set<EnterpriseRole>(["org_admin", "creator", "moderator", "viewer"]);
-
-function json(data: unknown, status = 200): Response {
-  return new Response(JSON.stringify(data), {
-    status,
-    headers: { "Content-Type": "application/json" },
-  });
-}
-
-function err(message: string, status = 400): Response {
-  return json({ error: message }, status);
-}
 
 /**
  * Handles /api/enterprise/* endpoints for Super Admin, Organization Admins,
@@ -84,10 +86,9 @@ export async function handleEnterpriseApiRequest(
       return err("Forbidden: Only Super Admins can register organizations.", 403);
     }
 
-    const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
-    if (!body) return err("Invalid JSON payload.", 400);
+    const body = await readJsonObject(request);
 
-    const name = typeof body["name"] === "string" ? body["name"].trim() : "";
+    const name = sanitizePlainText(body["name"], 120);
     const rawType =
       typeof body["type"] === "string" ? body["type"].trim().toLowerCase() : "company";
     if (!VALID_ORG_TYPES.has(rawType as OrganizationType)) {
@@ -119,8 +120,8 @@ export async function handleEnterpriseApiRequest(
     if (adminEmail) {
       if (!EMAIL_REGEX.test(adminEmail))
         return err("Valid Organization Admin email is required.", 400);
-      if (!adminName || adminPassword.length < 6) {
-        return err("Organization Admin name and password (6+ chars) are required.", 400);
+      if (!adminName || adminPassword.length < 8) {
+        return err("Organization Admin name and password (8+ characters) are required.", 400);
       }
       if (findUserByEmail(adminEmail)) {
         return err("Organization Admin email is already registered.", 409);
@@ -194,8 +195,7 @@ export async function handleEnterpriseApiRequest(
       if (!canManageOrganization(caller, orgId)) {
         return err("Forbidden: You do not have permission to update this organization.", 403);
       }
-      const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
-      if (!body) return err("Invalid JSON payload.", 400);
+      const body = await readJsonObject(request);
 
       // Only Super Admin can alter subscription plan, status, seatLimit, or storageLimitGb
       const superUpdates = isSuperAdmin(caller)
@@ -251,8 +251,7 @@ export async function handleEnterpriseApiRequest(
     const org = getOrganizationById(orgId);
     if (!org) return err("Organization not found.", 404);
 
-    const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
-    if (!body) return err("Invalid JSON payload.", 400);
+    const body = await readJsonObject(request);
 
     const name = typeof body["name"] === "string" ? body["name"].trim() : "";
     const email = typeof body["email"] === "string" ? body["email"].trim().toLowerCase() : "";
@@ -263,8 +262,8 @@ export async function handleEnterpriseApiRequest(
         ? body["designation"].trim()
         : "Organization Admin";
 
-    if (!name || !EMAIL_REGEX.test(email) || password.length < 6) {
-      return err("Name, valid Email ID, and Password (6+ chars) are required.", 400);
+    if (!name || !EMAIL_REGEX.test(email) || password.length < 8) {
+      return err("Name, valid Email ID, and Password (8+ characters) are required.", 400);
     }
     if (findUserByEmail(email)) {
       return err("An account with this email already exists.", 409);
@@ -330,8 +329,7 @@ export async function handleEnterpriseApiRequest(
         return err("Organization subscription is suspended.", 403);
       }
 
-      const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
-      if (!body) return err("Invalid JSON payload.", 400);
+      const body = await readJsonObject(request);
 
       const name = typeof body["name"] === "string" ? body["name"].trim() : "";
       const email = typeof body["email"] === "string" ? body["email"].trim().toLowerCase() : "";
@@ -374,8 +372,8 @@ export async function handleEnterpriseApiRequest(
 
       // Direct account creation when password is supplied, or invitation token when omitted
       if (password) {
-        if (password.length < 6) {
-          return err("Password must be at least 6 characters long.", 400);
+        if (password.length < 8) {
+          return err("Password must be at least 8 characters long.", 400);
         }
         const member = createRegisteredUser({
           name,
@@ -455,8 +453,7 @@ export async function handleEnterpriseApiRequest(
       return err("Member not found in this organization.", 404);
     }
 
-    const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
-    if (!body) return err("Invalid JSON payload.", 400);
+    const body = await readJsonObject(request);
 
     const roleUpdate =
       typeof body["role"] === "string" && VALID_MEMBER_ROLES.has(body["role"] as EnterpriseRole)
@@ -494,8 +491,7 @@ export async function handleEnterpriseApiRequest(
 
   // 6. POST /api/enterprise/invitations/accept (Invited employee/student activates account)
   if (pathname === "/api/enterprise/invitations/accept" && method === "POST") {
-    const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
-    if (!body) return err("Invalid JSON payload.", 400);
+    const body = await readJsonObject(request);
 
     const inviteToken = typeof body["inviteToken"] === "string" ? body["inviteToken"].trim() : "";
     const password = typeof body["password"] === "string" ? body["password"] : "";
@@ -505,8 +501,8 @@ export async function handleEnterpriseApiRequest(
     if (!invite) {
       return err("Invitation token is invalid or has already been used.", 404);
     }
-    if (password.length < 6) {
-      return err("Password must be at least 6 characters long.", 400);
+    if (password.length < 8) {
+      return err("Password must be at least 8 characters long.", 400);
     }
     if (findUserByEmail(invite.email)) {
       return err("An account with this invited email already exists.", 409);
@@ -564,11 +560,24 @@ export async function handleEnterpriseApiRequest(
       return err("Forbidden: Only Super Admins can modify platform accounts.", 403);
     }
     const userId = platformUserMatch[1];
-    const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
-    if (!body) return err("Invalid JSON payload.", 400);
+    const body = await readJsonObject(request);
+
+    const roleUpdate = body["role"] as EnterpriseRole | undefined;
+    if (roleUpdate !== undefined && !PLATFORM_ROLES.has(roleUpdate)) {
+      return err("Unknown role.", 400);
+    }
+    const target = findUserById(userId);
+    const losesAdminAccess =
+      target !== null &&
+      isSuperAdmin(target) &&
+      ((roleUpdate !== undefined && roleUpdate !== "super_admin") ||
+        body["accountStatus"] === "suspended");
+    if (losesAdminAccess && (userId === caller.id || countActiveSuperAdmins(userId) === 0)) {
+      return err("At least one other active Super Admin must remain.", 400);
+    }
 
     const updated = updateRegisteredUser(userId, {
-      ...(typeof body["role"] === "string" ? { role: body["role"] as EnterpriseRole } : {}),
+      ...(roleUpdate ? { role: roleUpdate } : {}),
       ...(body["accountStatus"] === "active" || body["accountStatus"] === "suspended"
         ? { accountStatus: body["accountStatus"] }
         : {}),
@@ -615,8 +624,7 @@ export async function handleEnterpriseApiRequest(
     if (!isSuperAdmin(caller)) {
       return err("Forbidden: Only Super Admins can change platform access permissions.", 403);
     }
-    const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
-    if (!body) return err("Invalid JSON payload.", 400);
+    const body = await readJsonObject(request);
 
     const key = typeof body["key"] === "string" ? body["key"] : "";
     const roleField = typeof body["role"] === "string" ? body["role"] : "";

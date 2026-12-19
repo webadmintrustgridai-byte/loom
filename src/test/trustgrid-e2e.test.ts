@@ -5,6 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { handleApiRequest } from "@/server/api";
 import { PRESET_BACKGROUNDS } from "@/lib/studio-effects";
+import { asUser, buildWebm } from "./helpers";
 
 describe("TRUSTGRID End-to-End Essential Workflow", () => {
   it("provides real static Virtual Background image assets in public/backgrounds", () => {
@@ -67,11 +68,7 @@ describe("TRUSTGRID End-to-End Essential Workflow", () => {
 
     // 3. Upload a shared (public) video and a private video
     const uploadPublicForm = new FormData();
-    uploadPublicForm.append(
-      "file",
-      new Blob(["fake-webm-bytes"], { type: "video/webm" }),
-      "demo.webm",
-    );
+    uploadPublicForm.append("file", new Blob([buildWebm(12)], { type: "video/webm" }), "demo.webm");
     uploadPublicForm.append("title", "TRUSTGRID Shared Demo");
     uploadPublicForm.append("visibility", "public");
     uploadPublicForm.append("durationSec", "12");
@@ -79,7 +76,7 @@ describe("TRUSTGRID End-to-End Essential Workflow", () => {
     const pubUploadRes = await handleApiRequest(
       new Request("http://localhost/api/videos/upload", {
         method: "POST",
-        headers: { "x-user-id": creatorId },
+        headers: { ...asUser(creatorId) },
         body: uploadPublicForm,
       }),
     );
@@ -94,7 +91,7 @@ describe("TRUSTGRID End-to-End Essential Workflow", () => {
     const uploadPrivateForm = new FormData();
     uploadPrivateForm.append(
       "file",
-      new Blob(["private-bytes"], { type: "video/webm" }),
+      new Blob([buildWebm(12)], { type: "video/webm" }),
       "priv.webm",
     );
     uploadPrivateForm.append("title", "TRUSTGRID Private Draft");
@@ -103,7 +100,7 @@ describe("TRUSTGRID End-to-End Essential Workflow", () => {
     const privUploadRes = await handleApiRequest(
       new Request("http://localhost/api/videos/upload", {
         method: "POST",
-        headers: { "x-user-id": creatorId },
+        headers: { ...asUser(creatorId) },
         body: uploadPrivateForm,
       }),
     );
@@ -167,13 +164,13 @@ describe("TRUSTGRID End-to-End Essential Workflow", () => {
     await handleApiRequest(
       new Request(`http://localhost/api/videos/${publicVideoId}`, {
         method: "DELETE",
-        headers: { "x-user-id": creatorId },
+        headers: { ...asUser(creatorId) },
       }),
     );
     await handleApiRequest(
       new Request(`http://localhost/api/videos/${privateVideoId}`, {
         method: "DELETE",
-        headers: { "x-user-id": creatorId },
+        headers: { ...asUser(creatorId) },
       }),
     );
   });

@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
+import { getDefaultDataFilePath, readJsonFileSync, writeJsonFileSync } from "./json-persistence";
 
 /**
  * Server-only AI Provider Integrations for Loom Studio Part 5.
@@ -71,29 +72,16 @@ export const READY_MADE_AVATARS: AvatarProfileRecord[] = [
 ];
 
 function getAvatarsDbPath(): string {
-  return (
-    process.env["AVATARS_DATABASE_FILE"] || path.join(process.cwd(), "data", "avatars-db.json")
-  );
+  return process.env["AVATARS_DATABASE_FILE"] || getDefaultDataFilePath("avatars-db.json");
 }
 
 function loadCustomAvatars(): AvatarProfileRecord[] {
-  try {
-    const file = getAvatarsDbPath();
-    if (!fs.existsSync(file)) return [];
-    const parsed = JSON.parse(fs.readFileSync(file, "utf-8"));
-    return Array.isArray(parsed) ? (parsed as AvatarProfileRecord[]) : [];
-  } catch {
-    return [];
-  }
+  const parsed = readJsonFileSync(getAvatarsDbPath(), "avatars");
+  return Array.isArray(parsed) ? (parsed as AvatarProfileRecord[]) : [];
 }
 
 function saveCustomAvatars(rows: AvatarProfileRecord[]): void {
-  const file = getAvatarsDbPath();
-  const dir = path.dirname(file);
-  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-  const tmp = `${file}.tmp.${Date.now()}`;
-  fs.writeFileSync(tmp, JSON.stringify(rows, null, 2), "utf-8");
-  fs.renameSync(tmp, file);
+  writeJsonFileSync(getAvatarsDbPath(), rows, "avatars");
 }
 
 export function listAvatarsForUser(userId: string, organizationId?: string): AvatarProfileRecord[] {

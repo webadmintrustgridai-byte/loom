@@ -1,6 +1,6 @@
-import fs from "node:fs";
-import path from "node:path";
 import crypto from "node:crypto";
+import { formatElapsed } from "../lib/videos";
+import { runInBackground } from "./background";
 import type { DailyStatusReport } from "./types";
 import { searchAndFilterSubmissions } from "./submissions";
 import {
@@ -9,12 +9,18 @@ import {
   getAdminReviewerRecipientEmails,
 } from "./notifications";
 import { syncDailyReportToGoogleSheets } from "./sheets";
-import { getFileMtimeMs, writeJsonFileSync } from "./json-persistence";
+import {
+  getDefaultDataFilePath,
+  getFileMtimeMs,
+  isServerlessRuntime,
+  readJsonFileSync,
+  writeJsonFileSync,
+} from "./json-persistence";
+import { withDurableState } from "./durable-store";
 
 function getReportsDbPath(): string {
   return (
-    process.env["DAILY_REPORTS_DATABASE_FILE"] ||
-    path.join(process.cwd(), "data", "daily-reports-db.json")
+    process.env["DAILY_REPORTS_DATABASE_FILE"] || getDefaultDataFilePath("daily-reports-db.json")
   );
 }
 
@@ -23,29 +29,12 @@ let loadedPath: string | null = null;
 let loadedMtimeMs: number | null = null;
 let schedulerHandle: ReturnType<typeof setInterval> | null = null;
 
-function ensureDir(filePath: string): void {
-  const dir = path.dirname(filePath);
-  if (!fs.existsSync(dir)) {
-    fs.mkdirSync(dir, { recursive: true });
-  }
-}
-
 function loadReportsDb(): void {
   const dbPath = getReportsDbPath();
   const currentMtime = getFileMtimeMs(dbPath);
   if (loadedPath === dbPath && loadedMtimeMs === currentMtime) return;
-  ensureDir(dbPath);
-  try {
-    if (fs.existsSync(dbPath)) {
-      const raw = fs.readFileSync(dbPath, "utf-8");
-      const parsed = JSON.parse(raw);
-      cachedReports = Array.isArray(parsed) ? (parsed as DailyStatusReport[]) : [];
-    } else {
-      cachedReports = [];
-    }
-  } catch {
-    cachedReports = [];
-  }
+  const parsed = readJsonFileSync(dbPath, "daily reports");
+  cachedReports = Array.isArray(parsed) ? (parsed as DailyStatusReport[]) : [];
   loadedPath = dbPath;
   loadedMtimeMs = currentMtime;
 }
@@ -135,7 +124,7 @@ export function buildDailyStatusMetrics(
 
   const cmsUploadSuccess = allSubmissions.filter((s) => s.cmsSyncStatus === "synced").length;
   const cmsUploadFailure = allSubmissions.filter((s) => s.cmsSyncStatus === "failed").length;
-  const cmsLinksGenerated = allSubmissions.filter((s) => Boolean(s.cmsUrl)).length;
+  const cmsLinksGenerated = allSubmissions.filter((s) => Boolean(s.cmsEntryId)).length;
 
   return {
     reportDate: targetDate,
@@ -199,7 +188,7 @@ export function formatDailyReportEmailBody(report: DailyStatusReport): {
     "",
     "REVIEW METRICS",
     `- Completed Reviews: ${r.completedReviews}`,
-    `- Average Review Time: ${r.averageReviewTimeSec}s`,
+    `- Average Review Time: ${formatElapsed(r.averageReviewTimeSec)}`,
     `- Approval Rate: ${r.approvalRatePct}% | Rejection Rate: ${r.rejectionRatePct}%`,
     "",
     "CMS METRICS",
@@ -224,7 +213,7 @@ export function formatDailyReportEmailBody(report: DailyStatusReport): {
         <h3 style="font-size:14px;color:#1e293b;margin:16px 0 8px;">Review Metrics</h3>
         <ul style="font-size:13px;color:#334155;line-height:1.6;">
           <li>Completed Reviews: <strong>${r.completedReviews}</strong></li>
-          <li>Average Review Time: <strong>${r.averageReviewTimeSec}s</strong></li>
+          <li>Average Review Time: <strong>${formatElapsed(r.averageReviewTimeSec)}</strong></li>
           <li>Approval Rate: <strong>${r.approvalRatePct}%</strong> · Rejection Rate: <strong>${r.rejectionRatePct}%</strong></li>
         </ul>
         <h3 style="font-size:14px;color:#1e293b;margin:16px 0 8px;">CMS Metrics</h3>
@@ -295,7 +284,7 @@ export async function generateDailyStatusReport(
     channels: ["dashboard", "notification_center", "realtime"],
   });
 
-  void syncDailyReportToGoogleSheets(report).catch(() => {});
+  runInBackground("daily report row", () => syncDailyReportToGoogleSheets(report));
   return report;
 }
 
@@ -338,7 +327,7 @@ export function renderDailyReportPdf(report: DailyStatusReport): Buffer {
     { text: "", size: 8 },
     { text: "2. REVIEW METRICS & REVIEWER PERFORMANCE", size: 12, bold: true },
     { text: `   Completed Reviews:           ${r.completedReviews}`, size: 10 },
-    { text: `   Average Review Time:         ${r.averageReviewTimeSec} seconds`, size: 10 },
+    { text: `   Average Review Time:         ${formatElapsed(r.averageReviewTimeSec)}`, size: 10 },
     { text: `   Approval Rate:               ${r.approvalRatePct}%`, size: 10 },
     { text: `   Rejection Rate:              ${r.rejectionRatePct}%`, size: 10 },
   ];
@@ -348,14 +337,22 @@ export function renderDailyReportPdf(report: DailyStatusReport): Buffer {
   } else {
     for (const rp of r.reviewerPerformance.slice(0, 8)) {
       lines.push({
-        text: `   - ${rp.reviewerName}: ${rp.reviewsCompleted} completed (Approved ${rp.approvedCount}, Rejected ${rp.rejectedCount}, Re-upload ${rp.reuploadRequestedCount}, Avg ${rp.avgReviewTimeSec}s)`,
+        text: `   - ${rp.reviewerName}: ${rp.reviewsCompleted} completed (Approved ${rp.approvedCount}, Rejected ${rp.rejectedCount}, Re-upload ${rp.reuploadRequestedCount}, Avg ${formatElapsed(rp.avgReviewTimeSec)})`,
         size: 9,
       });
     }
   }
 
   lines.push({ text: "", size: 8 });
-  lines.push({ text: "3. CMS INTEGRATION METRICS (cms.govenics.com)", size: 12, bold: true });
+  const cmsHost = (() => {
+    try {
+      const raw = process.env["CMS_WORDPRESS_URL"]?.trim();
+      return raw ? new URL(raw).host : "intercms.govenics.com";
+    } catch {
+      return "intercms.govenics.com";
+    }
+  })();
+  lines.push({ text: `3. CMS INTEGRATION METRICS (${cmsHost})`, size: 12, bold: true });
   lines.push({ text: `   CMS Upload Success:          ${c.cmsUploadSuccess}`, size: 10 });
   lines.push({ text: `   CMS Upload Failure:          ${c.cmsUploadFailure}`, size: 10 });
   lines.push({ text: `   CMS Links Generated:         ${c.cmsLinksGenerated}`, size: 10 });
@@ -399,26 +396,30 @@ export function renderDailyReportPdf(report: DailyStatusReport): Buffer {
   return Buffer.from(pdf, "utf-8");
 }
 
+/** Creates and emails today's report unless the schedule already did. */
+export async function runScheduledDailyReport(): Promise<DailyStatusReport | null> {
+  const today = new Date().toISOString().slice(0, 10);
+  const alreadySent = listDailyReports().some(
+    (r) => r.reportDate === today && r.triggeredBy === "scheduler",
+  );
+  if (alreadySent) return null;
+  return generateDailyStatusReport({
+    reportDate: today,
+    triggeredBy: "scheduler",
+    sendEmail: true,
+  });
+}
+
+/** Hourly check for long-running servers. Serverless hosts use /api/cron/daily-report instead. */
 export function startDailyReportScheduler(): void {
-  if (schedulerHandle || process.env["NODE_ENV"] === "test") return;
+  if (schedulerHandle || process.env["NODE_ENV"] === "test" || isServerlessRuntime()) return;
   const runCheck = async () => {
+    const targetHourUtc = parseInt(process.env["DAILY_REPORT_HOUR_UTC"] || "18", 10);
+    if (new Date().getUTCHours() < targetHourUtc) return;
     try {
-      const targetHourUtc = parseInt(process.env["DAILY_REPORT_HOUR_UTC"] || "18", 10);
-      const now = new Date();
-      if (now.getUTCHours() < targetHourUtc) return;
-      const today = now.toISOString().slice(0, 10);
-      const existing = listDailyReports().some(
-        (r) => r.reportDate === today && r.triggeredBy === "scheduler",
-      );
-      if (!existing) {
-        await generateDailyStatusReport({
-          reportDate: today,
-          triggeredBy: "scheduler",
-          sendEmail: true,
-        });
-      }
-    } catch {
-      // Never crash background scheduler
+      await withDurableState("/api/cron/daily-report", runScheduledDailyReport);
+    } catch (error) {
+      console.error("[reports] Scheduled daily report failed:", error);
     }
   };
   schedulerHandle = setInterval(

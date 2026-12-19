@@ -1,131 +1,88 @@
 /**
- * TRUSTGRID 5-Video Student Assessment & CMS Integration Engine (Google Apps Script v6)
+ * TRUSTGRID DeepMind – Video Assessment (formerly Loom)
+ * Google Apps Script Database, Clean Tab Reset, Live Pull Capture & Real-Time Webhook Sync (v13).
  *
- * SETUP:
- * 1. Open your Google Sheet -> Extensions -> Apps Script -> paste this entire file.
- * 2. Project Settings -> Script Properties:
- *    - SPREADSHEET_ID: 1nDA8i1eymSQcFS2ewXINIHNjB-8DM7KBUmGu2AXKbQk
- *    - API_SHARED_SECRET: Strong random secret matching GOOGLE_SHEETS_WEBHOOK_SECRET in server `.env`
- *    - REVIEWER_EMAILS: Optional comma-separated extra emails (daily reports always include poojasri.trustgrid@gmail.com and bv@trustflow.in)
- *    - APPLICATION_BASE_URL: Your deployed web app origin (e.g. https://portal.govenics.com)
- * 3. CLEAN EXISTING / REGISTERED USERS (one-click):
- *    - Select `removeRegisteredAndExistingUsers` from the toolbar dropdown and click Run
- *      to remove all registered & existing Student/Reviewer/legacy rows from `Users`
- *      while keeping `super_admin`.
- *    - Or select `removeAllUsersCompletely` to clear every user row (row 2+) in `Users`.
- *    - Or select `resetPortalForCleanTesting` to also clear test rows in Videos/Submissions/VideoLinks/Logs.
- * 4. Run `authorizeRequiredServices()` once to create/update all 16 tabs (including `VideoLinks`), backfill existing video links, seed the 5 assessment topics, and authorize MailApp.
- * 5. Run `syncExistingVideoLinks()` anytime to backfill all video links into `VideoLinks`, `Submissions`, `Videos`, and `Users`.
- * 6. Run `installDailyReportTrigger()` once to schedule the automated daily 6:00 PM status report email to poojasri.trustgrid@gmail.com and bv@trustflow.in.
- * 7. Run `sendDailyStatusReport()` manually anytime to send an immediate test daily report email.
- * 8. Deploy -> Manage deployments (or New deployment) -> Web app (Execute as: Me, Who has access: Anyone).
- * 9. Put the deployed `/exec` URL into server `.env` as GOOGLE_SHEETS_WEBHOOK_URL.
+ * ONE-CLICK RESET & CAPTURE SETUP
+ * 1. Open Google Sheet (1nDA8i1eymSQcFS2ewXINIHNjB-8DM7KBUmGu2AXKbQk) -> Extensions -> Apps Script.
+ * 2. Paste this entire file -> Save.
+ * 3. Project Settings (gear icon) -> Script Properties -> add:
+ *      API_SHARED_SECRET          = exact value of GOOGLE_SHEETS_WEBHOOK_SECRET in DeepMind/.env & Vercel
+ *      SPREADSHEET_ID             = 1nDA8i1eymSQcFS2ewXINIHNjB-8DM7KBUmGu2AXKbQk (already defaulted below)
+ *      CMS_WORDPRESS_USERNAME     = (optional) same value as DeepMind app
+ *      CMS_WORDPRESS_APP_PASSWORD = (optional) same value as DeepMind app
+ *    (Or use the "TRUSTGRID DeepMind -> Set API Shared Secret" menu inside Google Sheets.)
+ * 4. Choose `clearAndSyncFromDeepMind` (or `setupDeepMind`) in the top toolbar -> Run -> Allow permissions.
+ *    -> Deletes all old/stale tabs, builds clean styled DeepMind tabs, and captures all users,
+ *       5 video links & statuses, submissions, reviews, activity logs, and analytics from DeepMind!
+ * 5. Deploy -> Manage deployments -> Edit (pencil) -> Version: New version -> Deploy.
+ *    Make sure the `/exec` URL matches GOOGLE_SHEETS_WEBHOOK_URL in DeepMind & SuperAdmin.
  *
- * SECURITY:
- * - Never stores password hashes in Google Sheets.
- * - Requires `apiSecret` in every POST JSON body (verified in constant time).
- * - Sanitizes cells against spreadsheet formula injection (=, +, -, @).
+ * RUNNABLE FUNCTIONS
+ *   clearAndSyncFromDeepMind   Clears ALL tabs/sheets, rebuilds clean tabs, and pulls live data from DeepMind.
+ *   captureFromDeepMindOnly    Pulls latest live data from DeepMind into existing tabs without wiping first.
+ *   clearAllTabsAndReset       Wipes ALL tabs and recreates clean empty DeepMind tabs (no double-run needed).
+ *   setupDeepMind              Initializes tabs, triggers, and captures live data from DeepMind.
  */
 
-const DEFAULT_DAILY_REPORT_RECIPIENTS = ["poojasri.trustgrid@gmail.com", "bv@trustflow.in"];
+const SPREADSHEET_ID = "1nDA8i1eymSQcFS2ewXINIHNjB-8DM7KBUmGu2AXKbQk";
+const DEEPMIND_APP_URL = "https://deepmind-trustgrid-ai.vercel.app";
+const WORDPRESS_URL = "https://intercms.govenics.com";
+const DAILY_REPORT_EMAILS = ["poojasri.trustgrid@gmail.com", "bv@trustflow.in"];
 
-const SCHEMA = {
+const TOPIC_DEFINITIONS = [
+  { number: 1, id: "assignment-1", shortTitle: "Personal Intro", title: "Personal Introduction & Core Strengths" },
+  { number: 2, id: "assignment-2", shortTitle: "Problem & Solution", title: "Technical / Academic Problem & Solution" },
+  { number: 3, id: "assignment-3", shortTitle: "Adversity & Resilience", title: "Personal / Team Adversity & Resilience" },
+  { number: 4, id: "assignment-4", shortTitle: "Career Vision", title: "Long-Term Career Vision – 5, 10 & 20 Years" },
+  { number: 5, id: "assignment-5", shortTitle: "Social Impact", title: "Social Cause & Tech-Driven Impact" },
+];
+
+const TABS = {
   Users: [
     "user_id",
+    "candidate_id",
     "full_name",
     "email",
     "phone",
+    "date_of_birth",
     "year",
     "semester",
     "application_number",
-    "organization",
-    "designation",
     "role",
     "account_status",
+    "application_status",
+    "registration_date",
+    "assessment_taken",
+    "completion_status",
     "completed_videos",
+    "completed_topics",
+    "approved_videos",
+    "pending_videos",
+    "rejected_videos",
+    "resubmission_videos",
     "video_1_link",
+    "video_1_status",
     "video_2_link",
+    "video_2_status",
     "video_3_link",
+    "video_3_status",
     "video_4_link",
+    "video_4_status",
     "video_5_link",
+    "video_5_status",
     "all_video_links",
-    "created_at",
-    "updated_at",
     "wordpress_page_id",
     "wordpress_page_url",
-  ],
-  Videos: [
-    "video_id",
-    "title",
-    "description",
-    "owner_id",
-    "original_filename",
-    "storage_key",
-    "file_size",
-    "mime_type",
-    "duration",
-    "category_id",
-    "visibility",
-    "status",
-    "created_at",
-    "author_name",
-    "author_email",
-    "author_phone",
-    "application_number",
-    "assignment_id",
-    "assignment_title",
-    "submission_method",
-    "video_link",
-    "portal_video_url",
-    "cms_url",
-    "cms_entry_id",
-    "cms_media_id",
-    "cms_media_url",
-    "cms_sync_status",
-    "review_status",
-    "reviewer_id",
-    "review_date",
-    "review_comments",
-    "rejection_reason",
-    "resubmission_count",
+    "portal_student_page_url",
+    "ip_address",
+    "last_activity_at",
     "updated_at",
-  ],
-  Submissions: [
-    "submission_id",
-    "student_id",
-    "student_name",
-    "student_email",
-    "student_phone",
-    "year",
-    "semester",
-    "application_number",
-    "video_id",
-    "topic_id",
-    "title",
-    "submission_method",
-    "file_name",
-    "upload_timestamp",
-    "duration_seconds",
-    "file_size_bytes",
-    "storage_path",
-    "video_link",
-    "portal_video_url",
-    "cms_url",
-    "cms_entry_id",
-    "cms_media_id",
-    "cms_media_url",
-    "cms_sync_status",
-    "review_status",
-    "reviewer_id",
-    "review_date",
-    "comments",
-    "rejection_reason",
-    "resubmission_count",
   ],
   VideoLinks: [
     "video_id",
     "submission_id",
     "student_id",
+    "candidate_id",
     "student_name",
     "student_email",
     "student_phone",
@@ -137,26 +94,74 @@ const SCHEMA = {
     "cms_post_url",
     "portal_video_url",
     "admin_review_url",
-    "cms_media_id",
-    "cms_entry_id",
-    "cms_sync_status",
     "submission_method",
     "duration_seconds",
     "review_status",
+    "reviewer_id",
+    "review_date",
+    "review_comments",
+    "rejection_reason",
+    "resubmission_count",
+    "ip_address",
     "submitted_at",
     "updated_at",
   ],
-  AssessmentTopics: [
+  Submissions: [
+    "submission_id",
+    "student_id",
+    "candidate_id",
+    "student_name",
+    "student_email",
+    "student_phone",
+    "year",
+    "semester",
+    "application_number",
+    "video_id",
     "topic_id",
-    "video_number",
-    "topic_title",
-    "focus_area",
-    "topic_description",
-    "guiding_questions",
-    "minimum_duration",
-    "maximum_duration",
-    "display_order",
-    "is_active",
+    "title",
+    "submission_method",
+    "file_name",
+    "duration_seconds",
+    "file_size_bytes",
+    "video_link",
+    "portal_video_url",
+    "cms_url",
+    "cms_media_url",
+    "cms_sync_status",
+    "review_status",
+    "reviewer_id",
+    "review_date",
+    "comments",
+    "rejection_reason",
+    "resubmission_count",
+    "upload_timestamp",
+  ],
+  Videos: [
+    "video_id",
+    "owner_id",
+    "candidate_id",
+    "author_name",
+    "author_email",
+    "author_phone",
+    "application_number",
+    "assignment_id",
+    "assignment_title",
+    "title",
+    "submission_method",
+    "duration",
+    "video_link",
+    "portal_video_url",
+    "cms_url",
+    "cms_media_url",
+    "cms_sync_status",
+    "review_status",
+    "reviewer_id",
+    "review_date",
+    "review_comments",
+    "rejection_reason",
+    "resubmission_count",
+    "created_at",
+    "updated_at",
   ],
   Reviews: [
     "review_id",
@@ -170,1605 +175,1434 @@ const SCHEMA = {
     "created_at",
     "updated_at",
   ],
-  Notifications: [
-    "notification_id",
-    "user_id",
-    "email",
-    "event_type",
-    "subject",
-    "message",
-    "submission_id",
-    "cms_url",
-    "status",
-    "created_at",
-  ],
-  Categories: ["category_id", "category_name", "description", "created_at"],
-  Tags: ["tag_id", "tag_name", "created_at"],
-  VideoTags: ["video_id", "tag_id"],
-  Channels: ["channel_id", "channel_name", "description", "owner_id", "visibility", "created_at"],
-  Groups: ["group_id", "group_name", "description", "owner_id", "created_at"],
-  Folders: ["folder_id", "folder_name", "parent_folder_id", "owner_id", "created_at"],
-  VideoTranscripts: [
-    "transcript_id",
-    "video_id",
-    "transcript_text",
-    "language",
-    "transcription_status",
-    "created_at",
-  ],
   ActivityLogs: [
     "log_id",
-    "user_id",
-    "action",
-    "entity_type",
-    "entity_id",
     "timestamp",
+    "user_id",
     "actor_name",
     "actor_email",
+    "action",
     "result",
     "ip_address",
+    "entity_type",
+    "entity_id",
     "details",
   ],
-  DailyReports: [
-    "report_id",
-    "report_date",
-    "generated_at",
-    "triggered_by",
-    "email_status",
-    "total_submitted",
-    "today_submitted",
-    "approved",
-    "rejected",
-    "pending",
-    "in_progress",
-    "resubmission_requests",
-    "completed_reviews",
-    "avg_review_time_sec",
-    "cms_upload_success",
-    "cms_upload_failure",
-    "cms_links_generated",
-  ],
+  Analytics: ["metric", "value", "updated_at"],
 };
 
-const DEFAULT_ASSESSMENT_TOPICS = [
-  {
-    topic_id: "assignment-1",
-    video_number: 1,
-    topic_title: "Personal Introduction & Core Strengths",
-    focus_area: "First impression, self-awareness and foundational skills.",
-    topic_description:
-      "Introduce your educational background, key skills, a defining college moment, and how your strengths align with an entry-level role.",
-    guiding_questions:
-      "1. Background & Identity (60s) | 2. Defining Moment (60s) | 3. Why This Role (60s)",
-    minimum_duration: 120,
-    maximum_duration: 180,
-    display_order: 1,
-    is_active: true,
-  },
-  {
-    topic_id: "assignment-2",
-    video_number: 2,
-    topic_title: "Technical / Academic Problem & Solution",
-    focus_area: "Analytical thinking, execution and ownership.",
-    topic_description:
-      "Walk through a difficult academic project, technical bug, or resource crunch, your step-by-step action plan, and the final outcome and takeaway.",
-    guiding_questions:
-      "1. The Problem (45s) | 2. Your Action Plan (75s) | 3. Result & Takeaway (60s)",
-    minimum_duration: 120,
-    maximum_duration: 180,
-    display_order: 2,
-    is_active: true,
-  },
-  {
-    topic_id: "assignment-3",
-    video_number: 3,
-    topic_title: "Personal / Team Adversity & Resilience",
-    focus_area: "Emotional intelligence, adaptability and handling failure.",
-    topic_description:
-      "Share a setback such as a failure, tight deadline, or team conflict, how you managed stress and recovered, and what it taught you.",
-    guiding_questions:
-      "1. The Setback (45s) | 2. Overcoming the Hurdle (90s) | 3. Growth & Mindset (45s)",
-    minimum_duration: 120,
-    maximum_duration: 180,
-    display_order: 3,
-    is_active: true,
-  },
-  {
-    topic_id: "assignment-4",
-    video_number: 4,
-    topic_title: "Long-Term Career Vision - 5, 10 & 20 Years",
-    focus_area: "Ambition, realism and long-term alignment.",
-    topic_description:
-      "Outline your 5-year mastery goals, 10-year leadership and impact vision, and 20-year legacy and purpose.",
-    guiding_questions:
-      "1. 5-Year Vision Mastery (60s) | 2. 10-Year Leadership & Impact (60s) | 3. 20-Year Legacy & Purpose (60s)",
-    minimum_duration: 120,
-    maximum_duration: 180,
-    display_order: 4,
-    is_active: true,
-  },
-  {
-    topic_id: "assignment-5",
-    video_number: 5,
-    topic_title: "Social Cause & Tech-Driven Impact",
-    focus_area: "Empathy, innovative thinking and practical application of technology.",
-    topic_description:
-      "Identify a real-world societal issue, propose a practical tech solution (AI, mobile, IoT, or data analytics), and explain how to overcome implementation barriers.",
-    guiding_questions:
-      "1. Social Cause & Why It Matters (45s) | 2. Proposed Tech Solution (90s) | 3. Challenges & Implementation (45s)",
-    minimum_duration: 120,
-    maximum_duration: 180,
-    display_order: 5,
-    is_active: true,
-  },
-];
+// Keep identical to DeepMind src/server/wordpress.ts
+const WP_PARENT_SLUG = "student-video-assessment";
+const WP_VIDEOS_MARKER = "<!-- trustgrid-videos:header -->";
+const WP_ASSIGNMENTS_MARKER = "<!-- trustgrid-assignments:section -->";
+const WP_EVALUATION_MARKER = "<!-- trustgrid-evaluation:section -->";
 
-function getSpreadsheet() {
-  const properties = PropertiesService.getScriptProperties();
-  const spreadsheetId = properties.getProperty("SPREADSHEET_ID");
-  if (spreadsheetId) return SpreadsheetApp.openById(spreadsheetId);
-  const active = SpreadsheetApp.getActiveSpreadsheet();
-  if (!active) throw new Error("Set SPREADSHEET_ID in Script Properties.");
-  return active;
+const PAGE_WAITING = "WP_PAGE_WAITING_";
+const ANALYTICS_WAITING = "ANALYTICS_WAITING";
+
+/* ------------------------------------------------------------------ top-level runnable actions */
+
+/**
+ * WIPES EVERY TAB & STALE SHEET, rebuilds the 7 clean DeepMind tabs, and pulls all live data
+ * (users, 5 video links & statuses, submissions, reviews, activity logs, analytics) from DeepMind.
+ */
+function clearAndSyncFromDeepMind() {
+  const secret = requirePrimarySecret_();
+  const exported = pullFromDeepMind_(secret);
+  const ss = openSheet_();
+  const lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  let stats;
+  try {
+    clearAllTabsAndReset_(ss);
+    stats = handleBulkSync_(ss, exported);
+    refreshAnalytics_(ss);
+  } finally {
+    lock.releaseLock();
+  }
+
+  ensureFiveMinuteTrigger_();
+  trySyncPendingPages_(ss);
+
+  const msg =
+    "Reset all tabs & captured from DeepMind: " +
+    stats.usersSynced +
+    " users, " +
+    stats.videosSynced +
+    " videos, " +
+    stats.submissionsSynced +
+    " submissions, " +
+    stats.reviewsSynced +
+    " reviews, " +
+    stats.activitySynced +
+    " activity logs.";
+  Logger.log(msg);
+  return msg;
 }
 
-function getOrCreateSheet(ss, tabName) {
-  const headers = SCHEMA[tabName];
-  if (!headers) throw new Error("Unsupported sheet: " + tabName);
-  let sheet = ss.getSheetByName(tabName);
-  if (!sheet) sheet = ss.insertSheet(tabName);
-
-  if (sheet.getLastRow() === 0 && sheet.getLastColumn() === 0) {
-    sheet.appendRow(headers);
-    sheet.setFrozenRows(1);
-    return sheet;
+/** Pulls latest live data from DeepMind into existing tabs without deleting custom columns/tabs. */
+function captureFromDeepMindOnly() {
+  const secret = requirePrimarySecret_();
+  const ss = openSheet_();
+  const lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    Object.keys(TABS).forEach((name) => getTab_(ss, name));
+    const exported = pullFromDeepMind_(secret);
+    const stats = handleBulkSync_(ss, exported);
+    refreshAnalytics_(ss);
+    const msg =
+      "Captured from DeepMind: " +
+      stats.usersSynced +
+      " users, " +
+      stats.videosSynced +
+      " videos, " +
+      stats.submissionsSynced +
+      " submissions, " +
+      stats.reviewsSynced +
+      " reviews.";
+    Logger.log(msg);
+    return msg;
+  } finally {
+    lock.releaseLock();
   }
+}
 
-  let existingHeaders = sheet
-    .getRange(1, 1, 1, Math.max(sheet.getLastColumn(), 1))
-    .getDisplayValues()[0];
-  while (existingHeaders.length > 0 && !existingHeaders[existingHeaders.length - 1]) {
-    existingHeaders.pop();
+/** Deletes ALL existing tabs/sheets (including stale/old tabs) and creates clean formatted DeepMind tabs. */
+function clearAllTabsAndReset() {
+  const ss = openSheet_();
+  const lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    clearAllTabsAndReset_(ss);
+    refreshAnalytics_(ss);
+    Logger.log("All tabs and sheets cleared and reset to clean DeepMind schema.");
+    return "All tabs cleared and reset cleanly.";
+  } finally {
+    lock.releaseLock();
   }
+}
 
-  // Always strip obsolete password_hash column from Users if present
-  if (tabName === "Users") {
-    const obsoleteColumns = [];
-    existingHeaders.forEach(function (header, index) {
-      if (header === "password_hash") obsoleteColumns.push(index + 1);
-    });
-    obsoleteColumns.sort(function (a, b) {
-      return b - a;
-    });
-    obsoleteColumns.forEach(function (column) {
-      sheet.deleteColumn(column);
-    });
-    if (obsoleteColumns.length > 0) {
-      existingHeaders = sheet
-        .getRange(1, 1, 1, Math.max(sheet.getLastColumn(), 1))
-        .getDisplayValues()[0];
-      while (existingHeaders.length > 0 && !existingHeaders[existingHeaders.length - 1]) {
-        existingHeaders.pop();
-      }
-    }
+/** Backwards-compatible name for clearing all sheets cleanly in a single run. */
+function clearAllData() {
+  return clearAllTabsAndReset();
+}
+
+/** Initializes tabs, installs the 5-minute trigger, and captures all live DeepMind records. */
+function setupDeepMind() {
+  return clearAndSyncFromDeepMind();
+}
+
+/** Adds a helper menu inside Google Sheets for setting Script Properties and running syncs. */
+function onOpen() {
+  try {
+    SpreadsheetApp.getUi()
+      .createMenu("TRUSTGRID DeepMind")
+      .addItem("1. Set API Shared Secret", "setApiSharedSecret")
+      .addItem("2. Clear & Sync All From DeepMind", "setupDeepMind")
+      .addItem("3. Capture Latest Without Clearing", "captureFromDeepMindOnly")
+      .addToUi();
+  } catch (e) {
+    Logger.log("onOpen skipped outside spreadsheet UI: " + e);
   }
+}
 
-  // Append any newly added headers safely without breaking existing data
-  const missingHeaders = headers.filter(function (h) {
-    return existingHeaders.indexOf(h) === -1;
+/** Interactive prompt (from Google Sheets menu) to save API_SHARED_SECRET in Script Properties. */
+function setApiSharedSecret() {
+  const ui = SpreadsheetApp.getUi();
+  const res = ui.prompt(
+    "Set TRUSTGRID DeepMind API_SHARED_SECRET",
+    "Paste the exact GOOGLE_SHEETS_WEBHOOK_SECRET from DeepMind:",
+    ui.ButtonSet.OK_CANCEL,
+  );
+  if (res.getSelectedButton() !== ui.Button.OK) return;
+  const val = String(res.getResponseText() || "").trim();
+  if (!val) {
+    ui.alert("Secret cannot be empty.");
+    return;
+  }
+  PropertiesService.getScriptProperties().setProperty("API_SHARED_SECRET", val);
+  ui.alert("Saved API_SHARED_SECRET. Now run '2. Clear & Sync All From DeepMind'.");
+}
+
+/** Backwards-compatible alias for setupDeepMind. */
+function setupLoom() {
+  return clearAndSyncFromDeepMind();
+}
+
+/** Background 5-minute refresh for WordPress pages & analytics. */
+function updatePagesAndAnalytics() {
+  const waiting = PropertiesService.getScriptProperties().getProperties();
+  const pageKeys = Object.keys(waiting).filter((key) => key.indexOf(PAGE_WAITING) === 0);
+  if (pageKeys.length === 0 && !waiting[ANALYTICS_WAITING]) return "Nothing has changed.";
+
+  const cache = CacheService.getScriptCache();
+  if (cache.get("DEEPMIND_UPDATE_RUNNING")) return "An update is already running.";
+  cache.put("DEEPMIND_UPDATE_RUNNING", "1", 360);
+  try {
+    const ss = openSheet_();
+    refreshAnalytics_(ss);
+    finishMark_(ANALYTICS_WAITING, waiting[ANALYTICS_WAITING]);
+    const summary = pageKeys.length > 0 ? trySyncPendingPages_(ss) : "No page needed a change.";
+    Logger.log(summary);
+    return summary;
+  } finally {
+    cache.remove("DEEPMIND_UPDATE_RUNNING");
+  }
+}
+
+function sendDailyStatusReport() {
+  const extra = PropertiesService.getScriptProperties().getProperty("REVIEWER_EMAILS") || "";
+  return sendEmails_({
+    to: DAILY_REPORT_EMAILS.concat(extra.toLowerCase().split(",")),
+    subject: "TRUSTGRID DeepMind Daily Status Report",
+    textBody: refreshAnalytics_(openSheet_())
+      .map((metric) => metric[0] + ": " + metric[1])
+      .join("\n"),
   });
-  if (missingHeaders.length > 0) {
-    sheet
-      .getRange(1, existingHeaders.length + 1, 1, missingHeaders.length)
-      .setValues([missingHeaders]);
+}
+
+/* --------------------------------------------------------------- DeepMind live pull & tab reset */
+
+function appBaseUrl_() {
+  const custom = PropertiesService.getScriptProperties().getProperty("DEEPMIND_APP_URL");
+  return String(custom || DEEPMIND_APP_URL)
+    .trim()
+    .replace(/\/$/, "");
+}
+
+function pullFromDeepMind_(secret) {
+  const url = appBaseUrl_() + "/api/admin/cms/sheets-export";
+  const res = UrlFetchApp.fetch(url, {
+    method: "get",
+    headers: { "x-webhook-secret": secret },
+    muteHttpExceptions: true,
+  });
+  const code = res.getResponseCode();
+  const text = res.getContentText();
+  if (code < 200 || code > 299) {
+    throw new Error(
+      "DeepMind export failed (HTTP " +
+        code +
+        "). Ensure DeepMind is deployed and API_SHARED_SECRET matches GOOGLE_SHEETS_WEBHOOK_SECRET. Response: " +
+        text.slice(0, 300),
+    );
   }
+  const json = JSON.parse(text);
+  if (!json || !Array.isArray(json.users)) {
+    throw new Error("Unexpected response from DeepMind /api/admin/cms/sheets-export.");
+  }
+  return json;
+}
+
+function clearAllTabsAndReset_(ss) {
+  // Google Sheets requires at least one sheet in the workbook at all times.
+  const tmpName = "__deepmind_reset_tmp__";
+  let tmp = ss.getSheetByName(tmpName);
+  if (tmp) ss.deleteSheet(tmp);
+  tmp = ss.insertSheet(tmpName);
+
+  ss.getSheets().forEach((sheet) => {
+    if (sheet.getName() !== tmpName) {
+      ss.deleteSheet(sheet);
+    }
+  });
+
+  Object.keys(TABS).forEach((name) => {
+    createCleanTab_(ss, name);
+  });
+
+  ss.deleteSheet(tmp);
+
+  const props = PropertiesService.getScriptProperties();
+  Object.keys(props.getProperties())
+    .filter((k) => k.indexOf(PAGE_WAITING) === 0 || k === ANALYTICS_WAITING)
+    .forEach((k) => props.deleteProperty(k));
+
+  SpreadsheetApp.flush();
+}
+
+function createCleanTab_(ss, name) {
+  const headers = TABS[name];
+  const sheet = ss.insertSheet(name);
+  if (sheet.getMaxColumns() < headers.length) {
+    sheet.insertColumnsAfter(sheet.getMaxColumns(), headers.length - sheet.getMaxColumns());
+  } else if (sheet.getMaxColumns() > headers.length) {
+    sheet.deleteColumns(headers.length + 1, sheet.getMaxColumns() - headers.length);
+  }
+  const headerRange = sheet.getRange(1, 1, 1, headers.length);
+  headerRange
+    .setValues([headers])
+    .setFontWeight("bold")
+    .setBackground("#0f172a")
+    .setFontColor("#ffffff");
+  sheet.setFrozenRows(1);
   return sheet;
 }
 
-function getSheetHeaderOrder(sheet, tabName) {
-  const lastCol = Math.max(sheet.getLastColumn(), 1);
-  const row = sheet.getRange(1, 1, 1, lastCol).getDisplayValues()[0];
-  while (row.length > 0 && !row[row.length - 1]) row.pop();
-  return row.length > 0 ? row : SCHEMA[tabName];
+function ensureFiveMinuteTrigger_() {
+  ScriptApp.getProjectTriggers()
+    .filter((trigger) => trigger.getHandlerFunction() !== "sendDailyStatusReport")
+    .forEach((trigger) => ScriptApp.deleteTrigger(trigger));
+  ScriptApp.newTrigger("updatePagesAndAnalytics").timeBased().everyMinutes(5).create();
 }
 
-function seedAssessmentTopics(ss) {
-  const sheet = getOrCreateSheet(ss, "AssessmentTopics");
-  DEFAULT_ASSESSMENT_TOPICS.forEach(function (topic) {
-    upsertRow(sheet, "AssessmentTopics", "topic_id", topic);
-  });
-}
-
-function initializeSheets() {
-  const ss = getSpreadsheet();
-  Object.keys(SCHEMA).forEach(function (tab) {
-    getOrCreateSheet(ss, tab);
-  });
-  seedAssessmentTopics(ss);
-  syncExistingVideoLinksInternal(ss);
-  return Object.keys(SCHEMA);
-}
-
-function authorizeRequiredServices() {
-  const tabs = initializeSheets();
-  const quota = MailApp.getRemainingDailyQuota();
-  Logger.log(
-    "Initialized tabs (" + tabs.length + "): " + tabs.join(", ") + " | Mail quota: " + quota,
-  );
-  return { tabs: tabs, emailQuotaRemaining: quota };
-}
-
-function isAbsoluteHttpUrl(value) {
-  return /^https?:\/\//i.test(String(value || "").trim());
-}
-
-function getAppBaseUrl() {
-  const raw = PropertiesService.getScriptProperties().getProperty("APPLICATION_BASE_URL") || "";
-  const cleaned = String(raw).trim().replace(/\/$/, "");
-  return isAbsoluteHttpUrl(cleaned) ? cleaned : "";
-}
-
-function extractTopicNumber(topicId, title) {
-  const combined = String(topicId || "") + " " + String(title || "");
-  const explicit = combined.match(/(?:assignment|video)[-_ ]?(\d+)/i);
-  if (explicit && explicit[1]) return explicit[1];
-
-  const lower = combined.toLowerCase();
-  if (lower.indexOf("personal introduction") !== -1) return "1";
-  if (lower.indexOf("technical") !== -1 || lower.indexOf("academic problem") !== -1) return "2";
-  if (lower.indexOf("adversity") !== -1 || lower.indexOf("resilience") !== -1) return "3";
-  if (lower.indexOf("career vision") !== -1) return "4";
-  if (lower.indexOf("social cause") !== -1 || lower.indexOf("tech-driven") !== -1) return "5";
-  return "";
-}
-
-function pickNonEmpty(primary, fallback) {
-  const a = String(primary || "").trim();
-  if (a) return a;
-  return String(fallback || "").trim();
-}
-
-function resolveVideoLinks(source, existingRow) {
-  const videoId = pickNonEmpty(
-    source.video_id || source.submission_id || source.id,
-    existingRow && (existingRow.video_id || existingRow.submission_id),
-  );
-  const cmsMediaUrl = pickNonEmpty(
-    source.cms_media_url || source.cmsMediaUrl,
-    existingRow && existingRow.cms_media_url,
-  );
-  const cmsEntryId = pickNonEmpty(
-    source.cms_entry_id || source.cmsEntryId,
-    existingRow && existingRow.cms_entry_id,
-  );
-  const cmsMediaId = pickNonEmpty(
-    source.cms_media_id || source.cmsMediaId,
-    existingRow && existingRow.cms_media_id,
-  );
-  const incomingCmsUrl = String(
-    source.cms_post_url || source.cms_url || source.cmsUrl || "",
-  ).trim();
-  const existingCmsUrl = existingRow
-    ? String(existingRow.cms_post_url || existingRow.cms_url || "").trim()
-    : "";
-  let cmsUrl = existingCmsUrl;
-  if (isAbsoluteHttpUrl(incomingCmsUrl)) {
-    cmsUrl = incomingCmsUrl;
-  } else if (!isAbsoluteHttpUrl(existingCmsUrl)) {
-    cmsUrl = incomingCmsUrl || existingCmsUrl;
-  }
-
-  const baseUrl = getAppBaseUrl();
-  const rawPortal = String(source.portal_video_url || source.portalVideoUrl || "").trim();
-  const existingPortal = existingRow ? String(existingRow.portal_video_url || "").trim() : "";
-  let portalVideoUrl = existingPortal;
-  if (isAbsoluteHttpUrl(rawPortal)) {
-    portalVideoUrl = rawPortal;
-  } else if (!isAbsoluteHttpUrl(existingPortal)) {
-    portalVideoUrl =
-      baseUrl && videoId
-        ? baseUrl + "/videos/" + encodeURIComponent(videoId)
-        : rawPortal || existingPortal || (videoId ? "/videos/" + encodeURIComponent(videoId) : "");
-  }
-
-  const rawAdmin = String(source.admin_review_url || source.adminReviewUrl || "").trim();
-  const existingAdmin = existingRow ? String(existingRow.admin_review_url || "").trim() : "";
-  let adminReviewUrl = existingAdmin;
-  if (isAbsoluteHttpUrl(rawAdmin)) {
-    adminReviewUrl = rawAdmin;
-  } else if (!isAbsoluteHttpUrl(existingAdmin)) {
-    adminReviewUrl =
-      baseUrl && videoId
-        ? baseUrl + "/admin/reviews/" + encodeURIComponent(videoId)
-        : rawAdmin ||
-          existingAdmin ||
-          (videoId ? "/admin/reviews/" + encodeURIComponent(videoId) : "");
-  }
-
-  const incomingVideoLink = String(source.video_link || source.videoLink || "").trim();
-  const existingVideoLink = existingRow ? String(existingRow.video_link || "").trim() : "";
-  const videoLink =
-    cmsMediaUrl ||
-    (isAbsoluteHttpUrl(cmsUrl) ? cmsUrl : "") ||
-    (isAbsoluteHttpUrl(incomingVideoLink) ? incomingVideoLink : "") ||
-    (isAbsoluteHttpUrl(existingVideoLink) ? existingVideoLink : "") ||
-    portalVideoUrl ||
-    cmsUrl ||
-    incomingVideoLink ||
-    existingVideoLink;
-
-  const incomingSyncStatus = String(source.cms_sync_status || source.cmsSyncStatus || "").trim();
-  const existingSyncStatus = existingRow ? String(existingRow.cms_sync_status || "").trim() : "";
-  const cmsSyncStatus =
-    cmsMediaUrl && cmsMediaId
-      ? "synced"
-      : incomingSyncStatus === "synced" || existingSyncStatus === "synced"
-        ? "synced"
-        : incomingSyncStatus || existingSyncStatus || "pending";
-
-  return {
-    video_id: videoId,
-    video_link: videoLink,
-    cms_media_url: cmsMediaUrl,
-    cms_url: cmsUrl,
-    cms_entry_id: cmsEntryId,
-    cms_media_id: cmsMediaId,
-    cms_sync_status: cmsSyncStatus,
-    portal_video_url: portalVideoUrl,
-    admin_review_url: adminReviewUrl,
-  };
-}
-
-function syncVideoLinksRow(ss, payload) {
-  const linkSheet = getOrCreateSheet(ss, "VideoLinks");
-  const existing = findRowById(linkSheet, "VideoLinks", "video_id", payload.video_id);
-  const resolved = resolveVideoLinks(payload, existing);
-  if (!resolved.video_id) return null;
-
-  const topicId = pickNonEmpty(
-    payload.topic_id || payload.assignment_id,
-    existing && existing.topic_id,
-  );
-  const topicTitle = pickNonEmpty(
-    payload.topic_title || payload.assignment_title || payload.title,
-    existing && existing.topic_title,
-  );
-  const linkRecord = {
-    video_id: resolved.video_id,
-    submission_id: pickNonEmpty(
-      payload.submission_id || resolved.video_id,
-      existing && existing.submission_id,
-    ),
-    student_id: pickNonEmpty(
-      payload.student_id || payload.owner_id,
-      existing && existing.student_id,
-    ),
-    student_name: pickNonEmpty(
-      payload.student_name || payload.author_name,
-      existing && existing.student_name,
-    ),
-    student_email: pickNonEmpty(
-      payload.student_email || payload.author_email,
-      existing && existing.student_email,
-    ),
-    student_phone: pickNonEmpty(
-      payload.student_phone || payload.author_phone,
-      existing && existing.student_phone,
-    ),
-    topic_id: topicId,
-    video_number:
-      extractTopicNumber(topicId, topicTitle) || (existing ? existing.video_number : ""),
-    topic_title: topicTitle,
-    video_link: resolved.video_link,
-    cms_media_url: resolved.cms_media_url,
-    cms_post_url: resolved.cms_url,
-    portal_video_url: resolved.portal_video_url,
-    admin_review_url: resolved.admin_review_url,
-    cms_media_id: resolved.cms_media_id,
-    cms_entry_id: resolved.cms_entry_id,
-    cms_sync_status: resolved.cms_sync_status,
-    submission_method: pickNonEmpty(
-      payload.submission_method,
-      existing && existing.submission_method,
-    ),
-    duration_seconds:
-      payload.duration_seconds !== undefined && payload.duration_seconds !== ""
-        ? payload.duration_seconds
-        : payload.duration !== undefined && payload.duration !== ""
-          ? payload.duration
-          : existing
-            ? existing.duration_seconds
-            : "",
-    review_status: pickNonEmpty(payload.review_status, existing && existing.review_status),
-    submitted_at: pickNonEmpty(
-      payload.submitted_at || payload.upload_timestamp || payload.created_at,
-      existing && existing.submitted_at,
-    ),
-    updated_at: new Date().toISOString(),
-  };
-
-  upsertRow(linkSheet, "VideoLinks", "video_id", linkRecord);
-  return linkRecord;
-}
-
-function syncUserVideoLinks(ss, studentId, studentEmail) {
-  const userSheet = getOrCreateSheet(ss, "Users");
-  const normalizedId = String(studentId || "").trim();
-  const normalizedEmail = String(studentEmail || "")
-    .trim()
-    .toLowerCase();
-  if (!normalizedId && !normalizedEmail) return;
-
-  const users = readAllRecords(userSheet, "Users");
-  const matchedUser = users.filter(function (u) {
-    return (
-      (normalizedId && String(u.user_id || "").trim() === normalizedId) ||
-      (normalizedEmail &&
-        String(u.email || "")
-          .trim()
-          .toLowerCase() === normalizedEmail)
-    );
-  })[0];
-  if (!matchedUser || !matchedUser.user_id) return;
-
-  const linkSheet = getOrCreateSheet(ss, "VideoLinks");
-  const allLinks = readAllRecords(linkSheet, "VideoLinks").filter(function (row) {
-    const rowId = String(row.student_id || "").trim();
-    const rowEmail = String(row.student_email || "")
-      .trim()
-      .toLowerCase();
-    return (
-      (normalizedId && rowId === normalizedId) ||
-      (matchedUser.user_id && rowId === String(matchedUser.user_id).trim()) ||
-      (normalizedEmail && rowEmail === normalizedEmail)
-    );
-  });
-
-  allLinks.sort(function (a, b) {
-    return String(a.submitted_at || a.updated_at || "").localeCompare(
-      String(b.submitted_at || b.updated_at || ""),
-    );
-  });
-
-  const slots = { 1: "", 2: "", 3: "", 4: "", 5: "" };
-  const uniqueTopics = {};
-  let latestCmsEntryId = String(matchedUser.wordpress_page_id || "").trim();
-  let latestCmsPageUrl = String(matchedUser.wordpress_page_url || "").trim();
-
-  allLinks.forEach(function (row) {
-    const postUrl = String(row.cms_post_url || "").trim();
-    const entryId = String(row.cms_entry_id || "").trim();
-    if (isAbsoluteHttpUrl(postUrl)) latestCmsPageUrl = postUrl;
-    if (entryId) latestCmsEntryId = entryId;
-
-    const link = String(
-      row.video_link || row.cms_media_url || row.cms_post_url || row.portal_video_url || "",
-    ).trim();
-    if (!link) return;
-    const num = extractTopicNumber(row.topic_id, row.topic_title) || String(row.video_number || "");
-    if (num && Object.prototype.hasOwnProperty.call(slots, num)) {
-      slots[num] = link;
-    }
-    const dedupeKey = num || String(row.video_id || Object.keys(uniqueTopics).length + 1);
-    const label = num ? "Video " + num : row.topic_title || row.video_id;
-    uniqueTopics[dedupeKey] = label + ": " + link;
-  });
-
-  const sortedKeys = Object.keys(uniqueTopics).sort(function (a, b) {
-    return String(a).localeCompare(String(b));
-  });
-  const listLines = sortedKeys.map(function (key) {
-    return uniqueTopics[key];
-  });
-
-  const updatedUser = {};
-  Object.keys(matchedUser).forEach(function (key) {
-    updatedUser[key] = matchedUser[key];
-  });
-  updatedUser.completed_videos = Object.keys(uniqueTopics).length;
-  updatedUser.video_1_link = slots["1"];
-  updatedUser.video_2_link = slots["2"];
-  updatedUser.video_3_link = slots["3"];
-  updatedUser.video_4_link = slots["4"];
-  updatedUser.video_5_link = slots["5"];
-  updatedUser.all_video_links = listLines.join("\n");
-  updatedUser.wordpress_page_id = latestCmsEntryId;
-  updatedUser.wordpress_page_url = latestCmsPageUrl;
-  updatedUser.updated_at = new Date().toISOString();
-
-  upsertRow(userSheet, "Users", "user_id", updatedUser);
-}
-
-function syncExistingVideoLinksInternal(ss) {
-  const videoSheet = getOrCreateSheet(ss, "Videos");
-  const subSheet = getOrCreateSheet(ss, "Submissions");
-  const videos = readAllRecords(videoSheet, "Videos");
-  const submissions = readAllRecords(subSheet, "Submissions");
-
-  const videoMap = {};
-  videos.forEach(function (v) {
-    if (v.video_id) videoMap[v.video_id] = v;
-  });
-
-  const seenIds = {};
-  let syncedCount = 0;
-
-  submissions.forEach(function (sub) {
-    if (!sub.video_id) return;
-    seenIds[sub.video_id] = true;
-    const paired = videoMap[sub.video_id] || {};
-    const merged = {
-      video_id: sub.video_id,
-      submission_id: sub.submission_id || sub.video_id,
-      student_id: pickNonEmpty(sub.student_id, paired.owner_id),
-      student_name: pickNonEmpty(sub.student_name, paired.author_name),
-      student_email: pickNonEmpty(sub.student_email, paired.author_email),
-      student_phone: pickNonEmpty(sub.student_phone, paired.author_phone),
-      topic_id: pickNonEmpty(sub.topic_id, paired.assignment_id),
-      topic_title: pickNonEmpty(paired.assignment_title, sub.title || paired.title),
-      video_link: pickNonEmpty(sub.video_link, paired.video_link),
-      portal_video_url: pickNonEmpty(sub.portal_video_url, paired.portal_video_url),
-      cms_url: pickNonEmpty(sub.cms_url, paired.cms_url),
-      cms_media_url: pickNonEmpty(sub.cms_media_url, paired.cms_media_url),
-      cms_entry_id: pickNonEmpty(sub.cms_entry_id, paired.cms_entry_id),
-      cms_media_id: pickNonEmpty(sub.cms_media_id, paired.cms_media_id),
-      cms_sync_status: pickNonEmpty(sub.cms_sync_status, paired.cms_sync_status),
-      submission_method: pickNonEmpty(sub.submission_method, paired.submission_method),
-      duration_seconds: pickNonEmpty(sub.duration_seconds, paired.duration),
-      review_status: pickNonEmpty(sub.review_status, paired.review_status),
-      submitted_at: pickNonEmpty(sub.upload_timestamp, paired.created_at),
-    };
-    const linkRec = syncVideoLinksRow(ss, merged);
-    if (linkRec) {
-      syncedCount++;
-      const nextSub = Object.assign({}, sub, {
-        video_link: linkRec.video_link,
-        portal_video_url: linkRec.portal_video_url,
-        cms_url: linkRec.cms_post_url,
-        cms_media_url: linkRec.cms_media_url,
-      });
-      upsertRow(subSheet, "Submissions", "submission_id", nextSub);
-      if (videoMap[sub.video_id]) {
-        const nextVid = Object.assign({}, videoMap[sub.video_id], {
-          video_link: linkRec.video_link,
-          portal_video_url: linkRec.portal_video_url,
-          cms_url: linkRec.cms_post_url,
-          cms_media_url: linkRec.cms_media_url,
-        });
-        upsertRow(videoSheet, "Videos", "video_id", nextVid);
-      }
-    }
-  });
-
-  videos.forEach(function (v) {
-    if (!v.video_id || seenIds[v.video_id]) return;
-    const linkRec = syncVideoLinksRow(ss, v);
-    if (linkRec) {
-      syncedCount++;
-      const nextVid = Object.assign({}, v, {
-        video_link: linkRec.video_link,
-        portal_video_url: linkRec.portal_video_url,
-        cms_url: linkRec.cms_post_url,
-        cms_media_url: linkRec.cms_media_url,
-      });
-      upsertRow(videoSheet, "Videos", "video_id", nextVid);
-    }
-  });
-
-  const userSheet = getOrCreateSheet(ss, "Users");
-  const allUsers = readAllRecords(userSheet, "Users");
-  allUsers.forEach(function (u) {
-    syncUserVideoLinks(ss, u.user_id, u.email);
-  });
-
-  return syncedCount;
-}
-
-/**
- * One-click Apps Script utility: syncs all existing video links into `VideoLinks`,
- * backfills `video_link`/`portal_video_url` on `Videos` and `Submissions`,
- * and updates `video_1_link`..`video_5_link` and `all_video_links` in `Users`.
- */
-function syncExistingVideoLinks() {
-  const ss = getSpreadsheet();
-  const count = syncExistingVideoLinksInternal(ss);
-  Logger.log("syncExistingVideoLinks: synchronized " + count + " video link records.");
-  return { syncedCount: count };
-}
-
-/**
- * Removes ALL registered & existing non-super-admin users from the `Users` tab
- * (deletes Student, Reviewer, and legacy user rows while keeping `super_admin`).
- * Select and Run directly in Apps Script or invoke via webhook `action: "clear_non_admin_users"`.
- */
-function removeRegisteredAndExistingUsers() {
-  const ss = getSpreadsheet();
-  const sheet = getOrCreateSheet(ss, "Users");
-  const headers = getSheetHeaderOrder(sheet, "Users");
-  const roleIdx = headers.indexOf("role");
-  const values = sheet.getDataRange().getValues();
-
-  let removedCount = 0;
-  for (let r = values.length - 1; r >= 1; r--) {
-    const roleVal =
-      roleIdx >= 0
-        ? String(values[r][roleIdx] || "")
-            .trim()
-            .toLowerCase()
-        : "";
-    if (roleVal !== "super_admin") {
-      if (sheet.getMaxRows() <= Math.max(sheet.getFrozenRows(), 1) + 1) {
-        sheet.insertRowAfter(sheet.getMaxRows());
-      }
-      sheet.deleteRow(r + 1);
-      removedCount++;
-    }
-  }
-
-  const remainingCount = Math.max(0, sheet.getLastRow() - 1);
-  Logger.log(
-    "removeRegisteredAndExistingUsers: removed " +
-      removedCount +
-      " users; kept " +
-      remainingCount +
-      " super_admin rows.",
-  );
-  return { removedCount: removedCount, remainingCount: remainingCount };
-}
-
-/**
- * Removes EVERY data row in the `Users` tab (row 2 downward), leaving only the header row.
- */
-function removeAllUsersCompletely() {
-  const ss = getSpreadsheet();
-  const sheet = getOrCreateSheet(ss, "Users");
-  const rowCount = Math.max(0, sheet.getLastRow() - 1);
-  if (rowCount > 0) {
-    sheet.getRange(2, 1, rowCount, Math.max(sheet.getLastColumn(), 1)).clearContent();
-  }
-  Logger.log("removeAllUsersCompletely: cleared " + rowCount + " rows from Users.");
-  return { removedCount: rowCount, remainingCount: 0 };
-}
-
-/**
- * Clears all registered/existing non-admin users AND test submissions/videos/reviews/logs
- * so you can verify a fresh end-to-end 5-video student flow from zero.
- */
-function resetPortalForCleanTesting() {
-  const ss = getSpreadsheet();
-  const userResult = removeRegisteredAndExistingUsers();
-  const tabsToClear = [
-    "Videos",
-    "Submissions",
-    "VideoLinks",
-    "Reviews",
-    "Notifications",
-    "ActivityLogs",
-  ];
-  const cleared = {};
-
-  tabsToClear.forEach(function (tabName) {
-    const sheet = getOrCreateSheet(ss, tabName);
-    const dataRows = Math.max(0, sheet.getLastRow() - 1);
-    if (dataRows > 0) {
-      sheet.getRange(2, 1, dataRows, Math.max(sheet.getLastColumn(), 1)).clearContent();
-    }
-    cleared[tabName] = dataRows;
-  });
-
-  Logger.log(
-    "resetPortalForCleanTesting complete: " +
-      JSON.stringify({ users: userResult, cleared: cleared }),
-  );
-  return { users: userResult, cleared: cleared };
-}
-
-function installDailyReportTrigger() {
-  const existing = ScriptApp.getProjectTriggers();
-  existing.forEach(function (trigger) {
-    if (trigger.getHandlerFunction() === "sendDailyStatusReport") {
-      ScriptApp.deleteTrigger(trigger);
-    }
-  });
-  ScriptApp.newTrigger("sendDailyStatusReport").timeBased().everyDays(1).atHour(18).create();
-  return "Daily report trigger scheduled for 6:00 PM daily.";
-}
-
-function safeCell(value) {
-  if (value === undefined || value === null) return "";
-  const text = String(value);
-  return /^[\s]*[=+\-@]/.test(text) ? "'" + text : text;
-}
-
-function readAllRecords(sheet, tabName) {
-  const headers = getSheetHeaderOrder(sheet, tabName);
-  const values = sheet.getDataRange().getValues();
-  const records = [];
-  for (let r = 1; r < values.length; r++) {
-    const rec = {};
-    headers.forEach(function (header, idx) {
-      const val = values[r][idx];
-      rec[header] = val === undefined || val === null ? "" : String(val);
-    });
-    records.push(rec);
-  }
-  return records;
-}
-
-function upsertRow(sheet, tabName, idCol, obj) {
-  const headers = getSheetHeaderOrder(sheet, tabName);
-  const idIdx = headers.indexOf(idCol);
-  if (idIdx < 0 || !obj[idCol]) throw new Error("Record identifier is required.");
-  const values = sheet.getDataRange().getValues();
-  const rowData = headers.map(function (header) {
-    return safeCell(obj[header]);
-  });
-
-  for (let r = 1; r < values.length; r++) {
-    if (String(values[r][idIdx]) === String(obj[idCol])) {
-      sheet.getRange(r + 1, 1, 1, headers.length).setValues([rowData]);
-      return;
-    }
-  }
-  sheet.appendRow(rowData);
-}
-
-function deleteRowById(sheet, tabName, idCol, idVal) {
-  const headers = getSheetHeaderOrder(sheet, tabName);
-  const idIdx = headers.indexOf(idCol);
-  if (idIdx < 0 || !idVal) throw new Error("Record identifier is required.");
-  const values = sheet.getDataRange().getValues();
-  for (let r = values.length - 1; r >= 1; r--) {
-    if (String(values[r][idIdx]) === String(idVal)) sheet.deleteRow(r + 1);
-  }
-}
-
-function findRowById(sheet, tabName, idCol, idVal) {
-  const headers = getSheetHeaderOrder(sheet, tabName);
-  const idIdx = headers.indexOf(idCol);
-  if (idIdx < 0 || !idVal) return null;
-  const values = sheet.getDataRange().getValues();
-  for (let r = 1; r < values.length; r++) {
-    if (String(values[r][idIdx]) === String(idVal)) {
-      const record = {};
-      headers.forEach(function (header, i) {
-        record[header] = values[r][i] === undefined ? "" : String(values[r][i]);
-      });
-      return record;
-    }
-  }
-  return null;
-}
-
-function escapeHtml(value) {
-  return String(value || "").replace(/[&<>"']/g, function (char) {
-    return {
-      "&": "&amp;",
-      "<": "&lt;",
-      ">": "&gt;",
-      '"': "&quot;",
-      "'": "&#39;",
-    }[char];
-  });
-}
-
-function getReviewerEmails() {
-  const properties = PropertiesService.getScriptProperties();
-  const configured = (properties.getProperty("REVIEWER_EMAILS") || "")
-    .split(",")
-    .map(function (email) {
-      return email.trim().toLowerCase();
-    })
-    .filter(function (email) {
-      return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
-    });
-  return configured.length > 0 ? configured : DEFAULT_DAILY_REPORT_RECIPIENTS.slice();
-}
-
-function getDailyReportRecipients() {
-  const properties = PropertiesService.getScriptProperties();
-  const merged = DEFAULT_DAILY_REPORT_RECIPIENTS.concat(
-    (properties.getProperty("REVIEWER_EMAILS") || "").split(",").map(function (email) {
-      return email.trim().toLowerCase();
-    }),
-  ).filter(function (email) {
-    return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
-  });
-
-  const seen = {};
-  return merged.filter(function (email) {
-    if (seen[email]) return false;
-    seen[email] = true;
-    return true;
-  });
-}
-
-function saveNotification(notification) {
-  const sheet = getOrCreateSheet(getSpreadsheet(), "Notifications");
-  upsertRow(sheet, "Notifications", "notification_id", notification);
-}
-
-function sendNotificationEmail(
-  recipient,
-  eventType,
-  subject,
-  message,
-  submissionId,
-  cmsUrl,
-  htmlOverride,
-) {
-  const notification = {
-    notification_id: Utilities.getUuid(),
-    user_id: "",
-    email: recipient,
-    event_type: eventType,
-    subject: subject.replace(/[\r\n]+/g, " ").slice(0, 200),
-    message: message,
-    submission_id: submissionId || "",
-    cms_url: cmsUrl || "",
-    status: "failed",
-    created_at: new Date().toISOString(),
-  };
-  try {
-    if (MailApp.getRemainingDailyQuota() < 1) throw new Error("Email quota exhausted.");
-    MailApp.sendEmail({
-      to: recipient,
-      subject: notification.subject,
-      body: message,
-      htmlBody: htmlOverride || "<p>" + escapeHtml(message).replace(/\n/g, "<br>") + "</p>",
-    });
-    notification.status = "sent";
-  } catch (err) {
-    saveNotification(notification);
-    return { sent: false, error: String(err) };
-  }
-  saveNotification(notification);
-  return { sent: true };
-}
-
-function notifyReviewers(video) {
-  const recipients = getReviewerEmails();
-  if (recipients.length === 0) return;
-
-  const properties = PropertiesService.getScriptProperties();
-  const dashboardUrl = properties.getProperty("APPLICATION_BASE_URL") || "";
-  const timestamp = new Date().toISOString();
-  const submissionId = video.video_id;
-  const cmsUrl = video.cms_media_url || video.cms_url || "";
-  const message = [
-    "A new student assessment video submission is ready for review.",
-    "Student: " + (video.author_name || "Not provided"),
-    "Topic: " + (video.assignment_title || video.title || submissionId),
-    "Submission Method: " + (video.submission_method || "recorded"),
-    "Submission ID: " + submissionId,
-    "Submitted: " + timestamp,
-    "CMS Link: " + (cmsUrl || "Pending generation"),
-    "Review Dashboard: " +
-      (dashboardUrl
-        ? dashboardUrl.replace(/\/$/, "") + "/admin/reviews/" + submissionId
-        : "Open Super Admin Portal"),
-  ].join("\n");
-  recipients.forEach(function (recipient) {
-    sendNotificationEmail(
-      recipient,
-      "new_submission",
-      "New video submission: " + submissionId,
-      message,
-      submissionId,
-      cmsUrl,
-    );
-  });
-}
-
-function notifyStudent(video) {
-  const status = String(video.review_status || "").toLowerCase();
-  const templates = {
-    approved: ["review_approved", "Video submission approved"],
-    rejected: ["review_rejected", "Video submission rejected"],
-    "reupload required": ["reupload_required", "Action required: Re-upload your video"],
-    "resubmission required": ["reupload_required", "Action required: Re-upload your video"],
-  };
-  const template = templates[status];
-  if (!template || !video.author_email) return;
-
-  const dashboardUrl =
-    PropertiesService.getScriptProperties().getProperty("APPLICATION_BASE_URL") || "";
-  const message = [
-    "Your video submission review status has been updated.",
-    "Submission ID: " + video.video_id,
-    "Status: " + video.review_status,
-    video.review_comments ? "Reviewer feedback: " + video.review_comments : "",
-    video.rejection_reason ? "Reason: " + video.rejection_reason : "",
-    "Student Portal: " +
-      (dashboardUrl
-        ? dashboardUrl.replace(/\/$/, "") + "/student/dashboard"
-        : "Sign in to your Student Portal."),
-  ]
-    .filter(Boolean)
-    .join("\n");
-  sendNotificationEmail(
-    video.author_email,
-    template[0],
-    template[1] + ": " + video.video_id,
-    message,
-    video.video_id,
-    video.cms_media_url || video.cms_url || "",
-  );
-}
-
-function formatDateInZone(isoString, tz) {
-  const raw = String(isoString || "").trim();
-  if (!raw) return "";
-  const parsed = new Date(raw);
-  if (isNaN(parsed.getTime())) return raw.slice(0, 10);
-  return Utilities.formatDate(parsed, tz, "yyyy-MM-dd");
-}
-
-function formatSecondsDuration(totalSec) {
-  const safe = Math.max(0, Math.round(Number(totalSec) || 0));
-  const mins = Math.floor(safe / 60);
-  const secs = safe % 60;
-  return mins + ":" + (secs < 10 ? "0" : "") + secs;
-}
-
-/**
- * Automated Daily Status Report generator & email dispatcher (callable manually or via time trigger).
- * Always delivers daily status reports to poojasri.trustgrid@gmail.com and bv@trustflow.in
- * (plus any additional REVIEWER_EMAILS configured in Script Properties).
- */
-function sendDailyStatusReport() {
-  const ss = getSpreadsheet();
-  const tz = ss.getSpreadsheetTimeZone() || Session.getScriptTimeZone() || "Asia/Kolkata";
-  const subSheet = getOrCreateSheet(ss, "Submissions");
-  const userSheet = getOrCreateSheet(ss, "Users");
-  const rows = readAllRecords(subSheet, "Submissions");
-  const users = readAllRecords(userSheet, "Users").filter(function (u) {
-    return String(u.role || "").toLowerCase() !== "super_admin";
-  });
-  const todayStr = Utilities.formatDate(new Date(), tz, "yyyy-MM-dd");
-
-  let todayCount = 0;
-  let approved = 0;
-  let rejected = 0;
-  let pending = 0;
-  let inProgress = 0;
-  let reupload = 0;
-  let cmsLinks = 0;
-  let reviewDurationSum = 0;
-  let reviewDurationCount = 0;
-  const todaysLinks = [];
-
-  rows.forEach(function (r) {
-    const subDay = formatDateInZone(r.upload_timestamp, tz);
-    if (subDay === todayStr) {
-      todayCount++;
-      const bestLink = r.video_link || r.cms_media_url || r.cms_url || r.portal_video_url || "";
-      if (bestLink) {
-        todaysLinks.push({
-          student: r.student_name || r.student_email || "Student",
-          title: r.title || r.topic_id || r.video_id,
-          link: bestLink,
-          status: r.review_status || "Pending Review",
-        });
-      }
-    }
-    const st = String(r.review_status || "").toLowerCase();
-    if (st === "approved") approved++;
-    else if (st === "rejected") rejected++;
-    else if (st === "in review") inProgress++;
-    else if (st === "reupload required" || st === "resubmission required") reupload++;
-    else pending++;
-    if (r.cms_media_url || r.cms_url) cmsLinks++;
-
-    if (r.review_date && r.upload_timestamp) {
-      const startMs = new Date(r.upload_timestamp).getTime();
-      const endMs = new Date(r.review_date).getTime();
-      if (!isNaN(startMs) && !isNaN(endMs) && endMs >= startMs) {
-        reviewDurationSum += Math.round((endMs - startMs) / 1000);
-        reviewDurationCount++;
-      }
-    }
-  });
-
-  const avgReviewTimeSec =
-    reviewDurationCount > 0 ? Math.round(reviewDurationSum / reviewDurationCount) : 0;
-
-  const report = {
-    report_id: "rpt-" + todayStr + "-" + Utilities.getUuid().slice(0, 6),
-    report_date: todayStr,
-    generated_at: new Date().toISOString(),
-    triggered_by: "apps_script_daily",
-    email_status: "pending",
-    total_submitted: rows.length,
-    today_submitted: todayCount,
-    approved: approved,
-    rejected: rejected,
-    pending: pending,
-    in_progress: inProgress,
-    resubmission_requests: reupload,
-    completed_reviews: approved + rejected + reupload,
-    avg_review_time_sec: avgReviewTimeSec,
-    cms_upload_success: cmsLinks,
-    cms_upload_failure: Math.max(0, rows.length - cmsLinks),
-    cms_links_generated: cmsLinks,
-  };
-
-  const recipients = getDailyReportRecipients();
-  const summaryLines = [
-    "TRUSTGRID Daily Status Report (" + todayStr + ")",
-    "Registered Students: " + users.length,
-    "Total Submitted Videos: " +
-      report.total_submitted +
-      " (Today: " +
-      report.today_submitted +
-      ")",
-    "Approved: " + report.approved,
-    "Rejected: " + report.rejected,
-    "Pending Review: " + report.pending,
-    "In Review: " + report.in_progress,
-    "Re-upload Requests: " + report.resubmission_requests,
-    "Completed Reviews: " + report.completed_reviews,
-    "Average Review Turnaround: " + formatSecondsDuration(avgReviewTimeSec),
-    "CMS Videos Synced: " + report.cms_upload_success + " / Failed: " + report.cms_upload_failure,
-  ];
-  if (users.length > 0) {
-    summaryLines.push("", "Student WordPress Pages & Video Progress:");
-    users.slice(0, 30).forEach(function (u) {
-      summaryLines.push(
-        "- " +
-          (u.full_name || u.email) +
-          " (" +
-          (u.completed_videos || "0") +
-          "/5)" +
-          (u.wordpress_page_url ? " | Page: " + u.wordpress_page_url : ""),
-      );
-    });
-  }
-  const summaryBody = summaryLines.join("\n");
-
-  const dashboardUrl =
-    PropertiesService.getScriptProperties().getProperty("APPLICATION_BASE_URL") || "";
-  const studentRowsHtml =
-    users.length > 0
-      ? "<h3 style='margin-top:20px;margin-bottom:8px;font-size:15px'>Student Progress &amp; WordPress Pages</h3>" +
-        "<table style='width:100%;border-collapse:collapse;font-size:13px'>" +
-        "<tr style='background:#f8fafc'><th style='text-align:left;padding:6px;border-bottom:1px solid #cbd5e1'>Student</th><th style='text-align:left;padding:6px;border-bottom:1px solid #cbd5e1'>Completed</th><th style='text-align:left;padding:6px;border-bottom:1px solid #cbd5e1'>CMS Page</th></tr>" +
-        users
-          .slice(0, 30)
-          .map(function (u) {
-            const pageLink = isAbsoluteHttpUrl(u.wordpress_page_url)
-              ? "<a href='" + escapeHtml(u.wordpress_page_url) + "'>Open Student Page</a>"
-              : "Pending";
-            return (
-              "<tr><td style='padding:6px;border-bottom:1px solid #e2e8f0'>" +
-              escapeHtml(u.full_name || u.email) +
-              "</td><td style='padding:6px;border-bottom:1px solid #e2e8f0'>" +
-              escapeHtml(u.completed_videos || "0") +
-              "/5</td><td style='padding:6px;border-bottom:1px solid #e2e8f0'>" +
-              pageLink +
-              "</td></tr>"
-            );
-          })
-          .join("") +
-        "</table>"
-      : "";
-  const todayLinksHtml =
-    todaysLinks.length > 0
-      ? "<h3 style='margin-top:20px;margin-bottom:8px;font-size:15px'>Today's Submitted Video Links (" +
-        todaysLinks.length +
-        ")</h3><ul style='font-size:13px;padding-left:18px'>" +
-        todaysLinks
-          .slice(0, 30)
-          .map(function (item) {
-            return (
-              "<li><strong>" +
-              escapeHtml(item.student) +
-              "</strong> — " +
-              escapeHtml(item.title) +
-              " (" +
-              escapeHtml(item.status) +
-              "): <a href='" +
-              escapeHtml(item.link) +
-              "'>Watch / Inspect Video</a></li>"
-            );
-          })
-          .join("") +
-        "</ul>"
-      : "";
-
-  const htmlBody = [
-    "<div style='font-family:Segoe UI,Arial,sans-serif;max-width:680px;color:#0f172a'>",
-    "<h2 style='margin-bottom:4px'>TRUSTGRID Daily Status Report (" +
-      escapeHtml(todayStr) +
-      ")</h2>",
-    "<p style='color:#475569;margin-top:0'>Automated video assessment and CMS sync summary</p>",
-    "<table style='width:100%;border-collapse:collapse;font-size:14px'>",
-    "<tr><td style='padding:8px;border-bottom:1px solid #e2e8f0'><strong>Registered Students</strong></td><td style='padding:8px;border-bottom:1px solid #e2e8f0'>" +
-      users.length +
-      "</td></tr>",
-    "<tr><td style='padding:8px;border-bottom:1px solid #e2e8f0'><strong>Total Submitted Videos</strong></td><td style='padding:8px;border-bottom:1px solid #e2e8f0'>" +
-      report.total_submitted +
-      " (Today: " +
-      report.today_submitted +
-      ")</td></tr>",
-    "<tr><td style='padding:8px;border-bottom:1px solid #e2e8f0'><strong>Pending Review</strong></td><td style='padding:8px;border-bottom:1px solid #e2e8f0'>" +
-      report.pending +
-      "</td></tr>",
-    "<tr><td style='padding:8px;border-bottom:1px solid #e2e8f0'><strong>In Review</strong></td><td style='padding:8px;border-bottom:1px solid #e2e8f0'>" +
-      report.in_progress +
-      "</td></tr>",
-    "<tr><td style='padding:8px;border-bottom:1px solid #e2e8f0'><strong>Approved</strong></td><td style='padding:8px;border-bottom:1px solid #e2e8f0'>" +
-      report.approved +
-      "</td></tr>",
-    "<tr><td style='padding:8px;border-bottom:1px solid #e2e8f0'><strong>Rejected</strong></td><td style='padding:8px;border-bottom:1px solid #e2e8f0'>" +
-      report.rejected +
-      "</td></tr>",
-    "<tr><td style='padding:8px;border-bottom:1px solid #e2e8f0'><strong>Re-upload Requests</strong></td><td style='padding:8px;border-bottom:1px solid #e2e8f0'>" +
-      report.resubmission_requests +
-      "</td></tr>",
-    "<tr><td style='padding:8px;border-bottom:1px solid #e2e8f0'><strong>Average Review Turnaround</strong></td><td style='padding:8px;border-bottom:1px solid #e2e8f0'>" +
-      formatSecondsDuration(avgReviewTimeSec) +
-      "</td></tr>",
-    "<tr><td style='padding:8px;border-bottom:1px solid #e2e8f0'><strong>CMS Videos Synced</strong></td><td style='padding:8px;border-bottom:1px solid #e2e8f0'>" +
-      report.cms_upload_success +
-      "</td></tr>",
-    "</table>",
-    todayLinksHtml,
-    studentRowsHtml,
-    dashboardUrl
-      ? "<p style='margin-top:16px'><a href='" +
-        escapeHtml(dashboardUrl.replace(/\/$/, "") + "/admin/reports") +
-        "'>Open Super Admin Daily Reports</a></p>"
-      : "",
-    "</div>",
-  ].join("");
-
-  let sentAny = false;
-  recipients.forEach(function (email) {
-    const res = sendNotificationEmail(
-      email,
-      "daily_report",
-      "TRUSTGRID Daily Status Report - " + todayStr,
-      summaryBody,
-      "",
-      "",
-      htmlBody,
-    );
-    if (res.sent) sentAny = true;
-  });
-
-  report.email_status = recipients.length === 0 ? "not_configured" : sentAny ? "sent" : "failed";
-  const reportSheet = getOrCreateSheet(ss, "DailyReports");
-  upsertRow(reportSheet, "DailyReports", "report_id", report);
-  Logger.log(
-    "Daily report dispatched to " + recipients.join(", ") + " | status=" + report.email_status,
-  );
-  return report;
-}
-
-function constantTimeEquals(a, b) {
-  if (typeof a !== "string" || typeof b !== "string") return false;
-  let difference = a.length ^ b.length;
-  const length = Math.max(a.length, b.length);
-  for (let i = 0; i < length; i++) {
-    difference |=
-      (a.charCodeAt(i % (a.length || 1)) || 0) ^ (b.charCodeAt(i % (b.length || 1)) || 0);
-  }
-  return difference === 0;
-}
-
-function jsonResponse(data) {
-  return ContentService.createTextOutput(JSON.stringify(data)).setMimeType(
-    ContentService.MimeType.JSON,
-  );
-}
+/* --------------------------------------------------------------- HTTP webhook handlers */
 
 function doGet() {
-  return jsonResponse({
-    ok: true,
-    service: "trustgrid-sheets-db",
-    version: 6,
-    dailyReportRecipients: getDailyReportRecipients(),
-    tabs: Object.keys(SCHEMA),
+  return reply_({
+    synced: true,
+    service: "trustgrid-deepmind",
+    version: 13,
+    tabs: Object.keys(TABS),
   });
+}
+
+function getConfiguredSecrets_() {
+  const props = PropertiesService.getScriptProperties();
+  return [
+    props.getProperty("API_SHARED_SECRET"),
+    props.getProperty("GOOGLE_SHEETS_WEBHOOK_SECRET"),
+    props.getProperty("CENTRAL_SYNC_SECRET"),
+  ]
+    .map((s) => String(s || "").trim())
+    .filter(Boolean);
+}
+
+function requirePrimarySecret_() {
+  const secrets = getConfiguredSecrets_();
+  if (secrets.length === 0) {
+    throw new Error(
+      "Missing API_SHARED_SECRET in Project Settings -> Script Properties (must match GOOGLE_SHEETS_WEBHOOK_SECRET in DeepMind). Open Project Settings (gear icon) -> Script Properties -> Add script property 'API_SHARED_SECRET', or use Sheet menu 'TRUSTGRID DeepMind -> 1. Set API Shared Secret'.",
+    );
+  }
+  return secrets[0];
+}
+
+function isAuthorizedBody_(body) {
+  const provided = String(body.apiSecret || body.secret || body.apiKey || "").trim();
+  if (!provided) return false;
+  return getConfiguredSecrets_().some((secret) => sameText_(provided, secret));
 }
 
 function doPost(e) {
   const lock = LockService.getScriptLock();
   try {
-    const raw = e && e.postData && e.postData.contents;
-    if (!raw || raw.length > 2000000)
-      return jsonResponse({ synced: false, error: "Invalid request." });
-    const body = JSON.parse(raw);
-    const expectedSecret = PropertiesService.getScriptProperties().getProperty("API_SHARED_SECRET");
-    if (!expectedSecret || !constantTimeEquals(body.apiSecret, expectedSecret)) {
-      return jsonResponse({ synced: false, error: "Unauthorized." });
+    const body = JSON.parse(e.postData.contents);
+    if (!isAuthorizedBody_(body)) {
+      return reply_({ synced: false, error: "UNAUTHORIZED" });
     }
 
-    const action = body.action;
+    const entity = String(body.entity || "");
+    const action = String(body.action || "");
+    if (entity === "EmailDispatch") return reply_(sendEmails_(body.email || {}));
+
+    lock.waitLock(25000);
+    const ss = openSheet_();
 
     if (action === "bootstrap") {
-      lock.waitLock(10000);
-      const tabs = initializeSheets();
-      return jsonResponse({ synced: true, tabs: tabs });
+      Object.keys(TABS).forEach((name) => getTab_(ss, name));
+      refreshAnalytics_(ss);
+      return reply_({ synced: true, version: 13, tabs: Object.keys(TABS) });
+    }
+    if (action === "clear_all_tabs") {
+      clearAllTabsAndReset_(ss);
+      refreshAnalytics_(ss);
+      return reply_({ synced: true, version: 13, cleared: true, tabs: Object.keys(TABS) });
+    }
+    if (action === "list") {
+      const tab = ss.getSheetByName(entity);
+      const records = tab ? readRows_(tab) : [];
+      return reply_({ synced: true, tab: entity, records: records });
     }
 
-    if (action === "sync_video_links") {
-      lock.waitLock(10000);
-      const res = syncExistingVideoLinks();
-      return jsonResponse({ synced: true, syncedCount: res.syncedCount });
-    }
-
-    if (action === "daily_report") {
-      lock.waitLock(10000);
-      const report = sendDailyStatusReport();
-      return jsonResponse({ synced: true, report: report });
-    }
-
+    let answer = { synced: true, version: 13 };
     if (action === "clear_non_admin_users") {
-      lock.waitLock(10000);
-      const res = removeRegisteredAndExistingUsers();
-      return jsonResponse({
-        synced: true,
-        tab: "Users",
-        removedCount: res.removedCount,
-        remainingCount: res.remainingCount,
-      });
-    }
-
-    if (action === "clear_all_users") {
-      lock.waitLock(10000);
-      const res = removeAllUsersCompletely();
-      return jsonResponse({
-        synced: true,
-        tab: "Users",
-        removedCount: res.removedCount,
-        remainingCount: 0,
-      });
-    }
-
-    if (body.entity === "EmailDispatch" && action === "send_email" && body.email) {
-      const toList = Array.isArray(body.email.to) ? body.email.to : [body.email.to];
-      let sentCount = 0;
-      toList.forEach(function (recipient) {
-        if (recipient) {
-          const res = sendNotificationEmail(
-            String(recipient),
-            "relay_email",
-            String(body.email.subject || "TRUSTGRID Notification"),
-            String(body.email.textBody || ""),
-            "",
-            "",
-            body.email.htmlBody ? String(body.email.htmlBody) : undefined,
-          );
-          if (res.sent) sentCount++;
-        }
-      });
-      return jsonResponse({ synced: sentCount > 0, sent: sentCount > 0, sentCount: sentCount });
-    }
-
-    let tab;
-    let record;
-    let idColumn;
-    let resolvedVideoLinks = null;
-
-    if (body.entity === "user" && body.user) {
-      const user = body.user;
-      tab = "Users";
-      idColumn = "user_id";
-      record = {
-        user_id: user.id,
-        full_name: user.name,
-        email: user.email,
-        phone: user.phone || "",
-        year: user.year || "",
-        semester: user.semester || "",
-        application_number: user.applicationNumber || "",
-        organization: user.organization || "",
-        designation: user.designation || "",
-        role: user.role,
-        account_status: user.accountStatus || "active",
-        completed_videos: user.completedVideos !== undefined ? user.completedVideos : "",
-        video_1_link: user.video1Link || "",
-        video_2_link: user.video2Link || "",
-        video_3_link: user.video3Link || "",
-        video_4_link: user.video4Link || "",
-        video_5_link: user.video5Link || "",
-        all_video_links: user.allVideoLinks || "",
-        wordpress_page_id: user.wordpressPageId || "",
-        wordpress_page_url: user.wordpressPageUrl || "",
-        created_at: user.createdAt || new Date().toISOString(),
-        updated_at: new Date().toISOString(),
-      };
-    } else if (body.entity === "video" && body.video) {
-      const video = body.video;
-      tab = "Videos";
-      idColumn = "video_id";
-      record = {
-        video_id: video.id,
-        title: video.title,
-        description: video.description || "",
-        owner_id: video.ownerId,
-        author_name: video.authorName || "",
-        author_email: video.authorEmail || "",
-        author_phone: video.authorPhone || "",
-        application_number: video.applicationNumber || "",
-        original_filename: video.originalFilename || "",
-        storage_key: video.storageKey || "",
-        file_size: video.fileSize || 0,
-        mime_type: video.mimeType || "",
-        duration: video.durationSec || 0,
-        category_id: video.category || "",
-        visibility: video.visibility || "private",
-        status: video.status || "Published",
-        assignment_id: video.assignmentId || "",
-        assignment_title: video.assignmentTitle || "",
-        submission_method: video.submissionMethod || "recorded",
-        video_link: video.videoLink || "",
-        portal_video_url: video.portalVideoUrl || "",
-        cms_url: video.cmsUrl || "",
-        cms_entry_id: video.cmsEntryId || "",
-        cms_media_id: video.cmsMediaId || "",
-        cms_media_url: video.cmsMediaUrl || "",
-        cms_sync_status: video.cmsSyncStatus || "pending",
-        review_status: video.reviewStatus || "Pending Review",
-        reviewer_id: video.reviewerId || "",
-        review_date: video.reviewDate || "",
-        review_comments: video.reviewComments || "",
-        rejection_reason: video.rejectionReason || "",
-        resubmission_count: video.resubmissionCount || 0,
-        created_at: video.createdAt || new Date().toISOString(),
-        updated_at: video.updatedAt || new Date().toISOString(),
-      };
-    } else if (body.entity && SCHEMA[body.entity]) {
-      tab = body.entity;
-      record = body.record || {};
-      idColumn = SCHEMA[tab][0];
+      answer = Object.assign(answer, clearNonAdminUsers_(ss));
+    } else if (
+      entity === "bulk" &&
+      (action === "bulk_sync" || action === "reset_and_sync")
+    ) {
+      if (body.clearFirst === true || action === "reset_and_sync") {
+        clearAllTabsAndReset_(ss);
+      } else {
+        Object.keys(TABS).forEach((name) => getTab_(ss, name));
+      }
+      answer = Object.assign(answer, handleBulkSync_(ss, body));
+    } else if (entity === "user" && body.user) {
+      if (action === "delete") deleteUser_(ss, body.user);
+      else saveUser_(ss, body.user);
+    } else if (entity === "video" && body.video) {
+      if (action === "delete") deleteVideo_(ss, body.video);
+      else {
+        saveVideoRecord_(ss, body.video);
+        saveVideo_(ss, videoFromApp_(body.video));
+      }
+    } else if (entity === "Videos" && body.record && action !== "delete") {
+      saveVideoRecord_(ss, body.record);
+      saveVideo_(ss, videoFromSubmission_(body.record));
+    } else if (entity === "Submissions" && body.record && action !== "delete") {
+      saveSubmissionRow_(ss, body.record);
+      saveVideo_(ss, videoFromSubmission_(body.record));
+    } else if (entity === "Reviews" && body.record && action !== "delete") {
+      saveReviewRow_(ss, body.record);
+    } else if (entity === "ActivityLogs" && body.record && action !== "delete") {
+      saveActivity_(ss, body.record);
     } else {
-      return jsonResponse({ synced: false, error: "Unsupported entity." });
+      return reply_({ synced: true, skipped: true });
     }
 
-    lock.waitLock(10000);
-    const ss = getSpreadsheet();
-    const sheet = getOrCreateSheet(ss, tab);
-
-    // Read / Query support so Google Sheets functions as a true bidirectional DB
-    if (action === "list" || action === "query") {
-      let rows = readAllRecords(sheet, tab);
-      if (body.filters && typeof body.filters === "object") {
-        Object.keys(body.filters).forEach(function (k) {
-          const expected = String(body.filters[k] || "").toLowerCase();
-          if (expected) {
-            rows = rows.filter(function (r) {
-              return (
-                String(r[k] || "")
-                  .toLowerCase()
-                  .indexOf(expected) !== -1
-              );
-            });
-          }
-        });
-      }
-      return jsonResponse({ synced: true, tab: tab, records: rows });
-    }
-
-    if (action === "get") {
-      const idVal = body.id || (record && record[idColumn]);
-      const found = findRowById(sheet, tab, idColumn, idVal);
-      return jsonResponse({ synced: true, tab: tab, record: found });
-    }
-
-    if (
-      action !== "delete" &&
-      action !== "insert" &&
-      action !== "update" &&
-      action !== "register" &&
-      action !== "update_profile" &&
-      action !== "create" &&
-      action !== "upload"
-    ) {
-      return jsonResponse({ synced: false, error: "Unsupported action." });
-    }
-
-    const previousVideo =
-      body.entity === "video" && tab === "Videos"
-        ? findRowById(sheet, "Videos", "video_id", record.video_id)
-        : null;
-    const previousSubmission =
-      tab === "Submissions"
-        ? findRowById(
-            sheet,
-            "Submissions",
-            "submission_id",
-            record.submission_id || record.video_id,
-          )
-        : null;
-
-    if (body.entity === "video" && action !== "delete") {
-      resolvedVideoLinks = resolveVideoLinks(Object.assign({}, body.video, record), previousVideo);
-      record.video_link = resolvedVideoLinks.video_link;
-      record.portal_video_url = resolvedVideoLinks.portal_video_url;
-      record.cms_url = resolvedVideoLinks.cms_url;
-      record.cms_entry_id = resolvedVideoLinks.cms_entry_id;
-      record.cms_media_id = resolvedVideoLinks.cms_media_id;
-      record.cms_media_url = resolvedVideoLinks.cms_media_url;
-      record.cms_sync_status = resolvedVideoLinks.cms_sync_status;
-    } else if (tab === "Submissions" && action !== "delete") {
-      resolvedVideoLinks = resolveVideoLinks(record, previousSubmission);
-      record.video_link = resolvedVideoLinks.video_link;
-      record.portal_video_url = resolvedVideoLinks.portal_video_url;
-      record.cms_url = resolvedVideoLinks.cms_url;
-      record.cms_entry_id = resolvedVideoLinks.cms_entry_id;
-      record.cms_media_id = resolvedVideoLinks.cms_media_id;
-      record.cms_media_url = resolvedVideoLinks.cms_media_url;
-      record.cms_sync_status = resolvedVideoLinks.cms_sync_status;
-    }
-
-    if (action === "delete") {
-      if (record[idColumn]) {
-        deleteRowById(sheet, tab, idColumn, record[idColumn]);
-      }
-      if (body.entity === "user" && record.email) {
-        deleteRowById(sheet, "Users", "email", record.email);
-      }
-    } else {
-      if (body.entity === "user") {
-        const existingUser = findRowById(sheet, "Users", "user_id", record.user_id);
-        if (existingUser) {
-          record.completed_videos =
-            record.completed_videos !== ""
-              ? record.completed_videos
-              : existingUser.completed_videos || "";
-          record.video_1_link = record.video_1_link || existingUser.video_1_link || "";
-          record.video_2_link = record.video_2_link || existingUser.video_2_link || "";
-          record.video_3_link = record.video_3_link || existingUser.video_3_link || "";
-          record.video_4_link = record.video_4_link || existingUser.video_4_link || "";
-          record.video_5_link = record.video_5_link || existingUser.video_5_link || "";
-          record.all_video_links = record.all_video_links || existingUser.all_video_links || "";
-          record.wordpress_page_id =
-            record.wordpress_page_id || existingUser.wordpress_page_id || "";
-          record.wordpress_page_url =
-            record.wordpress_page_url || existingUser.wordpress_page_url || "";
-        }
-      }
-      upsertRow(sheet, tab, idColumn, record);
-    }
-
-    if ((body.entity === "video" || tab === "Submissions") && action === "delete") {
-      const targetId = record.video_id || record.submission_id;
-      if (targetId) {
-        deleteRowById(
-          getOrCreateSheet(ss, "Submissions"),
-          "Submissions",
-          "submission_id",
-          targetId,
-        );
-        deleteRowById(getOrCreateSheet(ss, "VideoLinks"), "VideoLinks", "video_id", targetId);
-      }
-      syncUserVideoLinks(
-        ss,
-        record.owner_id || record.student_id,
-        record.author_email || record.student_email,
-      );
-    }
-
-    if (
-      body.entity === "video" &&
-      (action === "upload" || action === "create" || action === "update")
-    ) {
-      const video = body.video;
-      const subSheet = getOrCreateSheet(ss, "Submissions");
-      const existingSub = findRowById(subSheet, "Submissions", "submission_id", record.video_id);
-      const submission = {
-        submission_id: record.video_id,
-        student_id: record.owner_id,
-        student_name: record.author_name,
-        student_email: record.author_email,
-        student_phone: video.authorPhone || (existingSub && existingSub.student_phone) || "",
-        year: video.year || (existingSub && existingSub.year) || "",
-        semester: video.semester || (existingSub && existingSub.semester) || "",
-        application_number:
-          video.applicationNumber || (existingSub && existingSub.application_number) || "",
-        video_id: record.video_id,
-        topic_id: video.assignmentId || "",
-        title: record.title,
-        submission_method: video.submissionMethod || "recorded",
-        file_name: record.original_filename,
-        upload_timestamp: record.created_at,
-        duration_seconds: record.duration,
-        file_size_bytes: record.file_size,
-        storage_path: record.storage_key,
-        video_link: record.video_link,
-        portal_video_url: record.portal_video_url,
-        cms_url: record.cms_url,
-        cms_entry_id: record.cms_entry_id,
-        cms_media_id: record.cms_media_id,
-        cms_media_url: record.cms_media_url,
-        cms_sync_status: record.cms_sync_status,
-        review_status: record.review_status,
-        reviewer_id: video.reviewerId || "",
-        review_date: video.reviewDate || "",
-        comments: video.reviewComments || "",
-        rejection_reason: video.rejectionReason || "",
-        resubmission_count: video.resubmissionCount || 0,
-      };
-      upsertRow(subSheet, "Submissions", "submission_id", submission);
-
-      syncVideoLinksRow(ss, {
-        video_id: record.video_id,
-        submission_id: record.video_id,
-        student_id: record.owner_id,
-        student_name: record.author_name,
-        student_email: record.author_email,
-        student_phone: record.author_phone,
-        topic_id: video.assignmentId || "",
-        topic_title: video.assignmentTitle || record.title,
-        video_link: record.video_link,
-        portal_video_url: resolvedVideoLinks
-          ? resolvedVideoLinks.portal_video_url
-          : record.portal_video_url,
-        admin_review_url: resolvedVideoLinks ? resolvedVideoLinks.admin_review_url : "",
-        cms_url: record.cms_url,
-        cms_media_url: record.cms_media_url,
-        cms_entry_id: record.cms_entry_id,
-        cms_media_id: record.cms_media_id,
-        cms_sync_status: record.cms_sync_status,
-        submission_method: record.submission_method,
-        duration_seconds: record.duration,
-        review_status: record.review_status,
-        submitted_at: record.created_at,
-      });
-      syncUserVideoLinks(ss, record.owner_id, record.author_email);
-    } else if (tab === "Submissions" && action !== "delete") {
-      syncVideoLinksRow(ss, record);
-      const vidSheet = getOrCreateSheet(ss, "Videos");
-      const existingVid = findRowById(
-        vidSheet,
-        "Videos",
-        "video_id",
-        record.video_id || record.submission_id,
-      );
-      if (existingVid) {
-        upsertRow(
-          vidSheet,
-          "Videos",
-          "video_id",
-          Object.assign({}, existingVid, {
-            video_link: record.video_link,
-            portal_video_url: record.portal_video_url,
-            cms_url: record.cms_url,
-            cms_entry_id: record.cms_entry_id,
-            cms_media_id: record.cms_media_id,
-            cms_media_url: record.cms_media_url,
-            cms_sync_status: record.cms_sync_status,
-            review_status: pickNonEmpty(record.review_status, existingVid.review_status),
-            updated_at: new Date().toISOString(),
-          }),
-        );
-      }
-      syncUserVideoLinks(ss, record.student_id, record.student_email);
-    } else if (tab === "VideoLinks" && action !== "delete") {
-      syncUserVideoLinks(ss, record.student_id, record.student_email);
-    }
-
-    if (body.entity === "video" && action === "upload") notifyReviewers(record);
-    if (
-      body.entity === "video" &&
-      action === "update" &&
-      previousVideo &&
-      previousVideo.review_status !== record.review_status
-    ) {
-      notifyStudent(record);
-    }
-
-    return jsonResponse({
-      synced: true,
-      tab: tab,
-      ...(resolvedVideoLinks ? { videoLinks: resolvedVideoLinks } : {}),
-    });
+    refreshAnalytics_(ss);
+    return reply_(answer);
   } catch (err) {
-    return jsonResponse({ synced: false, error: "Request could not be processed: " + String(err) });
+    return reply_({ synced: false, error: "Request could not be processed: " + err });
   } finally {
     if (lock.hasLock()) lock.releaseLock();
   }
+}
+
+function handleBulkSync_(ss, body) {
+  const users = Array.isArray(body.users) ? body.users : [];
+  const videos = Array.isArray(body.videos) ? body.videos : [];
+  const submissions = Array.isArray(body.submissions) ? body.submissions : [];
+  const reviews = Array.isArray(body.reviews) ? body.reviews : [];
+  const activityLogs = Array.isArray(body.activityLogs) ? body.activityLogs : [];
+
+  const userRecords = users.map(mapAppUserToRow_);
+  upsertBatch_(getTab_(ss, "Users"), ["user_id", "candidate_id", "email"], userRecords);
+  userRecords.forEach((u) => {
+    if (isStudent_(u) && !u.wordpress_page_id) markPage_(u.user_id);
+  });
+
+  const rawVideoRecords = videos.map(mapAppVideoToRecord_);
+  upsertBatch_(getTab_(ss, "Videos"), ["video_id"], rawVideoRecords);
+
+  const linkRecords = videos.map((v) => enrichVideoLink_(videoFromApp_(v)));
+  const subLinkRecords = submissions.map((s) => enrichVideoLink_(videoFromSubmission_(s)));
+  upsertBatch_(getTab_(ss, "VideoLinks"), ["video_id"], linkRecords.concat(subLinkRecords));
+
+  const subRecords = submissions.map((s) =>
+    Object.assign({}, s, { submission_id: String(s.submission_id || s.submissionId || s.video_id || "") }),
+  );
+  upsertBatch_(getTab_(ss, "Submissions"), ["submission_id"], subRecords);
+
+  const revRecords = reviews.map((r) =>
+    Object.assign({}, r, { review_id: String(r.review_id || r.id || "") }),
+  );
+  upsertBatch_(getTab_(ss, "Reviews"), ["review_id"], revRecords);
+
+  const actRecords = activityLogs.map((l) =>
+    Object.assign({}, l, { log_id: String(l.log_id || l.id || "") }),
+  );
+  upsertBatch_(getTab_(ss, "ActivityLogs"), ["log_id"], actRecords);
+
+  return {
+    usersSynced: users.length,
+    videosSynced: videos.length,
+    submissionsSynced: submissions.length,
+    reviewsSynced: reviews.length,
+    activitySynced: activityLogs.length,
+  };
+}
+
+function reply_(data) {
+  return ContentService.createTextOutput(
+    JSON.stringify(Object.assign({ success: data.synced }, data)),
+  ).setMimeType(ContentService.MimeType.JSON);
+}
+
+function sameText_(given, expected) {
+  let difference = given.length ^ expected.length;
+  for (let i = 0; i < expected.length; i++) {
+    difference |= (given.charCodeAt(i) || 0) ^ expected.charCodeAt(i);
+  }
+  return difference === 0;
+}
+
+function sendEmails_(email) {
+  const recipients = []
+    .concat(email.to || [])
+    .map((address) => String(address).trim())
+    .filter(
+      (address, i, all) =>
+        /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(address) && all.indexOf(address) === i,
+    );
+  const text = String(email.textBody || "");
+  let sentCount = 0;
+  let error = recipients.length > 0 ? "" : "No valid email address.";
+  recipients.forEach((address) => {
+    try {
+      MailApp.sendEmail({
+        to: address,
+        subject: String(email.subject || "TRUSTGRID DeepMind Notification").replace(/[\r\n]+/g, " "),
+        body: text,
+        htmlBody: email.htmlBody || "<p>" + escapeHtml_(text).replace(/\n/g, "<br>") + "</p>",
+      });
+      sentCount++;
+    } catch (err) {
+      error = String(err);
+    }
+  });
+  const result = { synced: sentCount > 0, sent: sentCount > 0, sentCount: sentCount };
+  return error ? Object.assign(result, { error: error }) : result;
+}
+
+/* ------------------------------------------------------------------------- row mapping */
+
+function mapAppUserToRow_(user) {
+  const id = String(user.user_id || user.id || "");
+  return {
+    user_id: id,
+    candidate_id: user.candidate_id || user.candidateId || "",
+    full_name: user.full_name || user.name || "",
+    email: cleanEmail_(user.email),
+    phone: user.phone || "",
+    date_of_birth: user.date_of_birth || user.dateOfBirth || "",
+    year: user.year || "",
+    semester: user.semester || "",
+    application_number: user.application_number || user.applicationNumber || "",
+    role: user.role || "student",
+    account_status: user.account_status || user.accountStatus || "active",
+    application_status: user.application_status || user.applicationStatus || "Registered",
+    registration_date: user.registration_date || user.registrationDate || user.created_at || user.createdAt || "",
+    assessment_taken: user.assessment_taken || user.assessmentTaken || "",
+    completion_status: user.completion_status || user.completionStatus || "",
+    completed_videos: user.completed_videos !== undefined ? user.completed_videos : user.completedVideos,
+    completed_topics: user.completed_topics || user.completedTopics || "",
+    approved_videos: user.approved_videos !== undefined ? user.approved_videos : user.approvedVideos,
+    pending_videos: user.pending_videos !== undefined ? user.pending_videos : user.pendingVideos,
+    rejected_videos: user.rejected_videos !== undefined ? user.rejected_videos : user.rejectedVideos,
+    resubmission_videos:
+      user.resubmission_videos !== undefined ? user.resubmission_videos : user.resubmissionVideos,
+    video_1_link: user.video_1_link || user.video1Link || "",
+    video_1_status: user.video_1_status || user.video1Status || "",
+    video_2_link: user.video_2_link || user.video2Link || "",
+    video_2_status: user.video_2_status || user.video2Status || "",
+    video_3_link: user.video_3_link || user.video3Link || "",
+    video_3_status: user.video_3_status || user.video3Status || "",
+    video_4_link: user.video_4_link || user.video4Link || "",
+    video_4_status: user.video_4_status || user.video4Status || "",
+    video_5_link: user.video_5_link || user.video5Link || "",
+    video_5_status: user.video_5_status || user.video5Status || "",
+    all_video_links: user.all_video_links || user.allVideoLinks || "",
+    wordpress_page_id: user.wordpress_page_id || user.wordpressPageId || "",
+    wordpress_page_url: user.wordpress_page_url || user.wordpressPageUrl || "",
+    portal_student_page_url:
+      user.portal_student_page_url ||
+      user.portalStudentPageUrl ||
+      (id ? appBaseUrl_() + "/students/" + encodeURIComponent(id) : ""),
+    updated_at: new Date().toISOString(),
+  };
+}
+
+function saveUser_(ss, user) {
+  const sheet = getTab_(ss, "Users");
+  const rows = readRows_(sheet);
+  const index = findUser_(rows, [user.user_id || user.id, user.candidate_id || user.candidateId], user.email);
+  const mapped = mapAppUserToRow_(user);
+  saveRow_(sheet, index, mapped);
+  if (isStudent_(mapped) && !mapped.wordpress_page_id && !(rows[index] || {}).wordpress_page_id) {
+    markPage_(mapped.user_id);
+  }
+}
+
+function deleteUser_(ss, user) {
+  deleteRows_(
+    getTab_(ss, "Users"),
+    (row) => findUser_([row], [user.user_id || user.id, user.candidate_id || user.candidateId], user.email) === 0,
+  );
+}
+
+function clearNonAdminUsers_(ss) {
+  const sheet = getTab_(ss, "Users");
+  const removed = deleteRows_(sheet, (row) => String(row.role || "").toLowerCase() !== "super_admin");
+  return { removedCount: removed, remainingCount: readRows_(sheet).length };
+}
+
+function findUser_(rows, ids, email) {
+  const wanted = ids.filter(Boolean).map(String);
+  const address = cleanEmail_(email);
+  return rows.findIndex(
+    (row) =>
+      (row.user_id && wanted.indexOf(row.user_id) !== -1) ||
+      (row.candidate_id && wanted.indexOf(row.candidate_id) !== -1) ||
+      (address && cleanEmail_(row.email) === address),
+  );
+}
+
+function isStudent_(user) {
+  return Boolean(user.user_id) && !/admin|reviewer|moderator/i.test(String(user.role || ""));
+}
+
+/* ----------------------------------------------------------------------------- video & submission helpers */
+
+function mapAppVideoToRecord_(video) {
+  return {
+    video_id: String(video.id || video.video_id || ""),
+    owner_id: video.ownerId || video.owner_id || "",
+    candidate_id: video.candidateId || video.candidate_id || "",
+    author_name: video.authorName || video.author_name || "",
+    author_email: cleanEmail_(video.authorEmail || video.author_email),
+    author_phone: video.authorPhone || video.author_phone || "",
+    application_number: video.applicationNumber || video.application_number || "",
+    assignment_id: video.assignmentId || video.assignment_id || "",
+    assignment_title: video.assignmentTitle || video.assignment_title || "",
+    title: video.title || "",
+    submission_method: video.submissionMethod || video.submission_method || "",
+    duration: video.durationSec !== undefined ? video.durationSec : video.duration,
+    video_link: video.videoLink || video.video_link || "",
+    portal_video_url:
+      video.portalVideoUrl || video.portal_video_url || video.videoUrl || video.playbackUrl || "",
+    cms_url: video.cmsUrl || video.cms_url || "",
+    cms_media_url: video.cmsMediaUrl || video.cms_media_url || "",
+    cms_sync_status: video.cmsSyncStatus || video.cms_sync_status || "",
+    review_status: video.reviewStatus || video.review_status || "",
+    reviewer_id: video.reviewerId || video.reviewer_id || "",
+    review_date: video.reviewDate || video.review_date || "",
+    review_comments: video.reviewComments || video.review_comments || "",
+    rejection_reason: video.rejectionReason || video.rejection_reason || "",
+    resubmission_count:
+      video.resubmissionCount !== undefined ? video.resubmissionCount : video.resubmission_count,
+    created_at: video.createdAt || video.created_at || "",
+    updated_at: video.updatedAt || new Date().toISOString(),
+  };
+}
+
+function videoFromApp_(video) {
+  return {
+    video_id: video.id || video.video_id,
+    submission_id: video.submissionId || video.submission_id || video.id || video.video_id,
+    student_id: video.ownerId || video.owner_id,
+    candidate_id: video.candidateId || video.candidate_id,
+    student_name: video.authorName || video.author_name,
+    student_email: video.authorEmail || video.author_email,
+    student_phone: video.authorPhone || video.author_phone,
+    topic_id: video.assignmentId || video.assignment_id,
+    topic_title: video.assignmentTitle || video.assignment_title || video.title,
+    video_link: video.videoLink || video.video_link,
+    cms_media_url: video.cmsMediaUrl || video.cms_media_url,
+    cms_post_url: video.cmsUrl || video.cms_url,
+    portal_video_url:
+      video.portalVideoUrl || video.portal_video_url || video.videoUrl || video.playbackUrl,
+    admin_review_url: video.adminReviewUrl || video.admin_review_url,
+    submission_method: video.submissionMethod || video.submission_method,
+    duration_seconds: video.durationSec !== undefined ? video.durationSec : video.duration_seconds,
+    review_status: video.reviewStatus || video.review_status,
+    reviewer_id: video.reviewerId || video.reviewer_id,
+    review_date: video.reviewDate || video.review_date,
+    review_comments: video.reviewComments || video.review_comments,
+    rejection_reason: video.rejectionReason || video.rejection_reason,
+    resubmission_count: video.resubmissionCount,
+    submitted_at: video.createdAt || video.submitted_at,
+  };
+}
+
+function videoFromSubmission_(record) {
+  return Object.assign({}, record, {
+    video_id: record.video_id || record.videoId,
+    submission_id: record.submission_id || record.submissionId || record.video_id || record.videoId,
+    topic_id: record.topic_id || record.assignmentId,
+    topic_title: record.topic_title || record.title || record.assignmentTitle,
+    cms_post_url: record.cms_url || record.cms_post_url,
+    submitted_at: record.upload_timestamp || record.created_at || record.submitted_at,
+  });
+}
+
+function enrichVideoLink_(video) {
+  const saved = Object.assign({}, video, {
+    video_id: String(video.video_id || ""),
+    submission_id: String(video.submission_id || video.video_id || ""),
+    video_number: videoNumber_(video.topic_id, video.topic_title),
+    updated_at: new Date().toISOString(),
+  });
+  saved.video_link = bestVideoLink_(saved);
+  return saved;
+}
+
+function saveVideoRecord_(ss, video) {
+  const mapped = mapAppVideoToRecord_(video);
+  if (!mapped.video_id) return;
+  const sheet = getTab_(ss, "Videos");
+  const rows = readRows_(sheet);
+  const index = rows.findIndex((row) => row.video_id === mapped.video_id);
+  saveRow_(sheet, index, mapped);
+}
+
+function saveSubmissionRow_(ss, sub) {
+  const id = String(sub.submission_id || sub.submissionId || sub.video_id || "");
+  if (!id) return;
+  const sheet = getTab_(ss, "Submissions");
+  const rows = readRows_(sheet);
+  const index = rows.findIndex((row) => row.submission_id === id);
+  saveRow_(sheet, index, Object.assign({}, sub, { submission_id: id }));
+}
+
+function saveReviewRow_(ss, rev) {
+  const id = String(rev.review_id || rev.id || "");
+  if (!id) return;
+  const sheet = getTab_(ss, "Reviews");
+  const rows = readRows_(sheet);
+  const index = rows.findIndex((row) => row.review_id === id);
+  saveRow_(sheet, index, Object.assign({}, rev, { review_id: id }));
+}
+
+function saveVideo_(ss, video) {
+  if (!video.video_id) return;
+  const sheet = getTab_(ss, "VideoLinks");
+  const rows = readRows_(sheet);
+  const index = rows.findIndex((row) => row.video_id === String(video.video_id));
+  const existing = rows[index] || {};
+  const webUrl = (name) => (isWebUrl_(video[name]) ? video[name] : existing[name]);
+
+  const saved = Object.assign({}, video, {
+    submission_id: video.submission_id || existing.submission_id || video.video_id,
+    video_number: videoNumber_(
+      video.topic_id || existing.topic_id,
+      video.topic_title || existing.topic_title,
+    ),
+    video_link: webUrl("video_link"),
+    cms_media_url: webUrl("cms_media_url"),
+    cms_post_url: webUrl("cms_post_url"),
+    portal_video_url: webUrl("portal_video_url"),
+    admin_review_url: webUrl("admin_review_url"),
+    updated_at: new Date().toISOString(),
+  });
+  saved.video_link = bestVideoLink_(saved);
+  saveRow_(sheet, index, saved);
+  markPageOfVideo_(ss, saved);
+}
+
+function deleteVideo_(ss, video) {
+  const id = String(video.id || video.video_id || "");
+  deleteRows_(getTab_(ss, "VideoLinks"), (row) => row.video_id === id);
+  deleteRows_(getTab_(ss, "Videos"), (row) => row.video_id === id);
+  markPageOfVideo_(ss, videoFromApp_(video), id);
+}
+
+function markPageOfVideo_(ss, video, deletedVideoId) {
+  const users = readRows_(getTab_(ss, "Users"));
+  const owner =
+    users[findUser_(users, [video.student_id, video.candidate_id], video.student_email)];
+  if (owner && isStudent_(owner)) markPage_(owner.user_id, deletedVideoId);
+}
+
+function bestVideoLink_(video) {
+  return (
+    [
+      video.cms_media_url,
+      video.video_link,
+      video.portal_video_url,
+      video.video_id ? appBaseUrl_() + "/videos/" + encodeURIComponent(video.video_id) : "",
+    ].find(
+      (url) =>
+        isWebUrl_(url) &&
+        url !== video.cms_post_url &&
+        url.indexOf("/" + WP_PARENT_SLUG + "/") === -1,
+    ) || ""
+  );
+}
+
+function videoNumber_(topicId, title) {
+  const text = (String(topicId || "") + " " + String(title || "")).toLowerCase();
+  const written = text.match(/(?:assignment|video)[-_ ]?([1-5])\b/);
+  if (written) return Number(written[1]);
+  const topics = [
+    /personal introduction|personal intro/,
+    /technical|academic problem|problem & solution/,
+    /adversity|resilience/,
+    /career vision/,
+    /social cause|tech-driven|social impact/,
+  ];
+  return topics.findIndex((topic) => topic.test(text)) + 1 || "";
+}
+
+function currentVideos_(rows) {
+  const sorted = rows
+    .filter((row) => row.video_id)
+    .sort((a, b) => String(a.submitted_at || "").localeCompare(String(b.submitted_at || "")));
+  const newest = {};
+  sorted.forEach((row) => {
+    newest[row.submission_id || row.video_id] = row.video_id;
+  });
+  return sorted.filter((row) => newest[row.submission_id || row.video_id] === row.video_id);
+}
+
+function videosOf_(student, rows) {
+  return rows.filter(
+    (row) => findUser_([student], [row.student_id, row.candidate_id], row.student_email) === 0,
+  );
+}
+
+/* ---------------------------------------------------------- activity, IP address, analytics */
+
+function saveActivity_(ss, record) {
+  const id = String(record.log_id || record.id || "");
+  if (!id) return;
+  const sheet = getTab_(ss, "ActivityLogs");
+  const column = headersOf_(sheet).indexOf("log_id") + 1;
+  const count = sheet.getLastRow() - 1;
+  const ids = count > 0 ? sheet.getRange(2, column, count, 1).getValues() : [];
+  if (!ids.some((row) => String(row[0]) === id)) {
+    saveRow_(sheet, -1, Object.assign({}, record, { log_id: id }));
+  }
+}
+
+/** Immediately reconciles Users (5 video links, statuses, completed topics, completion status), VideoLinks IPs, and Analytics tab. */
+function refreshAnalytics_(ss) {
+  const userSheet = getTab_(ss, "Users");
+  const videoSheet = getTab_(ss, "VideoLinks");
+  const users = readRows_(userSheet);
+  const videos = readRows_(videoSheet);
+  const students = users.filter(isStudent_);
+  const current = currentVideos_(videos);
+  const activity = readRows_(getTab_(ss, "ActivityLogs"))
+    .filter((log) => !log.result || log.result === "success")
+    .sort((a, b) => String(a.timestamp || "").localeCompare(String(b.timestamp || "")));
+
+  const timeZone = ss.getSpreadsheetTimeZone();
+  const day = (value) => {
+    const date = new Date(value);
+    return isNaN(date.getTime()) ? "" : Utilities.formatDate(date, timeZone, "yyyy-MM-dd");
+  };
+  const today = day(new Date());
+
+  const uploadAddress = {};
+  activity
+    .filter((log) => /^(submission\.(created|resubmitted)|video\.upload)/.test(String(log.action)))
+    .forEach((log) => {
+      uploadAddress[log.entity_id] = knownAddress_(log.ip_address);
+    });
+  videos.forEach((video) => {
+    video.ip_address =
+      video.ip_address || uploadAddress[video.video_id] || uploadAddress[video.submission_id];
+  });
+
+  const studentByKey = {};
+  students.forEach((student) => {
+    [student.user_id, student.candidate_id, cleanEmail_(student.email)]
+      .filter(Boolean)
+      .forEach((key) => {
+        studentByKey[key] = student;
+      });
+  });
+  const activeToday = {};
+  const addresses = {};
+  activity.forEach((log) => {
+    const student = studentByKey[log.user_id] || studentByKey[cleanEmail_(log.actor_email)];
+    if (!student) return;
+    const address = knownAddress_(log.ip_address);
+    if (address) {
+      student.ip_address = address;
+      addresses[address] = true;
+    }
+    student.last_activity_at = log.timestamp;
+    if (day(log.timestamp) === today) activeToday[student.user_id] = true;
+  });
+
+  users.forEach((u) => {
+    if (!isStudent_(u)) return;
+    const bySlot = {};
+    videosOf_(u, current).forEach((video) => {
+      const n = Number(video.video_number) || videoNumber_(video.topic_id, video.topic_title);
+      if (n >= 1 && n <= 5) bySlot[n] = video;
+    });
+
+    const completedTopics = [];
+    const linkLines = [];
+    let completedCount = 0;
+    let approved = 0;
+    let pending = 0;
+    let rejected = 0;
+    let resubmit = 0;
+
+    TOPIC_DEFINITIONS.forEach((topic) => {
+      const vid = bySlot[topic.number];
+      if (!vid) {
+        if (!u["video_" + topic.number + "_status"]) {
+          u["video_" + topic.number + "_status"] = "Not Submitted";
+        }
+        return;
+      }
+      const link = bestVideoLink_(vid);
+      const status = vid.review_status || "Submitted";
+      u["video_" + topic.number + "_link"] = link;
+      u["video_" + topic.number + "_status"] = status;
+      completedCount++;
+      completedTopics.push(topic.number + ". " + topic.shortTitle);
+      linkLines.push("Video " + topic.number + " (" + topic.shortTitle + ") [" + status + "]: " + link);
+
+      if (/^approved$/i.test(status)) approved++;
+      else if (/^rejected$/i.test(status)) rejected++;
+      else if (/^(reupload|resubmission) required$/i.test(status)) resubmit++;
+      else pending++;
+    });
+
+    if (completedCount > 0 || !u.completed_videos) {
+      u.completed_videos = completedCount;
+      u.assessment_taken = completedCount > 0 ? "Yes" : "No";
+      u.completion_status =
+        completedCount >= 5
+          ? "Completed (5/5)"
+          : completedCount > 0
+            ? "In Progress (" + completedCount + "/5)"
+            : "Not Started (0/5)";
+      u.completed_topics = completedTopics.join(", ");
+      u.approved_videos = approved;
+      u.pending_videos = pending;
+      u.rejected_videos = rejected;
+      u.resubmission_videos = resubmit;
+      u.all_video_links = linkLines.join("\n");
+    }
+    if (!u.portal_student_page_url && u.user_id) {
+      u.portal_student_page_url = appBaseUrl_() + "/students/" + encodeURIComponent(u.user_id);
+    }
+  });
+
+  writeColumns_(userSheet, users, [
+    "assessment_taken",
+    "completion_status",
+    "completed_videos",
+    "completed_topics",
+    "approved_videos",
+    "pending_videos",
+    "rejected_videos",
+    "resubmission_videos",
+    "video_1_link",
+    "video_1_status",
+    "video_2_link",
+    "video_2_status",
+    "video_3_link",
+    "video_3_status",
+    "video_4_link",
+    "video_4_status",
+    "video_5_link",
+    "video_5_status",
+    "all_video_links",
+    "portal_student_page_url",
+    "ip_address",
+    "last_activity_at",
+  ]);
+  writeColumns_(videoSheet, videos, ["ip_address"]);
+
+  const studentsWith = (test) => students.filter(test).length;
+  const videosWith = (test) => current.filter(test).length;
+  const approvedTotal = videosWith((video) => /^approved$/i.test(video.review_status));
+  const rejectedTotal = videosWith((video) => /^rejected$/i.test(video.review_status));
+  const againTotal = videosWith((v) => /^(reupload|resubmission) required$/i.test(v.review_status));
+  const seconds = current.reduce((sum, video) => sum + (Number(video.duration_seconds) || 0), 0);
+  const metrics = [
+    ["Registered candidates", students.length],
+    ["Candidates who took assessment (1+ video)", studentsWith((s) => Number(s.completed_videos) > 0)],
+    ["Candidates completed all 5 videos", studentsWith((s) => Number(s.completed_videos) >= 5)],
+    [
+      "Candidates in progress (1-4 videos)",
+      studentsWith((s) => Number(s.completed_videos) > 0 && Number(s.completed_videos) < 5),
+    ],
+    ["Candidates not started (0 videos)", studentsWith((s) => Number(s.completed_videos) === 0)],
+    ["Candidates active today", Object.keys(activeToday).length],
+    ["Candidates with WordPress 5-video page", studentsWith((s) => isWebUrl_(s.wordpress_page_url))],
+    ["Unique candidate IP addresses", Object.keys(addresses).length],
+    ["Total videos submitted", current.length],
+    ["Videos submitted today", videosWith((video) => day(video.submitted_at) === today)],
+    ["Videos approved", approvedTotal],
+    ["Videos rejected", rejectedTotal],
+    ["Videos needing reupload", againTotal],
+    ["Videos pending review", current.length - approvedTotal - rejectedTotal - againTotal],
+    ["Average video duration (seconds)", Math.round(seconds / (current.length || 1))],
+  ].concat(
+    [1, 2, 3, 4, 5].map((n) => [
+      "Candidates completed Video " + n + " (" + TOPIC_DEFINITIONS[n - 1].shortTitle + ")",
+      studentsWith((s) => Boolean(s["video_" + n + "_link"])),
+    ]),
+  );
+
+  const now = new Date().toISOString();
+  const analyticsSheet = getTab_(ss, "Analytics");
+  if (analyticsSheet.getLastRow() > 1) {
+    analyticsSheet.getRange(2, 1, analyticsSheet.getLastRow() - 1, 3).clearContent();
+  }
+  analyticsSheet
+    .getRange(2, 1, metrics.length, 3)
+    .setValues(metrics.map((metric) => metric.concat(safeCell_(now))));
+  SpreadsheetApp.flush();
+  return metrics;
+}
+
+function knownAddress_(address) {
+  return address === "127.0.0.1" ? "" : address;
+}
+
+/* ------------------------------------------------- WordPress: public per-student 5-video page */
+
+function trySyncPendingPages_(ss) {
+  const props = PropertiesService.getScriptProperties();
+  const wpUser = String(props.getProperty("CMS_WORDPRESS_USERNAME") || "").trim();
+  const wpPass = String(props.getProperty("CMS_WORDPRESS_APP_PASSWORD") || "").trim();
+  if (!wpUser || !wpPass) {
+    return "WordPress Script Properties omitted; skipped optional WP page push.";
+  }
+  const waiting = props.getProperties();
+  const pageKeys = Object.keys(waiting).filter((key) => key.indexOf(PAGE_WAITING) === 0);
+  if (pageKeys.length === 0) return "No pending WP pages.";
+  return updatePages_(ss, pageKeys, waiting);
+}
+
+function updatePages_(ss, pageKeys, waiting) {
+  const stopAt = Date.now() + 3.5 * 60 * 1000;
+  const wordpress = wordPressLogin_();
+  const parentId = parentPageId_(wordpress);
+  const users = readRows_(getTab_(ss, "Users"));
+  const videos = readRows_(getTab_(ss, "VideoLinks"));
+  let ready = 0;
+  let failed = 0;
+  let next = 0;
+
+  for (; next < pageKeys.length && Date.now() < stopAt; next++) {
+    const key = pageKeys[next];
+    const userId = key.slice(PAGE_WAITING.length);
+    const student = users.find((user) => user.user_id === userId && isStudent_(user));
+    try {
+      if (student) {
+        const deletedIds = String(waiting[key] || "").split(",").slice(1);
+        savePageLink_(ss, student, syncPage_(wordpress, parentId, student, videos, deletedIds));
+        ready++;
+      }
+      finishMark_(key, waiting[key]);
+    } catch (err) {
+      if (err.loginRefused) throw err;
+      failed++;
+      Logger.log("Page not updated for user " + userId + ": " + err);
+    }
+  }
+  return (
+    "Pages ready: " +
+    ready +
+    ". Failed: " +
+    failed +
+    ". Left: " +
+    (pageKeys.length - next) +
+    "."
+  );
+}
+
+function markPage_(userId, deletedVideoId) {
+  const properties = PropertiesService.getScriptProperties();
+  const key = PAGE_WAITING + userId;
+  const deletedIds = String(properties.getProperty(key) || "")
+    .split(",")
+    .slice(1);
+  if (deletedVideoId) deletedIds.push(deletedVideoId);
+  properties.setProperty(key, [Date.now()].concat(deletedIds).join(","));
+}
+
+function markAnalytics_() {
+  PropertiesService.getScriptProperties().setProperty(ANALYTICS_WAITING, String(Date.now()));
+}
+
+function finishMark_(key, value) {
+  const properties = PropertiesService.getScriptProperties();
+  if (value && properties.getProperty(key) === value) properties.deleteProperty(key);
+}
+
+function wordPressLogin_() {
+  const properties = PropertiesService.getScriptProperties();
+  const name = String(properties.getProperty("CMS_WORDPRESS_USERNAME") || "").trim();
+  const password = String(properties.getProperty("CMS_WORDPRESS_APP_PASSWORD") || "");
+  const login = name + ":" + password.replace(/\s/g, "");
+  return {
+    pages: WORDPRESS_URL + "/wp-json/wp/v2/pages",
+    authorization: "Basic " + Utilities.base64Encode(login, Utilities.Charset.UTF_8),
+  };
+}
+
+function callWordPress_(wordpress, method, path, body) {
+  const options = {
+    method: method,
+    headers: { Authorization: wordpress.authorization },
+    muteHttpExceptions: true,
+  };
+  if (body) {
+    options.contentType = "application/json";
+    options.payload = JSON.stringify(body);
+  }
+  const response = UrlFetchApp.fetch(wordpress.pages + path, options);
+  const status = response.getResponseCode();
+  if (status === 404) return null;
+  if (status === 401 || status === 403) {
+    const refused = new Error(
+      "WordPress refused the login. Check CMS_WORDPRESS_USERNAME and " +
+        "CMS_WORDPRESS_APP_PASSWORD in Script Properties.",
+    );
+    refused.loginRefused = true;
+    throw refused;
+  }
+  if (status < 200 || status > 299) throw new Error("WordPress answered with HTTP " + status + ".");
+  return JSON.parse(response.getContentText());
+}
+
+function parentPageId_(wordpress) {
+  const found = callWordPress_(
+    wordpress,
+    "get",
+    "?slug=" + WP_PARENT_SLUG + "&status=any&context=edit&_fields=id,status",
+  );
+  if (found && found[0]) {
+    if (found[0].status !== "publish") {
+      callWordPress_(wordpress, "post", "/" + found[0].id, { status: "publish" });
+    }
+    return found[0].id;
+  }
+  const created = callWordPress_(wordpress, "post", "", {
+    title: "Student Video Assessment",
+    slug: WP_PARENT_SLUG,
+    status: "publish",
+    content: "<p>Dedicated per-candidate assessment workspace managed by TRUSTGRID DeepMind.</p>",
+    comment_status: "closed",
+    ping_status: "closed",
+  });
+  if (!created || !created.id) throw new Error("WordPress did not create the main page.");
+  return created.id;
+}
+
+function syncPage_(wordpress, parentId, student, allVideos, deletedIds) {
+  const rows = videosOf_(student, allVideos);
+  const current = currentVideos_(rows);
+  const goneIds = rows
+    .filter((row) => current.indexOf(row) === -1)
+    .map((row) => row.video_id)
+    .concat(deletedIds);
+
+  let page = findPage_(wordpress, parentId, student);
+  if (page) {
+    const before = (page.content && page.content.raw) || "";
+    const content = pageContent_(before, current, goneIds);
+    const needsPublish = page.status !== "publish";
+    if (content !== before || needsPublish) {
+      page = callWordPress_(wordpress, "post", "/" + page.id, {
+        status: "publish",
+        content: content,
+      });
+    }
+  } else {
+    const id = student.application_number || student.candidate_id || student.user_id;
+    page = callWordPress_(wordpress, "post", "", {
+      title: "Student " + id + " – " + (student.full_name || "Candidate"),
+      slug: pageSlug_(id),
+      status: "publish",
+      parent: parentId,
+      content: pageContent_(newPageContent_(student, id), current, goneIds),
+      comment_status: "closed",
+      ping_status: "closed",
+    });
+  }
+  if (!page || !page.id || !page.link) throw new Error("WordPress did not save the page.");
+  return page;
+}
+
+function findPage_(wordpress, parentId, student) {
+  const fields = "context=edit&_fields=id,link,slug,status,content";
+  const savedId = student.wordpress_page_id;
+  if (/^\d+$/.test(savedId) && savedId !== String(parentId)) {
+    const saved = callWordPress_(wordpress, "get", "/" + savedId + "?" + fields);
+    if (saved && saved.id && saved.status !== "trash") return saved;
+  }
+  const slugs = [student.application_number, student.candidate_id, student.user_id]
+    .filter(Boolean)
+    .map(pageSlug_);
+  const pages =
+    callWordPress_(wordpress, "get", "?slug=" + slugs.join("%2C") + "&status=any&" + fields) || [];
+  return pages.sort((a, b) => slugs.indexOf(a.slug) - slugs.indexOf(b.slug))[0];
+}
+
+function pageSlug_(id) {
+  return ("student-" + id)
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/-$/, "");
+}
+
+function newPageContent_(student, id) {
+  const item = (label, value) =>
+    value ? "<li><strong>" + label + ":</strong> " + escapeHtml_(value) + "</li>" : "";
+  return [
+    "<!-- trustgrid-student-profile:start -->",
+    '<section class="trustgrid-student-profile" data-candidate-id="' + escapeHtml_(id) + '">',
+    "<h2>Candidate Profile</h2>",
+    "<ul>",
+    item("Candidate ID", id),
+    item("Candidate Name", student.full_name),
+    item("Academic Year", student.year),
+    item("Semester", student.semester),
+    item("Registration Date", String(student.registration_date || "").slice(0, 10)),
+    item("Registration Status", "Active"),
+    item("Assessment Status", "Registered"),
+    "</ul>",
+    "</section>",
+    "<!-- trustgrid-student-profile:end -->",
+  ]
+    .filter(Boolean)
+    .join("\n");
+}
+
+function pageContent_(content, videos, goneIds) {
+  const blocks = [];
+  const pattern =
+    /<!-- trustgrid-video-item:start:([^>\s]+) -->[\s\S]*?<!-- trustgrid-video-item:end:\1 -->/g;
+  let match;
+  while ((match = pattern.exec(content)) !== null) {
+    const order = match[0].match(/data-assignment-order="(\d+)"/);
+    if (goneIds.indexOf(match[1]) === -1) {
+      blocks.push({ id: match[1], order: order ? Number(order[1]) : 99, html: match[0] });
+    }
+  }
+  videos.forEach((video) => {
+    const order = Number(video.video_number) || 99;
+    const onPage = blocks.find((block) => block.id === video.video_id);
+    const html = videoBlock_(video, order, onPage ? onPage.html : "");
+    if (onPage) Object.assign(onPage, { order: order, html: html });
+    else blocks.push({ id: video.video_id, order: order, html: html });
+  });
+  blocks.sort((a, b) => a.order - b.order);
+
+  const slotSections = TOPIC_DEFINITIONS.map((topic) => {
+    const matching = blocks.filter((block) => block.order === topic.number);
+    if (matching.length > 0) return matching.map((b) => b.html).join("\n");
+    return (
+      '<section class="trustgrid-video-assessment trustgrid-video-pending" data-assignment-order="' +
+      topic.number +
+      '"><h3>Video ' +
+      topic.number +
+      " – " +
+      escapeHtml_(topic.title) +
+      '</h3><p><strong>Status:</strong> Not Submitted Yet</p></section>'
+    );
+  });
+  const extras = blocks.filter((b) => b.order > 5).map((b) => b.html);
+
+  const section = [WP_VIDEOS_MARKER, "<h2>Five-Video Assessment</h2>"]
+    .concat(slotSections)
+    .concat(extras)
+    .join("\n");
+  const completedCount = TOPIC_DEFINITIONS.filter((t) =>
+    blocks.some((b) => b.order === t.number),
+  ).length;
+  const status =
+    completedCount === 0
+      ? "Registered"
+      : (completedCount >= 5 ? "Completed" : "In Progress") + " (" + completedCount + "/5 videos)";
+
+  const start = content.indexOf(WP_VIDEOS_MARKER);
+  const following = [WP_ASSIGNMENTS_MARKER, WP_EVALUATION_MARKER]
+    .map((marker) => content.indexOf(marker, Math.max(start, 0)))
+    .filter((index) => index !== -1);
+  const end = Math.min.apply(null, following.concat(content.length));
+  const head = content
+    .slice(0, start === -1 ? end : start)
+    .trim()
+    .replace(/(<li><strong>Assessment Status:<\/strong> )[^<]*/, "$1" + status);
+  return [head, section, content.slice(end).trim()].filter(Boolean).join("\n\n");
+}
+
+function videoBlock_(video, order, onPageHtml) {
+  const title = video.topic_title || "Video";
+  const heading =
+    order <= 5 && !/^video\s+\d+/i.test(title) ? "Video " + order + " – " + title : title;
+  const status =
+    "<strong>Review Status:</strong> " + escapeHtml_(video.review_status || "Pending Review");
+
+  const onPageFile = (onPageHtml.match(/<video\b[^>]*\ssrc="([^"]+)"/) || [])[1];
+  const file = escapeHtml_(video.cms_media_url) || onPageFile;
+  const link = file || escapeHtml_(bestVideoLink_(video));
+
+  if (onPageHtml.indexOf(status) !== -1 && onPageHtml.indexOf(link) !== -1) return onPageHtml;
+
+  const seconds = Math.round(Number(video.duration_seconds) || 0);
+  const length = Math.floor(seconds / 60) + ":" + ("0" + (seconds % 60)).slice(-2);
+  return [
+    "<!-- trustgrid-video-item:start:" + video.video_id + " -->",
+    '<section class="trustgrid-video-assessment" data-submission-id="' +
+      escapeHtml_(video.video_id) +
+      '" data-assignment-id="' +
+      escapeHtml_(video.topic_id) +
+      '" data-assignment-order="' +
+      order +
+      '">',
+    "<h3>" + escapeHtml_(heading) + "</h3>",
+    "<p><strong>Submitted:</strong> " +
+      escapeHtml_(video.submitted_at) +
+      " | <strong>Duration:</strong> " +
+      (seconds > 0 ? length : "Pending") +
+      " | " +
+      status +
+      "</p>",
+    file
+      ? '<figure class="wp-block-video"><video controls playsinline preload="metadata" ' +
+        'style="width:100%;max-width:720px;border-radius:10px;background:#0f172a;" src="' +
+        file +
+        '"></video></figure>'
+      : "",
+    '<p><strong>Video link:</strong> <a href="' + link + '">' + link + "</a></p>",
+    "</section>",
+    "<!-- trustgrid-video-item:end:" + video.video_id + " -->",
+  ]
+    .filter(Boolean)
+    .join("\n");
+}
+
+function savePageLink_(ss, student, page) {
+  const id = String(page.id);
+  if (student.wordpress_page_id === id && student.wordpress_page_url === page.link) return;
+  const sheet = getTab_(ss, "Users");
+  const index = readRows_(sheet).findIndex((row) => row.user_id === student.user_id);
+  if (index === -1) return;
+  saveRow_(sheet, index, { wordpress_page_id: id, wordpress_page_url: page.link });
+  SpreadsheetApp.flush();
+}
+
+/* ------------------------------------------------------------------------------ fast batch & sheet tools */
+
+function openSheet_() {
+  const id = PropertiesService.getScriptProperties().getProperty("SPREADSHEET_ID");
+  return SpreadsheetApp.openById(id || SPREADSHEET_ID);
+}
+
+function getTab_(ss, name) {
+  const existing = ss.getSheetByName(name);
+  if (!existing) return createCleanTab_(ss, name);
+  const headers = headersOf_(existing);
+  const missing = TABS[name].filter((header) => headers.indexOf(header) === -1);
+  if (missing.length > 0) {
+    const extraColumns = headers.length + missing.length - existing.getMaxColumns();
+    if (extraColumns > 0) existing.insertColumnsAfter(existing.getMaxColumns(), extraColumns);
+    existing
+      .getRange(1, headers.length + 1, 1, missing.length)
+      .setValues([missing])
+      .setFontWeight("bold")
+      .setBackground("#0f172a")
+      .setFontColor("#ffffff");
+    existing.setFrozenRows(1);
+  }
+  return existing;
+}
+
+function headersOf_(sheet) {
+  const headers = sheet
+    .getRange(1, 1, 1, Math.max(sheet.getLastColumn(), 1))
+    .getDisplayValues()[0];
+  while (headers.length > 0 && !headers[headers.length - 1]) headers.pop();
+  return headers;
+}
+
+function readRows_(sheet) {
+  const headers = headersOf_(sheet);
+  if (sheet.getLastRow() < 2) return [];
+  const timeZone = sheet.getParent().getSpreadsheetTimeZone();
+  const asText = (value) =>
+    Object.prototype.toString.call(value) === "[object Date]"
+      ? Utilities.formatDate(value, timeZone, "yyyy-MM-dd'T'HH:mm:ss").replace("T00:00:00", "")
+      : String(value === undefined || value === null ? "" : value);
+  return sheet
+    .getDataRange()
+    .getValues()
+    .slice(1)
+    .map((values) => {
+      const row = {};
+      headers.forEach((header, i) => {
+        row[header] = asText(values[i]);
+      });
+      return row;
+    });
+}
+
+function upsertBatch_(sheet, idColumns, records) {
+  if (!records || records.length === 0) return;
+  const headers = headersOf_(sheet);
+  const existing = readRows_(sheet);
+  const merged = existing.slice();
+
+  records.forEach((incoming) => {
+    const idx = merged.findIndex((row) =>
+      idColumns.some((col) => {
+        const a = String(row[col] || "").trim().toLowerCase();
+        const b = String(incoming[col] || "").trim().toLowerCase();
+        return Boolean(a && b && a === b);
+      }),
+    );
+    if (idx === -1) {
+      merged.push(incoming);
+    } else {
+      const current = merged[idx];
+      const next = Object.assign({}, current);
+      Object.keys(incoming).forEach((k) => {
+        const v = incoming[k];
+        if (v !== undefined && v !== null && v !== "") next[k] = v;
+      });
+      merged[idx] = next;
+    }
+  });
+
+  if (merged.length === 0) return;
+  const matrix = merged.map((row) => headers.map((h) => safeCell_(row[h])));
+  if (sheet.getLastRow() > 1) {
+    sheet.getRange(2, 1, sheet.getLastRow() - 1, headers.length).clearContent();
+  }
+  sheet.getRange(2, 1, matrix.length, headers.length).setValues(matrix);
+}
+
+function saveRow_(sheet, index, record) {
+  const headers = headersOf_(sheet);
+  const range = index === -1 ? null : sheet.getRange(index + 2, 1, 1, headers.length);
+  const before = range ? range.getValues()[0] : [];
+  const values = headers.map((header, i) => {
+    const value = record[header];
+    return safeCell_(value === undefined || value === null || value === "" ? before[i] : value);
+  });
+  if (range) range.setValues([values]);
+  else sheet.appendRow(values);
+}
+
+function writeColumns_(sheet, rows, names) {
+  if (rows.length === 0) return;
+  const headers = headersOf_(sheet);
+  names.forEach((name) => {
+    const colIndex = headers.indexOf(name);
+    if (colIndex === -1) return;
+    sheet
+      .getRange(2, colIndex + 1, rows.length, 1)
+      .setValues(rows.map((row) => [safeCell_(row[name])]));
+  });
+}
+
+function deleteRows_(sheet, test) {
+  const rows = readRows_(sheet);
+  let removed = 0;
+  for (let i = rows.length - 1; i >= 0; i--) {
+    if (!test(rows[i])) continue;
+    if (sheet.getMaxRows() <= 2) sheet.insertRowAfter(sheet.getMaxRows());
+    sheet.deleteRow(i + 2);
+    removed++;
+  }
+  return removed;
+}
+
+function safeCell_(value) {
+  if (value === undefined || value === null) return "";
+  return typeof value === "string" && /^\s*[=+\-@\d]/.test(value) ? "'" + value : value;
+}
+
+function cleanEmail_(email) {
+  return String(email || "")
+    .trim()
+    .toLowerCase();
+}
+
+function isWebUrl_(value) {
+  return /^https?:\/\//i.test(String(value || ""));
+}
+
+function escapeHtml_(value) {
+  return String(value || "").replace(
+    /[&<>"']/g,
+    (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char],
+  );
 }

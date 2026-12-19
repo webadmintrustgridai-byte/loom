@@ -8,6 +8,21 @@ import { handleApiRequest } from "@/server/api";
 import { getDefaultDataFilePath } from "@/server/json-persistence";
 
 describe("User Registration, Authentication & Profile Management", () => {
+  it("rejects student registration without a password", async () => {
+    const res = await handleApiRequest(
+      new Request("http://localhost/api/student/auth/register", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: "Passwordless Student",
+          email: `passwordless.${Date.now()}@example.com`,
+          phone: "+91 98765 00001",
+        }),
+      }),
+    );
+    expect(res.status).toBe(400);
+  });
+
   it("uses a writable temporary directory for default data files on Vercel", () => {
     const previousVercel = process.env["VERCEL"];
     process.env["VERCEL"] = "1";
@@ -146,7 +161,11 @@ describe("User Registration, Authentication & Profile Management", () => {
       const patchRes = await handleApiRequest(
         new Request("http://localhost/api/profile", {
           method: "PATCH",
-          headers: { "Content-Type": "application/json", Cookie: sessionCookie },
+          headers: {
+            "Content-Type": "application/json",
+            Cookie: sessionCookie,
+            Origin: "http://localhost",
+          },
           body: JSON.stringify({
             name: "Jane Smith",
             designation: "Principal Designer",
@@ -166,7 +185,7 @@ describe("User Registration, Authentication & Profile Management", () => {
       const logoutRes = await handleApiRequest(
         new Request("http://localhost/api/auth/logout", {
           method: "POST",
-          headers: { Cookie: sessionCookie },
+          headers: { Cookie: sessionCookie, Origin: "http://localhost" },
         }),
       );
       expect(logoutRes.status).toBe(200);
@@ -210,7 +229,7 @@ describe("User Registration, Authentication & Profile Management", () => {
     const logoutRes = await handleApiRequest(
       new Request("http://localhost/api/auth/logout", {
         method: "POST",
-        headers: { Cookie: cookie },
+        headers: { Cookie: cookie, Origin: "http://localhost" },
       }),
     );
     expect(logoutRes.status).toBe(200);
@@ -250,7 +269,7 @@ describe("User Registration, Authentication & Profile Management", () => {
 
       const statsRes = await handleApiRequest(
         new Request("https://app.example.test/api/stats", {
-          headers: { Authorization: "Bearer u-1", "x-user-id": "u-1" },
+          headers: { Authorization: "Bearer u-1" },
         }),
       );
       expect(statsRes.status).toBe(401);

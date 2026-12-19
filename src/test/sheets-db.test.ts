@@ -3,10 +3,12 @@ import os from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import {
+  buildRichSheetUserPayload,
   buildSheetVideoPayload,
   clearUsersInGoogleSheets,
   generateUniqueId,
   SHEET_SCHEMA,
+  syncBulkToGoogleSheets,
   syncUserToGoogleSheets,
   syncVideoToGoogleSheets,
   testSheetsConnection,
@@ -14,6 +16,7 @@ import {
 } from "@/server/sheets";
 import { metadataRepository } from "@/server/db-adapter";
 import { handleApiRequest } from "@/server/api";
+import { asUser } from "./helpers";
 
 describe("Google Sheets Metadata Database & Modular Adapter", () => {
   it("defines the spreadsheet tabs without storing password hashes", () => {
@@ -198,9 +201,13 @@ describe("Google Sheets Metadata Database & Modular Adapter", () => {
 
     try {
       const statusRes = await handleApiRequest(
-        new Request("http://localhost/api/sheets/status", { method: "GET" }),
+        new Request("http://localhost/api/sheets/status", { headers: asUser("u-1") }),
       );
       expect(statusRes.status).toBe(200);
+      const anonymousRes = await handleApiRequest(
+        new Request("http://localhost/api/sheets/status"),
+      );
+      expect(anonymousRes.status).toBe(401);
       const statusJson = (await statusRes.json()) as {
         configured: boolean;
         schemaTabs: string[];
@@ -213,7 +220,7 @@ describe("Google Sheets Metadata Database & Modular Adapter", () => {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
-            Authorization: "Bearer u-1",
+            ...asUser("u-1"),
           },
           body: JSON.stringify({ tag_name: "Architecture" }),
         }),
@@ -221,7 +228,7 @@ describe("Google Sheets Metadata Database & Modular Adapter", () => {
       expect(postRes.status).toBe(201);
 
       const getRes = await handleApiRequest(
-        new Request("http://localhost/api/cms/Tags?search=arch", { method: "GET" }),
+        new Request("http://localhost/api/cms/Tags?search=arch", { headers: asUser("u-2") }),
       );
       expect(getRes.status).toBe(200);
       const getData = (await getRes.json()) as { records: Record<string, string>[] };
@@ -341,6 +348,138 @@ describe("Google Sheets Metadata Database & Modular Adapter", () => {
       expect(body.video?.["portalVideoUrl"]).toBe(
         "https://portal.example.test/videos/vid-link-test-1",
       );
+    } finally {
+      vi.unstubAllGlobals();
+      if (previousUrl === undefined) delete process.env["GOOGLE_SHEETS_WEBHOOK_URL"];
+      else process.env["GOOGLE_SHEETS_WEBHOOK_URL"] = previousUrl;
+      if (previousSecret === undefined) delete process.env["GOOGLE_SHEETS_WEBHOOK_SECRET"];
+      else process.env["GOOGLE_SHEETS_WEBHOOK_SECRET"] = previousSecret;
+    }
+  });
+
+  it("builds rich 5-video user payloads with completion analytics and supports bulk_sync webhook", async () => {
+    const sampleVideo = {
+      id: "vid-1",
+      title: "Intro",
+      description: "",
+      ownerId: "student-5",
+      author: {
+        id: "student-5",
+        name: "Jane Gracy",
+        email: "janegracy.int2027g3@gmail.com",
+        phone: "7845072426",
+      },
+      originalFilename: "intro.webm",
+      storageKey: "vid-1.webm",
+      mimeType: "video/webm",
+      fileSize: 1000,
+      durationSec: 120,
+      hue: 200,
+      createdAt: "2026-12-18T00:00:00.000Z",
+      updatedAt: "2026-12-18T00:00:00.000Z",
+      status: "Published" as const,
+      submissionStatus: "Approved" as const,
+      moderationStatus: "Approved" as const,
+      visibility: "private" as const,
+      views: 0,
+      favorite: false,
+      shared: false,
+      isSample: false,
+      category: "Personal Intro",
+      assignmentId: "assignment-1" as const,
+      assignmentTitle: "Personal Introduction & Core Strengths",
+      cmsMediaUrl: "https://cms.govenics.com/wp-content/uploads/intro.webm",
+      cmsUrl: "https://cms.govenics.com/student-video-assessment/student-jane/",
+      cmsSyncStatus: "synced" as const,
+      tags: [],
+    };
+    const rich = buildRichSheetUserPayload(
+      {
+        id: "student-5",
+        candidateId: "cand-5",
+        name: "Jane Gracy",
+        email: "janegracy.int2027g3@gmail.com",
+        phone: "7845072426",
+        role: "student",
+      },
+      [sampleVideo],
+      [],
+      "https://loom-flame-alpha.vercel.app",
+    );
+
+    expect(rich.assessmentTaken).toBe("Yes");
+    expect(rich.completedVideos).toBe(1);
+    expect(rich.approvedVideos).toBe(1);
+    expect(rich.completionStatus).toBe("In Progress (1/5)");
+    expect(rich.video1Link).toBe("https://cms.govenics.com/wp-content/uploads/intro.webm");
+    expect(rich.video1Status).toBe("Approved");
+    expect(rich.video2Status).toBe("Not Submitted");
+    expect(rich.portalStudentPageUrl).toBe("https://loom-flame-alpha.vercel.app/students/student-5");
+
+    const previousUrl = process.env["GOOGLE_SHEETS_WEBHOOK_URL"];
+    const previousSecret = process.env["GOOGLE_SHEETS_WEBHOOK_SECRET"];
+    const fetchMock = vi.fn<typeof fetch>(
+      async () =>
+        new Response(JSON.stringify({ synced: true }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+    );
+    process.env["GOOGLE_SHEETS_WEBHOOK_URL"] = "https://script.google.com/macros/s/test/exec";
+    process.env["GOOGLE_SHEETS_WEBHOOK_SECRET"] = "test-shared-secret";
+    vi.stubGlobal("fetch", fetchMock);
+
+    try {
+      const bulkResult = await syncBulkToGoogleSheets(
+        { users: [rich], videos: [sampleVideo], submissions: [] },
+        "https://loom-flame-alpha.vercel.app",
+        { clearFirst: true },
+      );
+      expect(bulkResult.synced).toBe(true);
+      expect(bulkResult.usersCount).toBe(1);
+      const bulkBody = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body || "{}")) as {
+        entity: string;
+        action: string;
+        clearFirst?: boolean;
+        users?: Array<Record<string, unknown>>;
+      };
+      expect(bulkBody.entity).toBe("bulk");
+      expect(bulkBody.action).toBe("reset_and_sync");
+      expect(bulkBody.clearFirst).toBe(true);
+      expect(bulkBody.users?.[0]?.["assessmentTaken"]).toBe("Yes");
+
+      const previousWebhookSecret = process.env["GOOGLE_SHEETS_WEBHOOK_SECRET"];
+      process.env["GOOGLE_SHEETS_WEBHOOK_SECRET"] = "pull-export-secret";
+      try {
+        const deniedRes = await handleApiRequest(
+          new Request("https://loom-flame-alpha.vercel.app/api/admin/cms/sheets-export", {
+            method: "GET",
+            headers: { "x-webhook-secret": "wrong" },
+          }),
+        );
+        expect(deniedRes.status).toBe(401);
+
+        const exportRes = await handleApiRequest(
+          new Request("https://loom-flame-alpha.vercel.app/api/admin/cms/sheets-export", {
+            method: "GET",
+            headers: { "x-webhook-secret": "pull-export-secret" },
+          }),
+        );
+        expect(exportRes.status).toBe(200);
+        const exportJson = (await exportRes.json()) as {
+          success: boolean;
+          users: unknown[];
+          videos: unknown[];
+          submissions: unknown[];
+        };
+        expect(exportJson.success).toBe(true);
+        expect(Array.isArray(exportJson.users)).toBe(true);
+        expect(Array.isArray(exportJson.videos)).toBe(true);
+        expect(Array.isArray(exportJson.submissions)).toBe(true);
+      } finally {
+        if (previousWebhookSecret === undefined) delete process.env["GOOGLE_SHEETS_WEBHOOK_SECRET"];
+        else process.env["GOOGLE_SHEETS_WEBHOOK_SECRET"] = previousWebhookSecret;
+      }
     } finally {
       vi.unstubAllGlobals();
       if (previousUrl === undefined) delete process.env["GOOGLE_SHEETS_WEBHOOK_URL"];

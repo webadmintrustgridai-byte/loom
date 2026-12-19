@@ -8,12 +8,7 @@ import {
   MIN_ASSIGNMENT_DURATION_SEC,
   SCREENING_ASSIGNMENTS,
 } from "@/lib/assignments";
-
-function validWebmBytes(size = 2048) {
-  const bytes = new Uint8Array(size);
-  bytes.set([0x1a, 0x45, 0xdf, 0xa3]);
-  return bytes;
-}
+import { asUser, buildWebm } from "./helpers";
 
 describe("TRUSTGRID Complete College Internship Screening Master E2E (Module 10)", () => {
   it("verifies five assessment topics, 2–3 minute limits, question timing, and Speech Analytics formulas", () => {
@@ -128,7 +123,7 @@ describe("TRUSTGRID Complete College Internship Screening Master E2E (Module 10)
     for (let i = 0; i < SCREENING_ASSIGNMENTS.length; i++) {
       const a = SCREENING_ASSIGNMENTS[i]!;
       const fd = new FormData();
-      fd.append("file", new Blob([validWebmBytes()], { type: "video/webm" }), `${a.id}.webm`);
+      fd.append("file", new Blob([buildWebm(150)], { type: "video/webm" }), `${a.id}.webm`);
       fd.append("title", `${a.title} — Student One`);
       fd.append("assignmentId", a.id);
       fd.append("assignmentTitle", a.title);
@@ -141,16 +136,16 @@ describe("TRUSTGRID Complete College Internship Screening Master E2E (Module 10)
         const tooShort = new FormData();
         tooShort.append(
           "file",
-          new Blob(["short-video"], { type: "video/webm" }),
+          new Blob([buildWebm(100)], { type: "video/webm" }),
           `${a.id}-short.webm`,
         );
         tooShort.append("assignmentId", a.id);
-        tooShort.append("durationSec", "119");
+        tooShort.append("durationSec", "150");
         tooShort.append("consent", "true");
         const shortResponse = await handleApiRequest(
           new Request("http://localhost/api/videos/upload", {
             method: "POST",
-            headers: { cookie: s1Cookie },
+            headers: { cookie: s1Cookie, origin: "http://localhost" },
             body: tooShort,
           }),
         );
@@ -159,16 +154,16 @@ describe("TRUSTGRID Complete College Internship Screening Master E2E (Module 10)
         const tooLong = new FormData();
         tooLong.append(
           "file",
-          new Blob(["long-video"], { type: "video/webm" }),
+          new Blob([buildWebm(200)], { type: "video/webm" }),
           `${a.id}-long.webm`,
         );
         tooLong.append("assignmentId", a.id);
-        tooLong.append("durationSec", "181");
+        tooLong.append("durationSec", "150");
         tooLong.append("consent", "true");
         const longResponse = await handleApiRequest(
           new Request("http://localhost/api/videos/upload", {
             method: "POST",
-            headers: { cookie: s1Cookie },
+            headers: { cookie: s1Cookie, origin: "http://localhost" },
             body: tooLong,
           }),
         );
@@ -178,7 +173,7 @@ describe("TRUSTGRID Complete College Internship Screening Master E2E (Module 10)
       const upRes = await handleApiRequest(
         new Request("http://localhost/api/videos/upload", {
           method: "POST",
-          headers: { cookie: s1Cookie },
+          headers: { cookie: s1Cookie, origin: "http://localhost" },
           body: fd,
         }),
       );
@@ -203,7 +198,7 @@ describe("TRUSTGRID Complete College Internship Screening Master E2E (Module 10)
 
     // Student 2 submits only Assignment 1 (leaving 3 pending)
     const fd2 = new FormData();
-    fd2.append("file", new Blob([validWebmBytes()], { type: "video/webm" }), "s2-a1.webm");
+    fd2.append("file", new Blob([buildWebm(150)], { type: "video/webm" }), "s2-a1.webm");
     fd2.append("title", "Personal Introduction & Core Strengths — Student Two");
     fd2.append("assignmentId", "assignment-1");
     fd2.append("assignmentTitle", "Personal Introduction & Core Strengths");
@@ -215,7 +210,7 @@ describe("TRUSTGRID Complete College Internship Screening Master E2E (Module 10)
     const s2Up = await handleApiRequest(
       new Request("http://localhost/api/videos/upload", {
         method: "POST",
-        headers: { "x-user-id": s2.id },
+        headers: { ...asUser(s2.id) },
         body: fd2,
       }),
     );
@@ -233,7 +228,7 @@ describe("TRUSTGRID Complete College Internship Screening Master E2E (Module 10)
     const crossStudentRes = await handleApiRequest(
       new Request(`http://localhost/api/videos/${s2VideoId}`, {
         method: "GET",
-        headers: { "x-user-id": s1.id },
+        headers: { ...asUser(s1.id) },
       }),
     );
     expect(crossStudentRes.status).toBe(403);
@@ -242,7 +237,7 @@ describe("TRUSTGRID Complete College Internship Screening Master E2E (Module 10)
     const studentAdminRes = await handleApiRequest(
       new Request("http://localhost/api/admin/screening-summary", {
         method: "GET",
-        headers: { "x-user-id": s1.id },
+        headers: { ...asUser(s1.id) },
       }),
     );
     expect(studentAdminRes.status).toBe(403);
@@ -266,24 +261,12 @@ describe("TRUSTGRID Complete College Internship Screening Master E2E (Module 10)
     );
     expect(summaryRes.status).toBe(200);
     const summary = (await summaryRes.json()) as {
-      stats: {
-        totalStudents: number;
-        totalExpectedSubmissions: number;
-        totalSubmissions: number;
-        completedAssignments: number;
-        completedStudents: number;
-        pendingAssignments: number;
-      };
+      stats: { totalStudents: number; totalExpectedSubmissions: number };
       students: Array<{
         id: string;
         completedCount: number;
         overallStatus: string;
-        assignments: Record<string, { status: string; videoId?: string }>;
-      }>;
-      videos: Array<{
-        ownerId: string;
-        assignmentId?: string;
-        cmsMediaId?: string;
+        assignments: Record<string, { status: string; videoId: string }>;
       }>;
     };
 
@@ -291,26 +274,27 @@ describe("TRUSTGRID Complete College Internship Screening Master E2E (Module 10)
     expect(summary.stats.totalExpectedSubmissions).toBe(summary.stats.totalStudents * 5);
     const st1Row = summary.students.find((s) => s.id === s1.id);
     const st2Row = summary.students.find((s) => s.id === s2.id);
-    const expectedS1Completed = summary.videos.filter(
-      (video) => video.ownerId === s1.id && video.assignmentId && video.cmsMediaId,
-    ).length;
-    const expectedS2Completed = summary.videos.filter(
-      (video) => video.ownerId === s2.id && video.assignmentId && video.cmsMediaId,
-    ).length;
-    expect(st1Row?.completedCount).toBe(expectedS1Completed);
-    expect(st2Row?.completedCount).toBe(expectedS2Completed);
-    expect(st2Row?.overallStatus).toBe("In Progress");
-    expect(st2Row?.assignments["assignment-2"]?.status).toBe("Pending");
-    expect(st2Row?.assignments["assignment-5"]?.status).toBe("Pending");
-
-    // Cleanup test videos
-    for (const item of createdVideoIds) {
-      await handleApiRequest(
-        new Request(`http://localhost/api/videos/${item.id}`, {
-          method: "DELETE",
-          headers: { "x-user-id": item.ownerId },
-        }),
+    for (const row of [st1Row, st2Row]) {
+      const completed = Object.values(row?.assignments ?? {}).filter(
+        (topic) => topic.status === "Completed",
       );
+      expect(row?.completedCount).toBe(completed.length);
+    }
+    expect(st2Row?.overallStatus).toBe("In Progress");
+    expect(Object.keys(st2Row?.assignments ?? {})).toEqual(["assignment-1"]);
+    expect(st2Row?.assignments["assignment-1"]?.videoId).toBe(s2VideoId);
+
+    // Students cannot remove evidence under review; a Super Admin can.
+    for (const item of createdVideoIds) {
+      const remove = (userId: string) =>
+        handleApiRequest(
+          new Request(`http://localhost/api/videos/${item.id}`, {
+            method: "DELETE",
+            headers: asUser(userId),
+          }),
+        );
+      expect((await remove(item.ownerId)).status).toBe(403);
+      expect((await remove("u-1")).status).toBe(200);
     }
   });
 });

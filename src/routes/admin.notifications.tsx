@@ -38,7 +38,7 @@ function AdminNotificationsPage() {
 
       {notifications.length === 0 ? (
         <div className="rounded-3xl border border-dashed border-slate-200 bg-white p-12 text-center">
-          <Bell className="mx-auto h-8 w-8 text-slate-400" />
+          <Bell className="mx-auto h-8 w-8 text-slate-600" />
           <p className="mt-3 text-sm font-bold text-slate-900">No alerts yet</p>
         </div>
       ) : (
@@ -54,7 +54,7 @@ function AdminNotificationsPage() {
                 <div>
                   <h2 className="text-sm font-bold text-slate-900">{n.title}</h2>
                   <p className="mt-1 text-xs text-slate-700">{n.message}</p>
-                  <p className="mt-1 text-[11px] text-slate-400">
+                  <p className="mt-1 text-[11px] text-slate-600">
                     {new Date(n.createdAt).toLocaleString()}
                   </p>
                 </div>
@@ -84,7 +84,7 @@ function AdminNotificationsPage() {
                     <button
                       type="button"
                       onClick={() => void markNotificationRead(n.id)}
-                      className="text-xs font-semibold text-slate-500 hover:text-slate-900"
+                      className="text-xs font-semibold text-slate-600 hover:text-slate-900"
                     >
                       Mark read
                     </button>

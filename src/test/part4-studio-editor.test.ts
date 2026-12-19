@@ -18,6 +18,7 @@ import {
   type EditorProjectState,
   type VideoTrackClip,
 } from "../lib/video-editor-engine";
+import { asUser } from "./helpers";
 
 function makeClip(id: string, durationSec: number, startSec = 0): VideoTrackClip {
   return {
@@ -184,7 +185,7 @@ describe("Part 4: Studio Overlays, Attire & Multitrack Video/Audio Editor", () =
     const { handleApiRequest } = await import("../server/api");
 
     const statusRes = await handleApiRequest(
-      new Request("http://localhost/api/editor/ffmpeg-status"),
+      new Request("http://localhost/api/editor/ffmpeg-status", { headers: asUser("u-1") }),
     );
     expect(statusRes.status).toBe(200);
     const statusJson = (await statusRes.json()) as { ffmpegAvailable: boolean };
@@ -193,7 +194,7 @@ describe("Part 4: Studio Overlays, Attire & Multitrack Video/Audio Editor", () =
     const createRes = await handleApiRequest(
       new Request("http://localhost/api/videos", {
         method: "POST",
-        headers: { "Content-Type": "application/json", "x-user-id": "u-1" },
+        headers: { "Content-Type": "application/json", ...asUser("u-1") },
         body: JSON.stringify({ title: "FFmpeg Auth Test", durationSec: 12 }),
       }),
     );
@@ -202,7 +203,7 @@ describe("Part 4: Studio Overlays, Attire & Multitrack Video/Audio Editor", () =
     const forbiddenRes = await handleApiRequest(
       new Request("http://localhost/api/editor/process", {
         method: "POST",
-        headers: { "Content-Type": "application/json", "x-user-id": "u-999" },
+        headers: { "Content-Type": "application/json", ...asUser("u-4") },
         body: JSON.stringify({ videoId: video.id, op: "trim", startSec: 0, endSec: 5 }),
       }),
     );

@@ -139,3 +139,42 @@
     font-family: var(--font-sans);
   }
 }
+
+/* Outside any layer so it also wins over utility classes such as outline-none. */
+:where(a, button, input, select, textarea, summary, video, [role="button"], [role="radio"]):focus-visible {
+  outline: 2px solid #4338ca;
+  outline-offset: 2px;
+}
+.bg-slate-950 :where(a, button, input, select):focus-visible {
+  outline-color: #c7d2fe;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+dialog.tg-confirm-dialog {
+  margin: auto;
+  border: 1px solid rgb(226 232 240);
+  border-radius: 1rem;
+  background-color: #ffffff;
+  color: rgb(15 23 42);
+  padding: 0;
+  max-width: min(28rem, calc(100vw - 2rem));
+  width: 100%;
+  box-shadow: 0 25px 50px -12px rgb(15 23 42 / 0.25);
+  overscroll-behavior: contain;
+}
+
+dialog.tg-confirm-dialog::backdrop {
+  background-color: rgb(15 23 42 / 0.45);
+  backdrop-filter: blur(4px);
+  overscroll-behavior: contain;
+}

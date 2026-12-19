@@ -18,7 +18,11 @@ import {
   XCircle,
 } from "lucide-react";
 import { toast } from "sonner";
-import { apiFetch } from "../lib/csrf-fetch";
+import { LoadingPanel, Notice } from "../components/feedback";
+import { CmsLink, StatusBadge } from "../components/status-badge";
+import { statusLabel } from "../lib/utils";
+import { requestJson } from "../lib/csrf-fetch";
+import type { ReviewHistoryItem } from "../lib/student-store";
 import { formatDuration } from "../lib/videos";
 
 export const Route = createFileRoute("/admin/reviews/$submissionId")({
@@ -63,27 +67,25 @@ type AdminSubmissionDetail = {
     text: string;
     createdAt: string;
   }>;
-  reviewHistory: Array<{
-    id: string;
-    action: string;
-    fromStatus: string;
-    toStatus: string;
-    actorName: string;
-    comments?: string;
-    createdAt: string;
-  }>;
-  transcript?: Array<{ text: string; startSec: number; endSec: number }>;
-  speechAnalytics?: {
-    clarityScore?: number;
-    speakingPaceWpm?: number;
-    confidenceScore?: number;
-  };
+  reviewHistory: ReviewHistoryItem[];
+  transcript?: Array<{ time: number; text: string }>;
 };
+
+const ACTION_DONE = {
+  start_review: "Review started.",
+  approve: "Submission approved. The student is being notified.",
+  reject: "Submission rejected. The student is being notified.",
+  request_reupload: "New video requested. The student is being notified.",
+  hold: "Submission put on hold.",
+  escalate: "Submission escalated.",
+  note: "Note added.",
+} as const;
 
 function AdminSubmissionReviewDetailPage() {
   const { submissionId } = Route.useParams();
   const [sub, setSub] = useState<AdminSubmissionDetail | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [comments, setComments] = useState("");
   const [rejectionReason, setRejectionReason] = useState("");
   const [internalNote, setInternalNote] = useState("");
@@ -91,18 +93,12 @@ function AdminSubmissionReviewDetailPage() {
   const videoRef = useRef<HTMLVideoElement | null>(null);
 
   const loadDetail = useCallback(async () => {
-    setLoading(true);
-    try {
-      const res = await fetch(`/api/admin/submissions/${encodeURIComponent(submissionId)}`, {
-        credentials: "include",
-      });
-      if (res.ok) {
-        const data = (await res.json()) as { submission?: AdminSubmissionDetail };
-        if (data.submission) setSub(data.submission);
-      }
-    } finally {
-      setLoading(false);
-    }
+    const result = await requestJson<{ submission: AdminSubmissionDetail }>(
+      `/api/admin/submissions/${encodeURIComponent(submissionId)}`,
+    );
+    if (result.ok) setSub(result.data.submission);
+    setLoadError(result.ok ? null : result.error);
+    setLoading(false);
   }, [submissionId]);
 
   useEffect(() => {
@@ -127,66 +123,52 @@ function AdminSubmissionReviewDetailPage() {
     }
 
     setActing(true);
-    try {
-      const res = await apiFetch(
-        `/api/admin/submissions/${encodeURIComponent(submissionId)}/review`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            action,
-            comments: comments.trim() || undefined,
-            rejectionReason: rejectionReason.trim() || undefined,
-            internalNote: internalNote.trim() || undefined,
-          }),
+    const result = await requestJson(
+      `/api/admin/submissions/${encodeURIComponent(submissionId)}/review`,
+      {
+        method: "POST",
+        body: {
+          action,
+          ...(action === "note" ? {} : { comments: comments.trim() || undefined }),
+          ...(action === "reject" ? { rejectionReason: rejectionReason.trim() || undefined } : {}),
+          ...(action === "note" ? { internalNote: internalNote.trim() } : {}),
         },
-      );
-      const data = (await res.json().catch(() => ({}))) as {
-        success?: boolean;
-        error?: string;
-      };
-      if (!res.ok || !data.success) {
-        toast.error(data.error || "Could not apply review update.");
-        return;
-      }
-      toast.success(`Review action "${action}" applied.`);
-      if (action === "note") setInternalNote("");
-      await loadDetail();
-    } finally {
-      setActing(false);
+      },
+    );
+    setActing(false);
+    if (!result.ok) {
+      toast.error(result.error);
+      if (result.status === 409) void loadDetail();
+      return;
     }
+    toast.success(ACTION_DONE[action]);
+    if (action === "note") setInternalNote("");
+    else {
+      setComments("");
+      setRejectionReason("");
+    }
+    await loadDetail();
   };
 
   const retryCmsSync = async () => {
     setActing(true);
-    try {
-      const res = await apiFetch(
-        `/api/admin/submissions/${encodeURIComponent(submissionId)}/cms-sync`,
-        { method: "POST" },
-      );
-      const data = (await res.json().catch(() => ({}))) as {
-        success?: boolean;
-        cmsUrl?: string;
-        error?: string;
-      };
-      if (!res.ok || !data.success) {
-        toast.error(data.error || "CMS sync failed.");
-        return;
-      }
-      toast.success("Synced to CMS", { description: data.cmsUrl });
-      await loadDetail();
-    } finally {
-      setActing(false);
-    }
+    const result = await requestJson(
+      `/api/admin/submissions/${encodeURIComponent(submissionId)}/cms-sync`,
+      { method: "POST" },
+    );
+    setActing(false);
+    if (result.ok) toast.success("Published to the CMS.");
+    else toast.error(result.error);
+    await loadDetail();
   };
 
-  if (loading || !sub) {
+  if (loading) return <LoadingPanel label="Loading submission…" />;
+  if (!sub) {
     return (
-      <div className="rounded-3xl border border-slate-200 bg-white p-12 text-center text-sm text-slate-500">
-        Loading submission workspace...
-      </div>
+      <Notice onRetry={() => void loadDetail()}>{loadError ?? "Submission not found."}</Notice>
     );
   }
+  const decided = ["Approved", "Rejected", "Reupload Required"].includes(sub.reviewStatus);
 
   return (
     <div className="space-y-6">
@@ -198,9 +180,7 @@ function AdminSubmissionReviewDetailPage() {
           <ArrowLeft className="h-4 w-4" />
           Back to Review Queue
         </Link>
-        <span className="rounded-full border border-indigo-200 bg-indigo-50 px-3 py-1 text-xs font-bold text-indigo-700">
-          Status: {sub.reviewStatus}
-        </span>
+        <StatusBadge status={sub.reviewStatus} />
       </div>
 
       <div className="grid gap-6 lg:grid-cols-12">
@@ -220,7 +200,7 @@ function AdminSubmissionReviewDetailPage() {
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h1 className="text-xl font-bold text-slate-900">{sub.title}</h1>
-                <p className="mt-1 text-xs text-slate-500">
+                <p className="mt-1 text-xs text-slate-600">
                   File: {sub.fileName} · {formatDuration(sub.durationSec)} ·{" "}
                   {(sub.fileSizeBytes / (1024 * 1024)).toFixed(2)} MB · Uploaded{" "}
                   {new Date(sub.uploadTimestamp).toLocaleString()}
@@ -242,21 +222,10 @@ function AdminSubmissionReviewDetailPage() {
 
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-100 bg-slate-50 px-3.5 py-2.5 text-xs">
               <div className="min-w-0">
-                <span className="font-semibold text-slate-700">WordPress CMS Link: </span>
-                {sub.cmsUrl ? (
-                  <a
-                    href={sub.cmsUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="inline-flex items-center gap-1 font-semibold text-indigo-600 hover:underline break-all"
-                  >
-                    {sub.cmsUrl}
-                    <ExternalLink className="h-3 w-3 shrink-0" />
-                  </a>
-                ) : (
-                  <span className="text-amber-700">
-                    {sub.cmsSyncStatus} {sub.cmsSyncError ? `(${sub.cmsSyncError})` : ""}
-                  </span>
+                <span className="font-semibold text-slate-700">WordPress page: </span>
+                <CmsLink url={sub.cmsEntryId ? sub.cmsUrl : undefined} status={sub.cmsSyncStatus} />
+                {sub.cmsSyncError && (
+                  <p className="mt-1 break-words text-amber-900">{sub.cmsSyncError}</p>
                 )}
               </div>
               <button
@@ -271,6 +240,22 @@ function AdminSubmissionReviewDetailPage() {
             </div>
           </div>
 
+          {sub.transcript && sub.transcript.length > 0 && (
+            <details className="rounded-2xl border border-slate-200 bg-white p-5">
+              <summary className="cursor-pointer text-sm font-bold text-slate-900">
+                Transcript
+              </summary>
+              <ol className="mt-3 max-h-64 space-y-1.5 overflow-y-auto text-xs text-slate-700">
+                {sub.transcript.map((segment, index) => (
+                  <li key={index} className="flex gap-3">
+                    <span className="font-mono text-slate-600">{formatDuration(segment.time)}</span>
+                    {segment.text}
+                  </li>
+                ))}
+              </ol>
+            </details>
+          )}
+
           {/* Review History */}
           <div className="rounded-2xl border border-slate-200 bg-white p-5 space-y-3">
             <h2 className="text-sm font-bold text-slate-900">Audit &amp; Review Timeline</h2>
@@ -282,11 +267,19 @@ function AdminSubmissionReviewDetailPage() {
                 >
                   <div>
                     <p className="font-semibold text-slate-900">
-                      {h.fromStatus} -&gt; {h.toStatus} ({h.actorName})
+                      {h.action === "note"
+                        ? "Internal note"
+                        : h.previousStatus === h.newStatus
+                          ? statusLabel(h.newStatus)
+                          : `${statusLabel(h.previousStatus)} → ${statusLabel(h.newStatus)}`}{" "}
+                      <span className="font-normal text-slate-600">by {h.reviewerName}</span>
                     </p>
+                    {h.rejectionReason && (
+                      <p className="mt-0.5 text-slate-600">Reason: {h.rejectionReason}</p>
+                    )}
                     {h.comments && <p className="mt-0.5 text-slate-600">{h.comments}</p>}
                   </div>
-                  <span className="text-[11px] text-slate-400 shrink-0">
+                  <span className="text-[11px] text-slate-600 shrink-0">
                     {new Date(h.createdAt).toLocaleString()}
                   </span>
                 </div>
@@ -299,25 +292,25 @@ function AdminSubmissionReviewDetailPage() {
         <div className="lg:col-span-5 space-y-5">
           {/* Student Details */}
           <div className="rounded-3xl border border-slate-200 bg-white p-5 shadow-xs space-y-3">
-            <h2 className="text-xs font-bold uppercase tracking-wider text-slate-500">
+            <h2 className="text-xs font-bold uppercase tracking-wider text-slate-600">
               Candidate Details
             </h2>
             <div className="space-y-2 text-xs">
               <div className="flex items-center gap-2 text-slate-900 font-semibold">
-                <User className="h-4 w-4 text-slate-400" />
+                <User className="h-4 w-4 text-slate-600" />
                 {sub.studentName}
               </div>
               <div className="flex items-center gap-2 text-slate-700">
-                <Hash className="h-4 w-4 text-slate-400" />
+                <Hash className="h-4 w-4 text-slate-600" />
                 {sub.year && sub.semester ? `${sub.year} · ${sub.semester} · ` : ""}
                 Ref #{sub.applicationNumber} · Resubmissions: {sub.resubmissionCount}
               </div>
               <div className="flex items-center gap-2 text-slate-700">
-                <Mail className="h-4 w-4 text-slate-400" />
+                <Mail className="h-4 w-4 text-slate-600" />
                 {sub.studentEmail}
               </div>
               <div className="flex items-center gap-2 text-slate-700">
-                <Phone className="h-4 w-4 text-slate-400" />
+                <Phone className="h-4 w-4 text-slate-600" />
                 {sub.studentPhone || "Not provided"}
               </div>
             </div>
@@ -325,40 +318,55 @@ function AdminSubmissionReviewDetailPage() {
 
           {/* Review Action Studio */}
           <div className="rounded-3xl border border-slate-200 bg-white p-5 shadow-xs space-y-4">
-            <h2 className="text-xs font-bold uppercase tracking-wider text-slate-500">
+            <h2 className="text-xs font-bold uppercase tracking-wider text-slate-600">
               Review Actions
             </h2>
 
             <div>
-              <label className="block text-xs font-semibold text-slate-700">
-                Student Feedback / Decision Comments
+              <label
+                htmlFor="review-comments"
+                className="block text-xs font-semibold text-slate-700"
+              >
+                Feedback for the student
               </label>
               <textarea
+                id="review-comments"
+                maxLength={5000}
                 rows={3}
                 value={comments}
                 onChange={(e) => setComments(e.target.value)}
-                placeholder="Write constructive feedback visible to the student (required for re-upload requests)..."
+                placeholder="Required when you request a new video"
                 className="mt-1.5 w-full rounded-xl border border-slate-200 px-3 py-2 text-xs outline-none focus:border-indigo-500"
               />
             </div>
 
             <div>
-              <label className="block text-xs font-semibold text-slate-700">
-                Rejection Reason (if rejecting)
+              <label
+                htmlFor="review-rejection"
+                className="block text-xs font-semibold text-slate-700"
+              >
+                Reason, if you reject it
               </label>
               <input
+                id="review-rejection"
+                maxLength={2000}
                 type="text"
                 value={rejectionReason}
                 onChange={(e) => setRejectionReason(e.target.value)}
-                placeholder="e.g. Audio unintelligible or wrong topic covered"
+                placeholder="e.g. the audio is unclear or the wrong topic was covered"
                 className="mt-1.5 w-full rounded-xl border border-slate-200 px-3 py-2 text-xs outline-none focus:border-rose-500"
               />
             </div>
 
-            <div className="grid grid-cols-2 gap-2">
+            {decided && (
+              <p className="rounded-xl bg-slate-50 p-3 text-xs text-slate-700">
+                This submission is already decided. Choose “In Review” to reopen it first.
+              </p>
+            )}
+            <div className="grid grid-cols-2 gap-2 [&>button:disabled]:cursor-not-allowed [&>button:disabled]:opacity-50">
               <button
                 type="button"
-                disabled={acting}
+                disabled={acting || sub.reviewStatus === "In Review"}
                 onClick={() => void performReviewAction("start_review")}
                 className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-blue-200 bg-blue-50 px-3 py-2.5 text-xs font-semibold text-blue-700 hover:bg-blue-100"
               >
@@ -367,25 +375,25 @@ function AdminSubmissionReviewDetailPage() {
               </button>
               <button
                 type="button"
-                disabled={acting}
+                disabled={acting || decided}
                 onClick={() => void performReviewAction("approve")}
-                className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-2.5 text-xs font-semibold text-white hover:bg-emerald-700"
+                className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-emerald-700 px-3 py-2.5 text-xs font-semibold text-white hover:bg-emerald-800"
               >
                 <CheckCircle2 className="h-3.5 w-3.5" />
                 Approve
               </button>
               <button
                 type="button"
-                disabled={acting}
+                disabled={acting || decided}
                 onClick={() => void performReviewAction("request_reupload")}
-                className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-amber-500 px-3 py-2.5 text-xs font-semibold text-white hover:bg-amber-600"
+                className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-amber-700 px-3 py-2.5 text-xs font-semibold text-white hover:bg-amber-800"
               >
                 <RefreshCw className="h-3.5 w-3.5" />
                 Request Re-upload
               </button>
               <button
                 type="button"
-                disabled={acting}
+                disabled={acting || decided}
                 onClick={() => void performReviewAction("reject")}
                 className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-rose-600 px-3 py-2.5 text-xs font-semibold text-white hover:bg-rose-700"
               >
@@ -394,7 +402,7 @@ function AdminSubmissionReviewDetailPage() {
               </button>
               <button
                 type="button"
-                disabled={acting}
+                disabled={acting || decided}
                 onClick={() => void performReviewAction("hold")}
                 className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
               >
@@ -403,7 +411,7 @@ function AdminSubmissionReviewDetailPage() {
               </button>
               <button
                 type="button"
-                disabled={acting}
+                disabled={acting || decided}
                 onClick={() => void performReviewAction("escalate")}
                 className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-purple-200 bg-purple-50 px-3 py-2 text-xs font-semibold text-purple-700 hover:bg-purple-100"
               >
@@ -416,10 +424,10 @@ function AdminSubmissionReviewDetailPage() {
           {/* Internal Notes (Never shown to students) */}
           <div className="rounded-3xl border border-slate-200 bg-white p-5 shadow-xs space-y-3">
             <div className="flex items-center justify-between">
-              <h2 className="text-xs font-bold uppercase tracking-wider text-slate-500">
+              <h2 className="text-xs font-bold uppercase tracking-wider text-slate-600">
                 Internal Reviewer Notes
               </h2>
-              <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-amber-700">
+              <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-700">
                 <AlertTriangle className="h-3 w-3" />
                 Staff Only
               </span>
@@ -428,9 +436,11 @@ function AdminSubmissionReviewDetailPage() {
             <div className="flex gap-2">
               <input
                 type="text"
+                aria-label="Internal note"
+                maxLength={5000}
                 value={internalNote}
                 onChange={(e) => setInternalNote(e.target.value)}
-                placeholder="Add private evaluation note..."
+                placeholder="Add a private evaluation note…"
                 className="flex-1 rounded-xl border border-slate-200 px-3 py-2 text-xs outline-none focus:border-indigo-500"
               />
               <button
@@ -445,14 +455,14 @@ function AdminSubmissionReviewDetailPage() {
             </div>
 
             {!sub.internalNotes || sub.internalNotes.length === 0 ? (
-              <p className="text-xs text-slate-400">No internal notes recorded yet.</p>
+              <p className="text-xs text-slate-600">No internal notes recorded yet.</p>
             ) : (
               <div className="space-y-2 max-h-48 overflow-y-auto">
                 {sub.internalNotes.map((n) => (
                   <div key={n.id} className="rounded-xl bg-amber-50/70 p-2.5 text-xs">
                     <p className="font-semibold text-slate-900">
                       {n.authorName}{" "}
-                      <span className="font-normal text-slate-500">
+                      <span className="font-normal text-slate-600">
                         · {new Date(n.createdAt).toLocaleString()}
                       </span>
                     </p>

@@ -5,6 +5,7 @@ import { canViewVideo } from "./auth";
 import { getVideoById } from "./db";
 import { isSuperAdmin, recordActivityLog } from "./enterprise";
 import type { VideoAuthor, VideoRecord } from "./types";
+import { getDefaultDataFilePath, readJsonFileSync, writeJsonFileSync } from "./json-persistence";
 
 const FILLER_REGEX = /\b(um+|uh+|like|you know|basically|actually|literally|sort of|kind of)\b/gi;
 const STOP_WORDS = new Set([
@@ -117,29 +118,17 @@ export type AnalyticsReportRecord = {
 
 function getAnalyticsDbPath(): string {
   return (
-    process.env["ANALYTICS_REPORTS_FILE"] ||
-    path.join(process.cwd(), "data", "analytics-reports-db.json")
+    process.env["ANALYTICS_REPORTS_FILE"] || getDefaultDataFilePath("analytics-reports-db.json")
   );
 }
 
 function loadReports(): AnalyticsReportRecord[] {
-  try {
-    const file = getAnalyticsDbPath();
-    if (!fs.existsSync(file)) return [];
-    const parsed = JSON.parse(fs.readFileSync(file, "utf-8"));
-    return Array.isArray(parsed) ? (parsed as AnalyticsReportRecord[]) : [];
-  } catch {
-    return [];
-  }
+  const parsed = readJsonFileSync(getAnalyticsDbPath(), "analytics reports");
+  return Array.isArray(parsed) ? (parsed as AnalyticsReportRecord[]) : [];
 }
 
 function saveReports(reports: AnalyticsReportRecord[]): void {
-  const file = getAnalyticsDbPath();
-  const dir = path.dirname(file);
-  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-  const tmp = `${file}.tmp.${Date.now()}`;
-  fs.writeFileSync(tmp, JSON.stringify(reports, null, 2), "utf-8");
-  fs.renameSync(tmp, file);
+  writeJsonFileSync(getAnalyticsDbPath(), reports, "analytics reports");
 }
 
 export function computeSpeechAnalytics(video: VideoRecord): SpeechAnalyticsMeasured {

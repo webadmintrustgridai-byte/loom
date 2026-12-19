@@ -1,5 +1,3 @@
-import fs from "node:fs";
-import path from "node:path";
 import crypto from "node:crypto";
 import type {
   NotificationChannel,
@@ -8,15 +6,21 @@ import type {
   PortalRole,
   SubmissionRecord,
 } from "./types";
+import { fetchWithTimeout, runInBackground } from "./background";
 import { escapeHtml } from "./security";
+import { statusLabel } from "../lib/utils";
 import { listRegisteredUsers, getEffectivePortalRole } from "./users";
 import { syncNotificationToGoogleSheets } from "./sheets";
-import { getFileMtimeMs, writeJsonFileSync } from "./json-persistence";
+import {
+  getDefaultDataFilePath,
+  getFileMtimeMs,
+  readJsonFileSync,
+  writeJsonFileSync,
+} from "./json-persistence";
 
 function getNotificationsDbPath(): string {
   return (
-    process.env["NOTIFICATIONS_DATABASE_FILE"] ||
-    path.join(process.cwd(), "data", "notifications-db.json")
+    process.env["NOTIFICATIONS_DATABASE_FILE"] || getDefaultDataFilePath("notifications-db.json")
   );
 }
 
@@ -44,29 +48,12 @@ function publishRealtime(record: NotificationRecord): void {
   }
 }
 
-function ensureDir(filePath: string): void {
-  const dir = path.dirname(filePath);
-  if (!fs.existsSync(dir)) {
-    fs.mkdirSync(dir, { recursive: true });
-  }
-}
-
 function loadNotificationsDb(): void {
   const dbPath = getNotificationsDbPath();
   const currentMtime = getFileMtimeMs(dbPath);
   if (loadedPath === dbPath && loadedMtimeMs === currentMtime) return;
-  ensureDir(dbPath);
-  try {
-    if (fs.existsSync(dbPath)) {
-      const raw = fs.readFileSync(dbPath, "utf-8");
-      const parsed = JSON.parse(raw);
-      cachedNotifications = Array.isArray(parsed) ? (parsed as NotificationRecord[]) : [];
-    } else {
-      cachedNotifications = [];
-    }
-  } catch {
-    cachedNotifications = [];
-  }
+  const parsed = readJsonFileSync(dbPath, "notifications");
+  cachedNotifications = Array.isArray(parsed) ? (parsed as NotificationRecord[]) : [];
   loadedPath = dbPath;
   loadedMtimeMs = currentMtime;
 }
@@ -340,6 +327,8 @@ export async function dispatchEmailMessage(params: {
   subject: string;
   textBody: string;
   htmlBody: string;
+  /** Text version for the Apps Script relay, which also stores it in the spreadsheet. */
+  relayTextBody?: string;
 }): Promise<{ status: "sent" | "queued" | "failed" | "not_configured"; error?: string }> {
   const recipients = params.to.filter((e) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e));
   if (recipients.length === 0) {
@@ -380,7 +369,7 @@ export async function dispatchEmailMessage(params: {
   const resendKey = process.env["RESEND_API_KEY"]?.trim();
   if (resendKey) {
     try {
-      const res = await fetch("https://api.resend.com/emails", {
+      const res = await fetchWithTimeout("https://api.resend.com/emails", {
         method: "POST",
         headers: {
           Authorization: `Bearer ${resendKey}`,
@@ -411,7 +400,7 @@ export async function dispatchEmailMessage(params: {
   const webhookSecret = process.env["GOOGLE_SHEETS_WEBHOOK_SECRET"]?.trim();
   if (webhookUrl && webhookSecret) {
     try {
-      const res = await fetch(webhookUrl, {
+      const res = await fetchWithTimeout(webhookUrl, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -421,7 +410,7 @@ export async function dispatchEmailMessage(params: {
           email: {
             to: recipients,
             subject: params.subject,
-            textBody: params.textBody,
+            textBody: params.relayTextBody ?? params.textBody,
             htmlBody: params.htmlBody,
           },
         }),
@@ -497,12 +486,12 @@ export function createNotification(input: {
   saveNotificationsDb();
   publishRealtime(record);
 
-  void syncNotificationToGoogleSheets(record).catch(() => {});
+  runInBackground("notification row", () => syncNotificationToGoogleSheets(record));
 
   return record;
 }
 
-function formatEmailHtml(
+export function formatEmailHtml(
   title: string,
   lines: string[],
   actionLabel?: string,
@@ -568,7 +557,7 @@ export async function notifyOnSubmissionCreated(
     targetRoles: ["reviewer", "super_admin"],
     eventType: "new_submission",
     title: `New Submission from ${submission.studentName}`,
-    message: `Submission ${submission.submissionId} (${submission.applicationNumber || "No App #"}) submitted at ${new Date(submission.uploadTimestamp).toLocaleString()}. CMS Link: ${cmsLinkDisplay}`,
+    message: `${submission.title} (${submission.applicationNumber || "no application number"}) is ready for review.`,
     submissionId: submission.submissionId,
     videoId: submission.videoId,
     studentName: submission.studentName,
@@ -671,8 +660,8 @@ export async function notifyOnReviewCompleted(
     },
     Escalated: {
       eventType: "review_escalated",
-      title: "Video Submission Escalated for Senior Review",
-      headline: "Your video submission has been escalated to a senior reviewer.",
+      title: "Video Submission Sent for Senior Review",
+      headline: "Your video submission has been passed to a senior reviewer.",
     },
   };
 
@@ -686,7 +675,7 @@ export async function notifyOnReviewCompleted(
     meta.headline,
     `Submission ID: ${submission.submissionId}`,
     `Title: ${submission.title}`,
-    `Review Status: ${submission.reviewStatus}`,
+    `Review Status: ${statusLabel(submission.reviewStatus)}`,
     submission.comments ? `Reviewer Feedback: ${submission.comments}` : "",
     submission.rejectionReason ? `Reason: ${submission.rejectionReason}` : "",
     `View in Student Portal: ${studentLink}`,
@@ -818,13 +807,16 @@ export function listNotificationsForUser(user: {
     }));
 }
 
-export function markNotificationReadForUser(notificationId: string, userId: string): boolean {
-  loadNotificationsDb();
-  const idx = cachedNotifications.findIndex((n) => n.id === notificationId);
-  if (idx === -1) return false;
-  const item = cachedNotifications[idx]!;
-  if (!item.readBy.includes(userId)) {
-    item.readBy.push(userId);
+export function markNotificationReadForUser(
+  notificationId: string,
+  user: Parameters<typeof listNotificationsForUser>[0],
+): boolean {
+  // Someone else's notification is reported as missing, and its state is left alone.
+  const visible = listNotificationsForUser(user).some((n) => n.id === notificationId);
+  const item = visible ? cachedNotifications.find((n) => n.id === notificationId) : undefined;
+  if (!item) return false;
+  if (!item.readBy.includes(user.id)) {
+    item.readBy.push(user.id);
     saveNotificationsDb();
   }
   return true;

@@ -4,7 +4,8 @@ import path from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { getVideoById, updateVideo } from "./db";
-import { getVideoStoragePath, videoFileExists } from "./storage";
+import { runInBackground } from "./background";
+import { videoFileExists, withLocalVideoFile } from "./storage";
 import { generateUniqueId, syncTranscriptToGoogleSheets } from "./sheets";
 import type { SpeechAnalyticsMetrics, TranscriptionStatus } from "./types";
 
@@ -417,7 +418,7 @@ export async function processTranscriptionJob(videoId: string): Promise<{
       };
     }
 
-    if (video.isSample || !videoFileExists(video.storageKey)) {
+    if (video.isSample || !(await videoFileExists(video.storageKey))) {
       const msg = "No stored media binary found for this video.";
       updateVideo(videoId, {
         transcriptionStatus: "Failed",
@@ -436,11 +437,8 @@ export async function processTranscriptionJob(videoId: string): Promise<{
       return { status: "Failed", segments: [], noSpeech: false, error: msg };
     }
 
-    const videoPath = getVideoStoragePath(video.storageKey);
-    const audio = await extractAudioForTranscription(
-      videoPath,
-      video.originalFilename,
-      video.mimeType,
+    const audio = await withLocalVideoFile(video.storageKey, (videoPath) =>
+      extractAudioForTranscription(videoPath, video.originalFilename, video.mimeType),
     );
 
     try {
@@ -509,7 +507,9 @@ export async function processTranscriptionJob(videoId: string): Promise<{
       await audio.cleanup();
     }
   } catch (err) {
-    const message = err instanceof Error ? err.message : "Speech-to-text transcription failed.";
+    // Provider responses can contain account details, so they go to the log, not to the student.
+    console.error(`[transcription] ${videoId} failed:`, err);
+    const message = "Speech-to-text transcription failed. Please try again.";
     const failedAt = new Date().toISOString();
     updateVideo(videoId, {
       transcriptionStatus: "Failed",
@@ -555,19 +555,18 @@ export function enqueueTranscriptionJob(
     transcriptionUpdatedAt: nowIso,
   });
 
-  void syncTranscriptToGoogleSheets("queued", {
-    transcriptId: generateUniqueId("tr"),
-    videoId,
-    userId: video.ownerId,
-    transcriptText: "",
-    language,
-    transcriptionStatus: "Queued",
-    createdAt: nowIso,
+  runInBackground("transcription", async () => {
+    await syncTranscriptToGoogleSheets("queued", {
+      transcriptId: generateUniqueId("tr"),
+      videoId,
+      userId: video.ownerId,
+      transcriptText: "",
+      language,
+      transcriptionStatus: "Queued",
+      createdAt: nowIso,
+    });
+    await processTranscriptionJob(videoId);
   });
-
-  setTimeout(() => {
-    void processTranscriptionJob(videoId);
-  }, 15);
 
   return { queued: true, status: "Queued" };
 }

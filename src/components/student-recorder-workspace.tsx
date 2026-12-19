@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Link } from "@tanstack/react-router";
+import { Link, useBlocker } from "@tanstack/react-router";
 import {
   AlertCircle,
+  AlertTriangle,
   ArrowLeft,
   Camera,
   CameraOff,
+  Lock,
   Maximize2,
   Mic,
   MicOff,
@@ -19,11 +21,16 @@ import {
   Trash2,
 } from "lucide-react";
 import { toast } from "sonner";
-import { MAX_ASSIGNMENT_DURATION_SEC, MIN_ASSIGNMENT_DURATION_SEC } from "../lib/assignments";
+import {
+  isWithinAssignmentDuration,
+  MAX_ASSIGNMENT_DURATION_SEC,
+  type ScreeningAssignment,
+} from "../lib/assignments";
 import { useStudentStore } from "../lib/student-store";
 import { useRecorder, type SourceMode } from "../lib/use-recorder";
 import { captureVideoThumbnail } from "../lib/video-thumbnail";
 import { formatDuration } from "../lib/videos";
+import { EmptyPanel, LoadingPanel, Notice } from "./feedback";
 import { StudentSubmissionForm, type SubmittableVideoAsset } from "./student-submission-form";
 import { VideoRecordingInstructions } from "./video-recording-instructions";
 
@@ -32,37 +39,82 @@ type Props = {
   resubmitSubmissionId?: string | undefined;
 };
 
+/** Checks that a topic can be recorded before asking anyone to speak for three minutes. */
 export function StudentRecorderWorkspace({ assignmentId, resubmitSubmissionId }: Props) {
-  const { user, assignments, submissions } = useStudentStore();
-  const effectiveAssignmentId =
-    assignmentId ||
-    (resubmitSubmissionId
-      ? submissions.find((s) => s.submissionId === resubmitSubmissionId)?.assignmentId
-      : undefined);
-  const assignment = assignments.find((a) => a.id === effectiveAssignmentId);
-
-  const recorder = useRecorder(user?.name || "Student", user?.applicationNumber || "");
-
-  const [mode, setMode] = useState<SourceMode>(() =>
-    recorder.capabilities.getDisplayMediaSupported ? "camera" : "camera",
+  const { assignments, submissions, loadingData } = useStudentStore();
+  const submission = submissions.find((s) =>
+    resubmitSubmissionId
+      ? s.submissionId === resubmitSubmissionId
+      : s.assignmentId === assignmentId,
   );
+  const assignment = assignments.find((a) => a.id === (submission?.assignmentId ?? assignmentId));
+
+  if (loadingData && submissions.length === 0) return <LoadingPanel label="Loading your topic…" />;
+
+  const problem = !assignment
+    ? "This assessment topic does not exist."
+    : submission && !submission.canReplaceVideo
+      ? "You have already submitted a video for this topic."
+      : null;
+  if (!assignment || problem) {
+    return (
+      <EmptyPanel icon={Camera} title={problem ?? ""}>
+        <Link
+          to="/student/dashboard"
+          className="mt-3 inline-flex rounded-xl bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-indigo-700"
+        >
+          Back to dashboard
+        </Link>
+      </EmptyPanel>
+    );
+  }
+  return <RecorderStudio assignment={assignment} resubmitSubmissionId={submission?.submissionId} />;
+}
+
+function RecorderStudio({
+  assignment,
+  resubmitSubmissionId,
+}: {
+  assignment: ScreeningAssignment;
+  resubmitSubmissionId?: string | undefined;
+}) {
+  const { user } = useStudentStore();
+  const effectiveAssignmentId = assignment.id;
+
+  const recorder = useRecorder(user?.name || "Student", user?.applicationNumber || "", {
+    fixedBackgroundImageUrl: "/RIT_background.png",
+  });
+
+  const [mode, setMode] = useState<SourceMode>("camera");
   const [micWanted, setMicWanted] = useState(true);
   const [camWanted, setCamWanted] = useState(true);
-  const [quality, setQuality] = useState<"720p" | "1080p">("720p");
+  const [quality, setQuality] = useState<"720p" | "1080p">("1080p");
+  const [isUploading, setIsUploading] = useState(false);
+  const [confirmAction, setConfirmAction] = useState<"discard" | "retake" | null>(null);
   const [preparationCountdown, setPreparationCountdown] = useState<number | null>(null);
   const [recordingConsent, setRecordingConsent] = useState(false);
+  const [submitted, setSubmitted] = useState(false);
   const [thumbnailUrl, setThumbnailUrl] = useState<string | undefined>(undefined);
   const [countdownNotice, setCountdownNotice] = useState<string | null>(null);
 
   const previewStageRef = useRef<HTMLDivElement | null>(null);
   const directCameraVideoRef = useRef<HTMLVideoElement | null>(null);
   const playbackVideoRef = useRef<HTMLVideoElement | null>(null);
+  const confirmDialogRef = useRef<HTMLDialogElement | null>(null);
   const preparationTimerRef = useRef<number | null>(null);
   const triggeredThresholdsRef = useRef(new Set<number>());
 
   const { status: recorderStatus, elapsed: recorderElapsed, stop: stopRecorder } = recorder;
 
   useEffect(() => {
+    if (
+      (mode === "audio" || mode === "screen" || !camWanted) &&
+      recorder.status === "idle" &&
+      recorder.cameraStream
+    ) {
+      recorder.disableCameraPreview();
+      return;
+    }
     if (
       mode !== "audio" &&
       mode !== "screen" &&
@@ -83,7 +135,7 @@ export function StudentRecorderWorkspace({ assignmentId, resubmitSubmissionId }:
       vid.srcObject = recorder.cameraStream;
       void vid.play().catch(() => {});
     }
-  }, [recorder.cameraStream]);
+  }, [recorder.cameraStream, recorder.status, mode]);
 
   useEffect(() => {
     if (!effectiveAssignmentId) return;
@@ -96,6 +148,41 @@ export function StudentRecorderWorkspace({ assignmentId, resubmitSubmissionId }:
       window.sessionStorage.removeItem("assessment-recording");
     };
   }, [effectiveAssignmentId, recorderStatus]);
+
+  // A refresh or closed tab would lose the recording, because it only exists in this page.
+  const hasUnsavedRecording =
+    recorderStatus === "recording" || recorderStatus === "paused" || (recorder.result !== null && !submitted);
+  const modesLocked =
+    recorderStatus === "recording" || recorderStatus === "paused" || (recorder.result !== null && !submitted) || isUploading;
+
+  useEffect(() => {
+    if (!hasUnsavedRecording) return;
+    const warn = (event: BeforeUnloadEvent) => event.preventDefault();
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [hasUnsavedRecording]);
+
+  const navBlocker = useBlocker({
+    shouldBlockFn: () => hasUnsavedRecording && !isUploading,
+    enableBeforeUnload: false,
+    withResolver: true,
+  });
+
+  const dialogKind: "discard" | "retake" | "leave" | null =
+    confirmAction ?? (navBlocker.status === "blocked" ? "leave" : null);
+
+  useEffect(() => {
+    const dialog = confirmDialogRef.current;
+    if (!dialog) return;
+    if (dialogKind) {
+      if (!dialog.open) {
+        dialog.returnValue = "";
+        dialog.showModal();
+      }
+    } else if (dialog.open) {
+      dialog.close();
+    }
+  }, [dialogKind]);
 
   useEffect(() => {
     if (
@@ -206,14 +293,50 @@ export function StudentRecorderWorkspace({ assignmentId, resubmitSubmissionId }:
     }
   };
 
-  const handleDeleteRecording = () => {
+  const handleCancelDialog = () => {
+    setConfirmAction(null);
+    confirmDialogRef.current?.close();
+    if (navBlocker.status === "blocked") {
+      navBlocker.reset();
+    }
+  };
+
+  const handleConfirmDialog = () => {
+    const kind = dialogKind;
+    setConfirmAction(null);
+    confirmDialogRef.current?.close();
     recorder.reset();
-    toast.success("Recording deleted. Ready to record again.");
+    setSubmitted(false);
+    if (kind === "leave") {
+      if (navBlocker.status === "blocked") {
+        navBlocker.proceed();
+      }
+      return;
+    }
+    if (mode !== "audio" && mode !== "screen" && camWanted && recordingConsent) {
+      void recorder.enableCameraPreview(undefined);
+    }
+    toast.success(
+      kind === "retake"
+        ? "Previous recording cleared. Ready for a new take."
+        : "Recording discarded. Capture modes unlocked.",
+    );
+  };
+
+  const handleDeleteRecording = () => {
+    if (!recorder.result || submitted || isUploading) return;
+    setConfirmAction("discard");
   };
 
   const handleReRecord = () => {
+    if (isUploading) return;
+    if (recorder.result && !submitted) {
+      setConfirmAction("retake");
+      return;
+    }
     recorder.reset();
-    if (mode !== "audio" && mode !== "screen" && camWanted) {
+    setSubmitted(false);
+    if (mode !== "audio" && mode !== "screen" && camWanted && recordingConsent) {
       void recorder.enableCameraPreview(undefined);
     }
   };
@@ -243,20 +366,20 @@ export function StudentRecorderWorkspace({ assignmentId, resubmitSubmissionId }:
     }
     if (recorder.status === "paused") {
       return (
-        <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-500 px-3 py-1 text-xs font-bold text-white">
+        <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-700 px-3 py-1 text-xs font-bold text-white">
           PAUSED
         </span>
       );
     }
     if (recorder.status === "stopped" && recorder.result) {
       return (
-        <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-600 px-3 py-1 text-xs font-bold text-white">
+        <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-700 px-3 py-1 text-xs font-bold text-white">
           PREVIEW READY
         </span>
       );
     }
     return (
-      <span className="inline-flex items-center gap-1.5 rounded-full bg-slate-700 px-3 py-1 text-xs font-semibold text-white">
+      <span className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white/95 px-3 py-1 text-xs font-semibold text-slate-700 shadow-xs">
         STANDBY
       </span>
     );
@@ -268,20 +391,20 @@ export function StudentRecorderWorkspace({ assignmentId, resubmitSubmissionId }:
     icon: typeof Camera;
     disabled?: boolean;
   }> = [
-    { id: "camera", label: "Webcam + Audio", icon: Camera },
-    { id: "audio", label: "Audio Only", icon: Mic },
-    {
-      id: "screen-camera",
-      label: "Screen + Cam",
-      icon: MonitorUp,
-      disabled: !recorder.capabilities.getDisplayMediaSupported,
-    },
+    { id: "camera", label: "Camera", icon: Camera },
     {
       id: "screen",
-      label: "Screen Only",
+      label: "Screen",
       icon: Monitor,
       disabled: !recorder.capabilities.getDisplayMediaSupported,
     },
+    {
+      id: "screen-camera",
+      label: "Camera + Screen",
+      icon: MonitorUp,
+      disabled: !recorder.capabilities.getDisplayMediaSupported,
+    },
+    { id: "audio", label: "Audio Only", icon: Mic },
   ];
 
   const micActive =
@@ -290,29 +413,38 @@ export function StudentRecorderWorkspace({ assignmentId, resubmitSubmissionId }:
       : micWanted;
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+    <section
+      aria-label="DeepMind Video Assessment Recorder"
+      className="relative overflow-hidden rounded-3xl border border-slate-200/90 shadow-sm"
+      style={{
+        backgroundImage: "url('/RIT_background.png')",
+        backgroundSize: "cover",
+        backgroundPosition: "center",
+        backgroundRepeat: "no-repeat",
+      }}
+    >
+      <div className="space-y-5 bg-white/75 p-4 backdrop-blur-[1px] sm:p-6">
+      <div className="flex flex-col gap-3 rounded-2xl border border-slate-200/90 bg-white/90 p-4 shadow-xs backdrop-blur-sm sm:flex-row sm:items-center sm:justify-between sm:p-5">
         <div>
-          <Link
-            to="/student/dashboard"
-            className="mb-2 inline-flex items-center gap-1.5 text-xs font-semibold text-indigo-700 hover:underline"
-          >
-            <ArrowLeft className="h-3.5 w-3.5" />
-            Back to Assessment Dashboard
-          </Link>
+          <div className="mb-2 flex flex-wrap items-center gap-3">
+            <img
+              src="/trustgrid-logo.png"
+              alt="TRUSTGRID.AI"
+              className="h-7 w-auto object-contain"
+            />
+            <span className="h-4 w-px bg-slate-200" aria-hidden="true" />
+            <Link
+              to="/student/dashboard"
+              className="inline-flex items-center gap-1.5 text-xs font-semibold text-indigo-700 hover:underline"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              Back to dashboard
+            </Link>
+          </div>
           <h1 className="text-2xl font-bold tracking-tight text-slate-900">
-            {assignment
-              ? `Video ${assignment.number}: ${assignment.title}`
-              : resubmitSubmissionId
-                ? "Re-record Assessment Video"
-                : "Video Recording Studio"}
+            Video {assignment.number}: {assignment.title}
           </h1>
-          <p className="mt-1 text-sm text-slate-600">
-            Student: <strong>{user?.name || "Student"}</strong> ·{" "}
-            {assignment
-              ? assignment.prompt
-              : "Record a 2–3 minute video using your camera and microphone."}
-          </p>
+          <p className="mt-1 text-sm text-slate-600">{assignment.prompt}</p>
         </div>
         <div className="flex flex-wrap items-center gap-2 self-start">
           <span
@@ -376,8 +508,8 @@ export function StudentRecorderWorkspace({ assignmentId, resubmitSubmissionId }:
               microphone permissions are requested only after I agree.
             </span>
             <span
-              className={`shrink-0 rounded-full px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wide ${
-                recordingConsent ? "bg-emerald-600 text-white" : "bg-indigo-600 text-white"
+              className={`shrink-0 rounded-full px-2.5 py-0.5 text-[11px] font-bold uppercase tracking-wide ${
+                recordingConsent ? "bg-emerald-700 text-white" : "bg-indigo-600 text-white"
               }`}
             >
               {recordingConsent ? "Camera Unlocked" : "Step 1 · Required"}
@@ -390,22 +522,12 @@ export function StudentRecorderWorkspace({ assignmentId, resubmitSubmissionId }:
       {!recorder.capabilities.isSecureContext && (
         <div className="flex items-start gap-2.5 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800">
           <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-          <span>Camera and microphone recording require HTTPS or localhost secure context.</span>
+          <span>Recording only works on a secure (https) address.</span>
         </div>
       )}
 
-      {recorder.error && (
-        <div className="flex items-start gap-2.5 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800">
-          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-          <span>{recorder.error}</span>
-        </div>
-      )}
-
-      {recorder.deviceNotice && (
-        <div className="rounded-2xl border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs text-amber-800">
-          {recorder.deviceNotice}
-        </div>
-      )}
+      {recorder.error && <Notice>{recorder.error}</Notice>}
+      {recorder.deviceNotice && <Notice tone="warning">{recorder.deviceNotice}</Notice>}
 
       <VideoRecordingInstructions />
 
@@ -413,55 +535,81 @@ export function StudentRecorderWorkspace({ assignmentId, resubmitSubmissionId }:
         {/* Stage & Recorder Controls */}
         <div className="lg:col-span-7 space-y-4">
           {/* Capture Mode Pills */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-            {modeButtons.map((btn) => {
-              const Icon = btn.icon;
-              const selected = mode === btn.id;
-              return (
-                <button
-                  key={btn.id}
-                  type="button"
-                  disabled={
-                    btn.disabled || recorder.status === "recording" || recorder.status === "paused"
-                  }
-                  onClick={() => setMode(btn.id)}
-                  className={`flex items-center justify-center gap-2 rounded-2xl border px-3 py-2.5 text-xs font-semibold transition-all ${
-                    selected
-                      ? "border-indigo-600 bg-indigo-600 text-white shadow-sm"
-                      : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
-                  } disabled:opacity-45 disabled:cursor-not-allowed`}
-                >
-                  <Icon className="h-4 w-4 shrink-0" />
-                  <span>{btn.label}</span>
-                </button>
-              );
-            })}
+          <div className="space-y-2 rounded-2xl border border-slate-200/90 bg-white/90 p-3 shadow-xs backdrop-blur-sm">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2" aria-disabled={modesLocked}>
+              {modeButtons.map((btn) => {
+                const Icon = btn.icon;
+                const selected = mode === btn.id;
+                const isDisabled = Boolean(btn.disabled || modesLocked);
+                return (
+                  <button
+                    key={btn.id}
+                    type="button"
+                    disabled={isDisabled}
+                    onClick={() => {
+                      if (submitted && recorder.result) {
+                        recorder.reset();
+                        setSubmitted(false);
+                      }
+                      setMode(btn.id);
+                    }}
+                    className={`flex items-center justify-center gap-2 rounded-2xl border px-3 py-2.5 text-xs font-semibold transition-all ${
+                      selected
+                        ? "border-indigo-600 bg-indigo-600 text-white shadow-sm"
+                        : "border-slate-200 bg-slate-50/90 text-slate-800 hover:bg-white"
+                    } ${modesLocked ? "blur-[1.5px] opacity-45 cursor-not-allowed" : "disabled:opacity-45 disabled:cursor-not-allowed"}`}
+                  >
+                    <Icon className="h-4 w-4 shrink-0" />
+                    <span>{btn.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+            {modesLocked && (
+              <p className="flex items-center gap-2 rounded-xl border border-amber-200 bg-amber-50/95 px-3 py-2 text-xs font-medium text-amber-900">
+                <Lock className="h-3.5 w-3.5 shrink-0 text-amber-700" />
+                {recorder.result && !submitted
+                  ? "Recording modes are locked until you submit or discard your recorded video."
+                  : isUploading
+                    ? "Upload in progress. Recording modes will unlock once submission finishes."
+                    : "Recording modes are locked while recording is active."}
+              </p>
+            )}
           </div>
 
           {!recorder.capabilities.getDisplayMediaSupported && (
-            <p className="text-[11px] text-slate-500">
-              Mobile/iOS Safari supports Webcam + Audio and Audio-Only capture natively; Screen
-              sharing is automatically disabled when unsupported by the device browser.
+            <p className="rounded-xl bg-white/85 px-3 py-1.5 text-[11px] font-medium text-slate-700">
+              Screen sharing is not available in this browser. You can record with your camera or
+              with audio only.
             </p>
           )}
 
           {/* Video / Canvas Stage */}
           <div
             ref={previewStageRef}
-            className="relative overflow-hidden rounded-3xl bg-slate-950 aspect-video shadow-lg border border-slate-800"
+            className="relative overflow-hidden rounded-3xl border border-slate-200/90 bg-gradient-to-br from-white/95 via-slate-50/95 to-indigo-50/90 aspect-video shadow-md"
           >
             {/* Top Status & Duration Bar */}
-            <div className="absolute inset-x-0 top-0 z-20 flex items-center justify-between bg-gradient-to-b from-black/70 to-transparent px-4 py-3">
-              {statusBadge}
+            <div className="absolute inset-x-0 top-0 z-20 flex items-center justify-between bg-gradient-to-b from-white/95 via-white/80 to-transparent px-4 py-3">
+              <div className="flex flex-wrap items-center gap-2">
+                {statusBadge}
+                {(mode === "camera" || mode === "screen-camera") && (
+                  <span className="inline-flex items-center gap-1.5 rounded-full border border-indigo-200 bg-white/95 px-2.5 py-1 text-[11px] font-semibold text-indigo-700 shadow-xs">
+                    {recorder.segmentationStatus === "loading"
+                      ? "Loading RIT Background…"
+                      : "RIT Background Active"}
+                  </span>
+                )}
+              </div>
               <div className="flex items-center gap-2">
                 <span
-                  className={`rounded-full px-3 py-1 font-mono text-xs font-semibold backdrop-blur ${
+                  className={`rounded-full px-3 py-1 font-mono text-xs font-semibold shadow-xs ${
                     effectiveAssignmentId &&
                     !recorder.result &&
                     recorder.status === "recording" &&
                     MAX_ASSIGNMENT_DURATION_SEC - recorder.elapsed <= 10
-                      ? "animate-pulse bg-rose-600/90 text-white"
-                      : "bg-black/60 text-white"
+                      ? "animate-pulse bg-rose-600 text-white"
+                      : "border border-slate-200 bg-white/95 text-slate-900"
                   }`}
                 >
                   {formatDuration(
@@ -479,7 +627,7 @@ export function StudentRecorderWorkspace({ assignmentId, resubmitSubmissionId }:
                   type="button"
                   onClick={handleFullscreenPreview}
                   aria-label="Fullscreen preview"
-                  className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-black/60 text-white hover:bg-black/80"
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-slate-200 bg-white/95 text-slate-700 shadow-xs hover:bg-slate-50"
                 >
                   <Maximize2 className="h-4 w-4" />
                 </button>
@@ -487,14 +635,14 @@ export function StudentRecorderWorkspace({ assignmentId, resubmitSubmissionId }:
             </div>
 
             {preparationCountdown !== null && (
-              <div className="absolute inset-0 z-30 flex flex-col items-center justify-center bg-slate-950/75 text-white backdrop-blur-xs">
-                <span className="text-xs font-bold uppercase tracking-widest text-indigo-300">
+              <div className="absolute inset-0 z-30 flex flex-col items-center justify-center bg-white/85 text-slate-900 backdrop-blur-md">
+                <span className="text-xs font-bold uppercase tracking-widest text-indigo-700">
                   Starting Assessment Recording
                 </span>
-                <span className="mt-2 text-6xl font-black tabular-nums">
+                <span className="mt-2 text-6xl font-black tabular-nums text-slate-900">
                   {preparationCountdown}
                 </span>
-                <span className="mt-2 text-xs text-slate-300">Prepare to speak clearly</span>
+                <span className="mt-2 text-xs text-slate-600">Prepare to speak clearly</span>
               </div>
             )}
 
@@ -516,18 +664,13 @@ export function StudentRecorderWorkspace({ assignmentId, resubmitSubmissionId }:
                 src={recorder.result.url}
                 controls
                 playsInline
-                className="h-full w-full object-contain bg-black"
+                className="h-full w-full object-contain bg-white"
               />
             ) : recorder.status === "recording" || recorder.status === "paused" ? (
-              recorder.capabilities.canvasCaptureSupported &&
-              !(
-                mode === "camera" &&
-                recorder.capabilities.isSafariBrowser &&
-                recorder.capabilities.isMobileDevice
-              ) ? (
+              recorder.capabilities.canvasCaptureSupported ? (
                 <canvas
                   ref={recorder.previewCanvasRef}
-                  className="h-full w-full object-contain bg-slate-950"
+                  className="h-full w-full object-contain bg-white"
                 />
               ) : (
                 <video
@@ -541,29 +684,50 @@ export function StudentRecorderWorkspace({ assignmentId, resubmitSubmissionId }:
                 />
               )
             ) : mode === "audio" ? (
-              <div className="flex h-full flex-col items-center justify-center text-white px-6 text-center">
-                <div className="grid h-16 w-16 place-items-center rounded-full bg-indigo-600/30 border border-indigo-400/50">
-                  <Mic className="h-8 w-8 text-indigo-300" />
+              <div className="flex h-full flex-col items-center justify-center px-6 text-center text-slate-800">
+                <div className="grid h-16 w-16 place-items-center rounded-full border border-indigo-200 bg-indigo-50">
+                  <Mic className="h-8 w-8 text-indigo-600" />
                 </div>
-                <p className="mt-4 text-sm font-semibold">Audio Recording Mode Ready</p>
-                <p className="mt-1 text-xs text-slate-400">
-                  Press Start Recording to capture microphone audio into a submittable file.
+                <p className="mt-4 text-sm font-semibold text-slate-900">
+                  Audio Recording Mode Ready
+                </p>
+                <p className="mt-1 text-xs text-slate-600">
+                  Press Start Recording to record with your microphone.
+                </p>
+              </div>
+            ) : mode === "screen" ? (
+              <div className="flex h-full flex-col items-center justify-center px-6 text-center text-slate-800">
+                <div className="grid h-16 w-16 place-items-center rounded-full border border-indigo-200 bg-indigo-50">
+                  <Monitor className="h-8 w-8 text-indigo-600" />
+                </div>
+                <p className="mt-4 text-sm font-semibold text-slate-900">
+                  Screen Recording Mode Ready
+                </p>
+                <p className="mt-1 text-xs text-slate-600">
+                  Press Start Recording and choose the screen or window to share.
                 </p>
               </div>
             ) : recorder.cameraStream ? (
-              <video
-                ref={directCameraVideoRef}
-                autoPlay
-                muted
-                playsInline
-                className={`h-full w-full object-cover ${
-                  recorder.facingMode === "user" ? "-scale-x-100" : ""
-                }`}
-              />
+              recorder.capabilities.canvasCaptureSupported ? (
+                <canvas
+                  ref={recorder.previewCanvasRef}
+                  className="h-full w-full object-contain bg-white"
+                />
+              ) : (
+                <video
+                  ref={directCameraVideoRef}
+                  autoPlay
+                  muted
+                  playsInline
+                  className={`h-full w-full object-cover ${
+                    recorder.facingMode === "user" ? "-scale-x-100" : ""
+                  }`}
+                />
+              )
             ) : (
-              <div className="flex h-full flex-col items-center justify-center text-slate-300 px-6 text-center">
-                <Camera className="h-10 w-10 text-slate-500" />
-                <p className="mt-3 text-sm font-medium">
+              <div className="flex h-full flex-col items-center justify-center px-6 text-center text-slate-700">
+                <Camera className="h-10 w-10 text-slate-400" />
+                <p className="mt-3 text-sm font-medium text-slate-700">
                   {recordingConsent
                     ? "Live camera preview will appear once permission is granted."
                     : "Agree to the recording and storage notice before enabling the camera."}
@@ -582,7 +746,7 @@ export function StudentRecorderWorkspace({ assignmentId, resubmitSubmissionId }:
           </div>
 
           {/* Primary Recorder Controls */}
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200/90 bg-white/95 p-4 shadow-xs backdrop-blur-sm">
             <div className="flex flex-wrap items-center gap-2">
               {recorder.status === "idle" && (
                 <button
@@ -657,7 +821,8 @@ export function StudentRecorderWorkspace({ assignmentId, resubmitSubmissionId }:
                   <button
                     type="button"
                     onClick={handleReRecord}
-                    className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold text-slate-800 hover:bg-slate-50"
+                    disabled={isUploading}
+                    className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-50"
                   >
                     <RotateCcw className="h-4 w-4" />
                     Retake Video
@@ -665,10 +830,11 @@ export function StudentRecorderWorkspace({ assignmentId, resubmitSubmissionId }:
                   <button
                     type="button"
                     onClick={handleDeleteRecording}
-                    className="inline-flex items-center gap-2 rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-sm font-semibold text-rose-700 hover:bg-rose-100"
+                    disabled={isUploading}
+                    className="inline-flex items-center gap-2 rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-sm font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-50"
                   >
                     <Trash2 className="h-4 w-4" />
-                    Delete
+                    Discard
                   </button>
                   <button
                     type="button"
@@ -773,12 +939,12 @@ export function StudentRecorderWorkspace({ assignmentId, resubmitSubmissionId }:
               <select
                 aria-label="Recording quality"
                 value={quality}
-                disabled={recorder.status === "recording" || recorder.status === "paused"}
+                disabled={modesLocked}
                 onChange={(e) => setQuality(e.target.value as "720p" | "1080p")}
-                className="h-10 rounded-xl border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-700"
+                className="h-10 rounded-xl border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-700 disabled:opacity-50"
               >
-                <option value="720p">720p HD</option>
                 <option value="1080p">1080p FHD</option>
+                <option value="720p">720p HD</option>
               </select>
             </div>
           </div>
@@ -786,7 +952,7 @@ export function StudentRecorderWorkspace({ assignmentId, resubmitSubmissionId }:
           {recorder.result && (
             <div
               className={`flex flex-wrap items-center justify-between gap-2 rounded-2xl border px-4 py-3 text-xs ${
-                effectiveAssignmentId && recorder.result.durationSec < MIN_ASSIGNMENT_DURATION_SEC
+                !isWithinAssignmentDuration(recorder.result.durationSec, assignment)
                   ? "border-rose-200 bg-rose-50 text-rose-900"
                   : "border-emerald-200 bg-emerald-50 text-emerald-900"
               }`}
@@ -794,15 +960,16 @@ export function StudentRecorderWorkspace({ assignmentId, resubmitSubmissionId }:
               <span>
                 Captured {formatDuration(recorder.result.durationSec)} ·{" "}
                 {(recorder.result.sizeBytes / (1024 * 1024)).toFixed(2)} MB ·{" "}
-                {recorder.result.mimeType}
-                {effectiveAssignmentId && recorder.result.durationSec < MIN_ASSIGNMENT_DURATION_SEC
-                  ? " — Below minimum 2:00 (120 seconds) requirement. Retake before submitting."
-                  : ""}
+                {recorder.result.mimeType.split(";")[0]}
+                {isWithinAssignmentDuration(recorder.result.durationSec, assignment)
+                  ? ""
+                  : ". Videos must be between 2:00 and 3:00, so please retake it."}
               </span>
               <button
                 type="button"
                 onClick={handleReRecord}
-                className="inline-flex items-center gap-1 font-bold hover:underline"
+                disabled={isUploading}
+                className="inline-flex items-center gap-1 font-bold hover:underline disabled:opacity-50"
               >
                 <RefreshCw className="h-3.5 w-3.5" />
                 Retake Video
@@ -817,10 +984,69 @@ export function StudentRecorderWorkspace({ assignmentId, resubmitSubmissionId }:
             asset={submittableAsset}
             defaultAssignmentId={effectiveAssignmentId}
             resubmitSubmissionId={resubmitSubmissionId}
-            lockTopicSelection={Boolean(effectiveAssignmentId || resubmitSubmissionId)}
+            lockTopicSelection
+            onUploadingChange={setIsUploading}
+            onSuccess={() => setSubmitted(true)}
           />
         </div>
       </div>
-    </div>
+      </div>
+
+      <dialog
+        ref={confirmDialogRef}
+        className="tg-confirm-dialog"
+        aria-labelledby="recorder-confirm-title"
+        aria-describedby="recorder-confirm-desc"
+        onCancel={(event) => {
+          event.preventDefault();
+          handleCancelDialog();
+        }}
+      >
+        <div className="p-6 space-y-4">
+          <div className="flex items-start gap-3">
+            <div className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-amber-50 border border-amber-200 text-amber-700">
+              <AlertTriangle className="h-5 w-5" />
+            </div>
+            <div className="space-y-1">
+              <h2 id="recorder-confirm-title" className="text-base font-bold text-slate-900">
+                {dialogKind === "leave"
+                  ? "Leave without submitting?"
+                  : dialogKind === "retake"
+                    ? "Retake this recording?"
+                    : "Discard unsaved recording?"}
+              </h2>
+              <p id="recorder-confirm-desc" className="text-xs leading-relaxed text-slate-600">
+                {dialogKind === "leave"
+                  ? "Your recorded video has not been submitted yet. Leaving this page will discard it."
+                  : dialogKind === "retake"
+                    ? "Your current recorded preview will be discarded so you can record a fresh take."
+                    : "This will clear the recorded preview and unlock all capture modes."}
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-wrap justify-end gap-2 pt-2">
+            <button
+              type="button"
+              autoFocus
+              onClick={handleCancelDialog}
+              className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50"
+            >
+              Keep Recording
+            </button>
+            <button
+              type="button"
+              onClick={handleConfirmDialog}
+              className="rounded-xl bg-rose-600 px-4 py-2 text-xs font-semibold text-white hover:bg-rose-700"
+            >
+              {dialogKind === "leave"
+                ? "Discard & Leave"
+                : dialogKind === "retake"
+                  ? "Discard & Retake"
+                  : "Discard Recording"}
+            </button>
+          </div>
+        </div>
+      </dialog>
+    </section>
   );
 }
